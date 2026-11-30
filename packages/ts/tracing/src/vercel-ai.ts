@@ -5,7 +5,7 @@ import {
   type TraceContext,
   type TraceHandle,
 } from "./client";
-import { describeError } from "./error-message";
+import { describeError, failOpenGenerations } from "./error-message";
 import { scheduleMacrotask } from "./schedule";
 import { toolResultError } from "./tool-result";
 import { normalizeTokenUsage, type TokenUsage } from "./usage";
@@ -330,8 +330,6 @@ type TerminalEvent =
   | VercelAIEndEvent
   | VercelAIV6FinishEvent
   | { error?: unknown; text?: string; content?: ReadonlyArray<unknown> };
-
-const UNFINISHED_GENERATION_ERROR = "Model call did not finish";
 
 const CONCURRENT_REUSE_ERROR =
   "vercelAI() is already tracing a run. Create a new vercelAI() integration per concurrent AI SDK operation.";
@@ -906,15 +904,11 @@ export function vercelAI(
       delivered = true;
       try {
         const terminalError = runError;
-        // A model call still open when the run ends never returned. Close it
-        // with the run's error; end() is a no-op on calls that completed.
-        for (const handle of generationHandlesById.values()) {
-          handle.end({
-            status: "ERROR",
-            error: terminalError ?? UNFINISHED_GENERATION_ERROR,
-            endedAt,
-          });
-        }
+        failOpenGenerations(
+          generationHandlesById.values(),
+          terminalError,
+          endedAt,
+        );
         if (!ownedTrace) return;
         // Explicit handles already own startedAt from construction; only pass
         // durationMs for managed traces we started with runStartedAt.

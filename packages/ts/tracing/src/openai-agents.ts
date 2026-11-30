@@ -1,5 +1,5 @@
 import { Lemma, type SpanHandle, type TraceHandle } from "./client";
-import { describeError } from "./error-message";
+import { describeError, failOpenGenerations } from "./error-message";
 import { scheduleMacrotask } from "./schedule";
 import { toolResultError } from "./tool-result";
 import {
@@ -193,8 +193,6 @@ function durationMs(start: Date, end: Date) {
 function spanInput(data: OpenAIAgentsSpanData): unknown {
   return parseMaybeJson(data["input"] ?? data["_input"]);
 }
-
-const UNFINISHED_GENERATION_ERROR = "Model call did not finish";
 
 function isGenerationType(type: string) {
   return type === "generation" || type === "response";
@@ -505,16 +503,15 @@ export function openAIAgents(
     stored.ended = true;
 
     const endedAtValue = stored.latestEnd ?? new Date();
-    // A model call still open when the trace is sent never returned.
-    for (const entry of spans.values()) {
-      if (entry.traceId === traceId && isGenerationType(entry.type)) {
-        entry.handle.end({
-          status: "ERROR",
-          error: stored.rootError ?? UNFINISHED_GENERATION_ERROR,
-          endedAt: endedAtValue,
-        });
-      }
-    }
+    failOpenGenerations(
+      [...spans.values()]
+        .filter(
+          (entry) => entry.traceId === traceId && isGenerationType(entry.type),
+        )
+        .map((entry) => entry.handle),
+      stored.rootError,
+      endedAtValue,
+    );
     forgetTraceSpans(traceId);
     const startedAtValue =
       stored.earliestStart ?? stored.openedAt ?? endedAtValue;

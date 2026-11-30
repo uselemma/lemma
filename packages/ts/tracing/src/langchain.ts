@@ -5,7 +5,7 @@ import {
   type SpanOptions,
   type TraceHandle,
 } from "./client";
-import { describeError } from "./error-message";
+import { describeError, failOpenGenerations } from "./error-message";
 import { scheduleMacrotask } from "./schedule";
 import { toolResultError } from "./tool-result";
 import { pickGenerationModelIdentity, pickModelIdentity } from "./model";
@@ -46,8 +46,6 @@ export type LangChainIntegrationOptions = {
 };
 
 type RunKind = "chain" | "llm" | "tool" | "retriever";
-
-const UNFINISHED_GENERATION_ERROR = "Model call did not finish";
 
 type StoredRun = {
   owningTraceId: string;
@@ -938,17 +936,15 @@ export class LemmaLangChainCallbackHandler {
     stored.ended = true;
 
     const endedAt = stored.latestEnd ?? new Date();
-    // A model call still open when the trace is sent never returned. end()
-    // is a no-op on calls that already completed.
-    for (const run of this.runs.values()) {
-      if (run.owningTraceId === owningTraceId && run.kind === "llm") {
-        this.endStoredRun(run, {
-          status: "ERROR",
-          error: stored.rootError ?? UNFINISHED_GENERATION_ERROR,
-          endedAt,
-        });
-      }
-    }
+    failOpenGenerations(
+      [...this.runs.values()]
+        .filter(
+          (run) => run.owningTraceId === owningTraceId && run.kind === "llm",
+        )
+        .map((run) => run.handle),
+      stored.rootError,
+      endedAt,
+    );
     this.forgetTraceRuns(owningTraceId);
     const startedAt = stored.earliestStart ?? stored.openedAt ?? endedAt;
     const timing = {

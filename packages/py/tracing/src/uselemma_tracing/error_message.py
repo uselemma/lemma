@@ -3,9 +3,15 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable
+from datetime import datetime
 from typing import Any
 
 GENERIC_ERROR_NAME = "Error"
+
+# Recorded on a model call still open when its trace is sent and the run
+# reported no error.
+UNFINISHED_GENERATION_ERROR = "Model call did not finish"
 
 # Base classes whose name adds nothing to the message they already carry.
 _GENERIC_ERROR_NAMES = frozenset({"Exception", "BaseException", GENERIC_ERROR_NAME})
@@ -82,3 +88,18 @@ def _stringify(error: dict[str, Any]) -> str:
     except (TypeError, ValueError):
         pass
     return str(error).strip() or GENERIC_ERROR_NAME
+
+
+def fail_open_generations(
+    handles: Iterable[Any],
+    run_error: str | None,
+    ended_at: datetime,
+) -> None:
+    """Close model calls still open when their trace is sent.
+
+    ``handles`` are span handles. A call that never returned gets the run's
+    error, or ``UNFINISHED_GENERATION_ERROR`` when the run reported none.
+    Calls that already completed are left as they are.
+    """
+    for handle in handles:
+        handle.fail_unfinished(run_error or UNFINISHED_GENERATION_ERROR, ended_at)

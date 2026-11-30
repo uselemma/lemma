@@ -16,7 +16,7 @@ from .langchain_eviction import (
 )
 from .langchain_span_filter import StoredRun, end_run_handle, store_run
 from .payload import BeforeSend
-from .error_message import describe_error
+from .error_message import describe_error, fail_open_generations
 from .langsmith_parent import resolve_traceable_ghost
 from .model import pick_generation_model_identity, pick_model_identity
 from .reply_text import read_content_reply
@@ -91,8 +91,6 @@ CLASS_PROVIDER_HINTS: list[tuple[str, str]] = [
     ("grok", "xai"),
     ("perplexity", "perplexity"),
 ]
-
-UNFINISHED_GENERATION_ERROR = "Model call did not finish"
 
 
 @dataclass
@@ -876,26 +874,6 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             if run.owning_trace_id == owning_trace_id:
                 self._runs.pop(run_id, None)
 
-    def _fail_open_generations(
-        self, owning_trace_id: str, error: str, ended_at: datetime
-    ) -> None:
-        """Close model calls still open when their trace is sent.
-
-        LangChain reports no end or error for a model call interrupted by
-        cancellation, so the call would otherwise go out with no end time and
-        no status. ``end()`` is a no-op on calls that already completed.
-        """
-        for run in self._runs.values():
-            if run.owning_trace_id == owning_trace_id and run.kind == "llm":
-                closed_at = max(ended_at, run.started_at)
-                end_run_handle(
-                    run,
-                    status="ERROR",
-                    error=error,
-                    ended_at=closed_at,
-                    duration_ms=_duration_ms(run.started_at, closed_at),
-                )
-
     def _maybe_evict_stale_traces(self) -> None:
         run_activity: dict[str, list[datetime]] = {}
         for run in self._runs.values():
@@ -918,9 +896,18 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         stored.ended = True
 
         ended_at = stored.latest_end or _now()
-        self._fail_open_generations(
-            owning_trace_id,
-            stored.root_error or UNFINISHED_GENERATION_ERROR,
+        # LangChain reports no end or error for a model call interrupted by
+        # cancellation. A filtered run holds its parent's handle, not its own.
+        fail_open_generations(
+            (
+                run.handle
+                for run in self._runs.values()
+                if run.owning_trace_id == owning_trace_id
+                and run.kind == "llm"
+                and not run.skipped
+                and run.handle is not None
+            ),
+            stored.root_error,
             ended_at,
         )
         self._forget_trace_runs(owning_trace_id)
