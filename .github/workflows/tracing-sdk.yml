@@ -6,6 +6,7 @@ on:
       - ".github/workflows/tracing-sdk.yml"
       - "packages/ts/tracing/**"
       - "packages/py/tracing/**"
+      - "packages/go/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "uv.lock"
@@ -18,6 +19,7 @@ on:
       - ".github/workflows/tracing-sdk.yml"
       - "packages/ts/tracing/**"
       - "packages/py/tracing/**"
+      - "packages/go/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
       - "uv.lock"
@@ -67,3 +69,28 @@ jobs:
 
       - name: Test
         run: uv run --project packages/py/tracing --extra dev pytest packages/py/tracing/tests
+
+  go:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        go-version: ["1.21", "stable"]
+    defaults:
+      run:
+        working-directory: packages/go/tracing
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: ${{ matrix.go-version }}
+          cache: false
+
+      - name: Format
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Test
+        run: go test ./... -race

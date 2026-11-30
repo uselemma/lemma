@@ -31,6 +31,7 @@ Changes to packages (`packages/`, `plugins/`) and skills (`skills/`) follow [Sem
 | `packages/ts/tracing` | `package.json` and `src/version.ts` |
 | `packages/ts/setup` | `package.json` |
 | `packages/py/tracing` | `pyproject.toml` and `uv.lock` |
+| `packages/go/tracing` | `Version` in `version.go` |
 | `plugins/lemma-*` | `package.json`, and the harness manifest where one exists (`.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `.cursor-plugin/plugin.json`, `hermes-plugin/lemma/plugin.yaml`) |
 | `skills/<name>` | `SKILL.md` `metadata.version` |
 
@@ -45,6 +46,7 @@ Package publishing is driven by package version changes on `main`.
 - Changes to `packages/ts/tracing/package.json` publish `@uselemma/tracing` on npm when the version is not already present.
 - Changes to `packages/ts/setup/package.json` publish `@uselemma/setup` on npm when the version is not already present.
 - Changes to `packages/py/tracing/pyproject.toml` publish `uselemma-tracing` on PyPI when the version is not already present.
+- The Go module in `packages/go/tracing` has no publish workflow. After a `Version` bump in `version.go` is on `main`, a maintainer tags that commit `packages/go/tracing/v<Version>` and pushes the tag; the Go module proxy serves it from the tag.
 - Changes to `plugins/lemma-pi/package.json`, `plugins/lemma-hermes/package.json`, `plugins/lemma-openclaw/package.json`, or `plugins/lemma-opencode/package.json` publish `@uselemma/pi`, `@uselemma/hermes`, `@uselemma/openclaw`, or `@uselemma/opencode` on npm when the version is not already present.
 
 Private plugins (`lemma-codex`, `lemma-cursor`, `lemma-claude-code`) still bump SemVer; they are not npm-published.
@@ -80,6 +82,13 @@ uv build --package uselemma-tracing
 `--extra dev` installs LangChain, LangGraph, and OpenAI Agents so
 `test_*_framework.py` can `ainvoke` / `Runner.run` a real chain. The scripted
 `test_langchain.py` cases only replay callback events.
+
+Go SDK (standard library only; needs Go 1.21 or later):
+
+```bash
+cd packages/go/tracing
+gofmt -l . && go vet ./... && go test ./... -race
+```
 
 Setup command:
 
