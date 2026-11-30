@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import sys
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -222,6 +223,9 @@ def _error_payload(error: Any) -> Any:
     return payload
 
 
+UNFINISHED_GENERATION_ERROR = "Model call did not finish"
+
+
 def _span_input(data: dict[str, Any]) -> Any:
     return _parse_maybe_json(data.get("input") if data.get("input") is not None else data.get("_input"))
 
@@ -408,12 +412,21 @@ class LemmaOpenAIAgentsProcessor:
         backoff holds up the other trace hooks.
         """
         self._traces.pop(trace_id, None)
-        self._forget_trace_spans(trace_id)
         if stored.ended:
+            self._forget_trace_spans(trace_id)
             return None
         stored.ended = True
 
         ended_at = stored.latest_end or _now()
+        # A model call still open when the trace is sent never returned.
+        for record in self._spans.values():
+            if record.trace_id == trace_id and _is_generation_type(record.type):
+                record.handle.end(
+                    status="ERROR",
+                    error=stored.root_error or UNFINISHED_GENERATION_ERROR,
+                    ended_at=ended_at,
+                )
+        self._forget_trace_spans(trace_id)
         started_at = stored.earliest_start or stored.started_at or ended_at
         root_duration = _duration_ms(started_at, ended_at)
         if root_duration is not None:
@@ -548,6 +561,18 @@ class LemmaOpenAIAgentsProcessor:
         # Keep the failure even when the SDK reports an error with no message.
         error = _get(span, "error")
         hard_error = describe_error(_error_payload(error)) if error is not None else None
+        if (
+            hard_error is None
+            and _is_generation_type(span_type)
+            and raw_output is None
+            and data.get("usage") is None
+        ):
+            # The Agents SDK ends a model call interrupted by cancellation, a
+            # timeout, or a closed stream with no result and no error. The
+            # exception unwinding the span is the only record of the reason.
+            interrupted = sys.exc_info()[1]
+            if interrupted is not None:
+                hard_error = describe_error(interrupted)
 
         soft_error = (
             tool_result_error(raw_output) if span_type == "function" else None

@@ -1486,6 +1486,40 @@ describe("vercelAI", () => {
     expect(body.trace).not.toHaveProperty("output");
   });
 
+  it("fail() closes a model call still in flight as failed", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const integration = vercelAI({
+      apiKey: "key",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      fetch: fetchMock as typeof fetch,
+    });
+
+    integration.onStart?.({
+      functionId: "support-agent",
+      model: { provider: "openai", modelId: "gpt-4o" },
+      prompt: "abort me",
+    });
+    integration.onStepStart?.({
+      stepNumber: 0,
+      model: { provider: "openai", modelId: "gpt-4o" },
+      messages: [{ role: "user", content: "abort me" }],
+    });
+    await integration.fail(new Error("The operation was aborted"));
+
+    const body = jsonBody(fetchMock.mock.calls[0]);
+    expect(body.trace.spans).toHaveLength(1);
+    const generation = body.trace.spans[0];
+    expect(generation).toMatchObject({
+      type: "generation",
+      status: "ERROR",
+      error: "The operation was aborted",
+      model: "gpt-4o",
+      input: [{ role: "user", content: "abort me" }],
+      ended_at: body.trace.ended_at,
+    });
+    expect(generation).not.toHaveProperty("output");
+  });
+
   it("fail() before telemetry still ingests a root error trace", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const integration = vercelAI({

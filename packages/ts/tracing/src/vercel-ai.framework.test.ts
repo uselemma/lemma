@@ -52,4 +52,53 @@ describe("vercelAI through real AI SDK", () => {
       trace.spans.some((span: { type: string }) => span.type === "generation"),
     ).toBe(true);
   });
+
+  it("an aborted generateText closes the model call in flight as failed", async () => {
+    const fetchMock = ingestFetchMock();
+    const lemmaTelemetry = vercelAI({
+      apiKey: "key",
+      projectId: LEMMA_PROJECT_ID,
+      fetch: fetchMock as typeof fetch,
+    });
+    const controller = new AbortController();
+    // The model call never returns: it rejects only when the caller aborts.
+    const stalledModel = new MockLanguageModelV3({
+      doGenerate: ({ abortSignal }) =>
+        new Promise<never>((_resolve, reject) => {
+          abortSignal?.addEventListener("abort", () =>
+            reject(abortSignal.reason),
+          );
+          controller.abort(new Error("The operation was aborted"));
+        }),
+    });
+
+    const failure = await generateText({
+      model: stalledModel,
+      prompt: "hi",
+      abortSignal: controller.signal,
+      telemetry: {
+        isEnabled: true,
+        functionId: "support-agent",
+        integrations: [lemmaTelemetry],
+      },
+    }).catch((error: unknown) => error);
+    await lemmaTelemetry.fail(failure);
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const trace = jsonBody(fetchMock.mock.calls[0]).trace;
+    expect(trace).toMatchObject({
+      status: "ERROR",
+      error: "The operation was aborted",
+    });
+    expect(trace.spans).toHaveLength(1);
+    expect(trace.spans[0]).toMatchObject({
+      type: "generation",
+      status: "ERROR",
+      error: "The operation was aborted",
+      model: "mock-model-id",
+      input: [{ role: "user", content: "hi" }],
+      ended_at: trace.ended_at,
+    });
+    expect(trace.spans[0]).not.toHaveProperty("output");
+  });
 });

@@ -626,6 +626,39 @@ describe("openAIAgents", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("closes a model call still open at trace end as failed", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const processor = openAIAgents({
+      apiKey: "key",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      fetch: fetchMock as typeof fetch,
+    });
+
+    await processor.onTraceStart({ traceId: "trace_open", name: "agent" });
+    await processor.onSpanStart({
+      traceId: "trace_open",
+      spanId: "span_gen",
+      spanData: {
+        type: "generation",
+        input: [{ role: "user", content: "hi" }],
+        model: "gpt-4o",
+      },
+    });
+    await processor.onTraceEnd({ traceId: "trace_open", name: "agent" });
+    await processor.forceFlush();
+
+    const generation = jsonBody(fetchMock.mock.calls[0]).trace.spans[0];
+    expect(generation).toMatchObject({
+      type: "generation",
+      status: "ERROR",
+      error: "Model call did not finish",
+      model: "gpt-4o",
+      input: [{ role: "user", content: "hi" }],
+    });
+    expect(generation.ended_at).toEqual(expect.any(String));
+    expect(generation).not.toHaveProperty("output");
+  });
+
   it("records response spans from live response payloads", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const processor = openAIAgents({

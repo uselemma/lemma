@@ -194,6 +194,8 @@ function spanInput(data: OpenAIAgentsSpanData): unknown {
   return parseMaybeJson(data["input"] ?? data["_input"]);
 }
 
+const UNFINISHED_GENERATION_ERROR = "Model call did not finish";
+
 function isGenerationType(type: string) {
   return type === "generation" || type === "response";
 }
@@ -496,11 +498,24 @@ export function openAIAgents(
   // spans. Sending happens only here, via the handle's terminal end().
   async function finalizeTrace(traceId: string, stored: StoredTrace) {
     traces.delete(traceId);
-    forgetTraceSpans(traceId);
-    if (stored.ended) return;
+    if (stored.ended) {
+      forgetTraceSpans(traceId);
+      return;
+    }
     stored.ended = true;
 
     const endedAtValue = stored.latestEnd ?? new Date();
+    // A model call still open when the trace is sent never returned.
+    for (const entry of spans.values()) {
+      if (entry.traceId === traceId && isGenerationType(entry.type)) {
+        entry.handle.end({
+          status: "ERROR",
+          error: stored.rootError ?? UNFINISHED_GENERATION_ERROR,
+          endedAt: endedAtValue,
+        });
+      }
+    }
+    forgetTraceSpans(traceId);
     const startedAtValue =
       stored.earliestStart ?? stored.openedAt ?? endedAtValue;
     const rootDuration = durationMs(startedAtValue, endedAtValue);

@@ -47,6 +47,8 @@ export type LangChainIntegrationOptions = {
 
 type RunKind = "chain" | "llm" | "tool" | "retriever";
 
+const UNFINISHED_GENERATION_ERROR = "Model call did not finish";
+
 type StoredRun = {
   owningTraceId: string;
   rootRunId: string;
@@ -929,11 +931,25 @@ export class LemmaLangChainCallbackHandler {
 
   private async finalizeTrace(owningTraceId: string, stored: StoredTrace) {
     this.traces.delete(owningTraceId);
-    this.forgetTraceRuns(owningTraceId);
-    if (stored.ended) return;
+    if (stored.ended) {
+      this.forgetTraceRuns(owningTraceId);
+      return;
+    }
     stored.ended = true;
 
     const endedAt = stored.latestEnd ?? new Date();
+    // A model call still open when the trace is sent never returned. end()
+    // is a no-op on calls that already completed.
+    for (const run of this.runs.values()) {
+      if (run.owningTraceId === owningTraceId && run.kind === "llm") {
+        this.endStoredRun(run, {
+          status: "ERROR",
+          error: stored.rootError ?? UNFINISHED_GENERATION_ERROR,
+          endedAt,
+        });
+      }
+    }
+    this.forgetTraceRuns(owningTraceId);
     const startedAt = stored.earliestStart ?? stored.openedAt ?? endedAt;
     const timing = {
       startedAt,

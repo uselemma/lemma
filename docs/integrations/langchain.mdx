@@ -96,6 +96,8 @@ In async code, `ainvoke()` hands delivery to the SDK’s worker pool and returns
 | Retriever start/end | Span with query input, output, timing, and parent ID |
 | Nested chain start/end | Child span preserving LangChain parent run IDs (orphan-safe fallback to root) |
 
+A model call still open when its trace is sent is closed as failed: its generation gets an end time and status `ERROR`, and keeps its model and input. This happens when a run is cancelled or times out, because LangChain reports that on the chain and not on the model call. The error is the root error when the run failed, and “Model call did not finish” when `flush()` or `open_trace_ttl` sent a trace that was still open. In that second case the root is not marked as failed.
+
 Promote identity from configurable metadata/tag keys (`threadIdKey` / `thread_id_key`, `userIdKey` / `user_id_key`). Defaults also check `conversation_id`, `session_id`, and `resourceId`.
 
 Prompts, tool inputs, outputs, model output text, and error messages are always recorded. Redact secrets and sensitive user data before they reach the chain.

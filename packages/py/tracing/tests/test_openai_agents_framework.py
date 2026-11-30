@@ -115,3 +115,53 @@ def test_instrumented_runner_sends_one_trace():
         for span in trace_payload["spans"]
     }
     assert "agent" in agent_types
+
+
+class StalledModel(Model):
+    """Agents SDK model whose call never returns, so a timeout cancels it."""
+
+    async def get_response(self, *args: Any, **kwargs: Any) -> ModelResponse:
+        with generation_span(
+            model="stalled-model",
+            input=[{"role": "user", "content": "hi"}],
+        ):
+            await asyncio.sleep(30)
+        raise AssertionError("the call is cancelled before it returns")
+
+    def stream_response(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        raise NotImplementedError
+
+
+def test_timed_out_runner_closes_the_open_model_call_as_failed():
+    """The Agents SDK ends a cancelled model call with no result and no error."""
+    calls = []
+    lemma = Lemma(
+        api_key="key",
+        project_id=PROJECT_ID,
+        transport=make_transport(calls),
+    )
+    processor = instrument_openai_agents(lemma=lemma)
+    set_trace_processors([processor])
+    agent = Agent(name="support-agent", instructions="Be brief.", model=StalledModel())
+
+    async def run_turn() -> None:
+        with trace("support-agent"):
+            await asyncio.wait_for(Runner.run(agent, "hi"), timeout=0.05)
+
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(run_turn())
+    processor.force_flush()
+
+    assert len(calls) == 1
+    generation = next(
+        span
+        for span in calls[0]["body"]["trace"]["spans"]
+        if span["type"] == "generation"
+    )
+    assert generation["status"] == "ERROR"
+    assert generation["error"] == "CancelledError"
+    assert generation["ended_at"]
+    assert generation.get("output") is None
+    assert generation["model"] == "stalled-model"
+    assert generation["input"] == [{"role": "user", "content": "hi"}]
+

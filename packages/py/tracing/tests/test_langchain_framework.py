@@ -367,3 +367,51 @@ def test_ainvoke_delivery_sees_the_callers_context_vars():
 
     assert len(calls) == 1
     assert seen == ["req-1"]
+
+
+class StalledChatModel(BaseChatModel):
+    """Chat model whose call never returns, so a caller's timeout cancels it."""
+
+    model: str = "stalled-model"
+
+    @property
+    def _llm_type(self) -> str:
+        return "stalled"
+
+    def _generate(self, *args: Any, **kwargs: Any) -> ChatResult:
+        raise NotImplementedError
+
+    async def _agenerate(self, *args: Any, **kwargs: Any) -> ChatResult:
+        await asyncio.sleep(30)
+        raise AssertionError("the call is cancelled before it returns")
+
+
+def test_cancelled_ainvoke_closes_the_open_model_call_as_failed():
+    """LangChain reports a cancelled run on the chain but never on the model
+    call in flight, so the handler has to close that call itself."""
+    calls = []
+    handler = _handler(calls, agent_name="support-agent")
+    chain = RunnableLambda(lambda text: text) | StalledChatModel()
+
+    async def run_turn() -> None:
+        await asyncio.wait_for(
+            chain.ainvoke("hello", config={"callbacks": [handler]}),
+            timeout=0.05,
+        )
+
+    with pytest.raises(asyncio.TimeoutError):
+        asyncio.run(run_turn())
+    handler.flush()
+
+    assert len(calls) == 1
+    trace = calls[0]["body"]["trace"]
+    assert trace["status"] == "ERROR"
+    assert trace["error"] == "CancelledError"
+    generation = next(span for span in trace["spans"] if span["type"] == "generation")
+    assert generation["status"] == "ERROR"
+    assert generation["error"] == "CancelledError"
+    assert generation["ended_at"]
+    assert generation.get("output") is None
+    assert generation["model"] == "stalled-model"
+    assert generation["input"] == [{"role": "user", "content": "hello"}]
+

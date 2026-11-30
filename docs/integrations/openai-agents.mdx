@@ -126,6 +126,8 @@ Both TypeScript and Python processors promote the same root fields on the Lemma 
 
 Soft tool failures (`isError` / `is_error` / Mastra `error: true`) mark the tool span as `ERROR` without failing the root when a later generation succeeds.
 
+A model call still open when its trace is sent is closed as failed: its generation gets an end time and status `ERROR`, and keeps its model and input. The error is the root error when there is one, and “Model call did not finish” otherwise. In Python, a model call that a timeout or cancellation interrupts is also recorded as failed, with the name of the exception that ended it, such as `CancelledError`. Neither case marks the root as failed.
+
 ## Flush and shutdown
 
 Call `forceFlush()` / `force_flush()` (or `shutdown()`) to send any still-open traces exactly once. A later `onTraceEnd` / `on_trace_end` for a flushed trace is a no-op, so spans are never duplicated in the append-only ingest store.

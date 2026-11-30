@@ -92,6 +92,8 @@ CLASS_PROVIDER_HINTS: list[tuple[str, str]] = [
     ("perplexity", "perplexity"),
 ]
 
+UNFINISHED_GENERATION_ERROR = "Model call did not finish"
+
 
 @dataclass
 class _StoredTrace:
@@ -641,6 +643,8 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
     — root input and any completed child spans — rather than silently
     dropped. A cancelled run is not marked as an error. ``flush()`` /
     ``shutdown()`` still finalize every remaining open trace immediately.
+    A model call still open when its trace is sent is closed as failed, with
+    the run's error when there is one.
     """
 
     name = "lemma"
@@ -872,6 +876,26 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             if run.owning_trace_id == owning_trace_id:
                 self._runs.pop(run_id, None)
 
+    def _fail_open_generations(
+        self, owning_trace_id: str, error: str, ended_at: datetime
+    ) -> None:
+        """Close model calls still open when their trace is sent.
+
+        LangChain reports no end or error for a model call interrupted by
+        cancellation, so the call would otherwise go out with no end time and
+        no status. ``end()`` is a no-op on calls that already completed.
+        """
+        for run in self._runs.values():
+            if run.owning_trace_id == owning_trace_id and run.kind == "llm":
+                closed_at = max(ended_at, run.started_at)
+                end_run_handle(
+                    run,
+                    status="ERROR",
+                    error=error,
+                    ended_at=closed_at,
+                    duration_ms=_duration_ms(run.started_at, closed_at),
+                )
+
     def _maybe_evict_stale_traces(self) -> None:
         run_activity: dict[str, list[datetime]] = {}
         for run in self._runs.values():
@@ -888,12 +912,18 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
 
     def _finalize(self, owning_trace_id: str, stored: _StoredTrace) -> None:
         self._traces.pop(owning_trace_id, None)
-        self._forget_trace_runs(owning_trace_id)
         if stored.ended:
+            self._forget_trace_runs(owning_trace_id)
             return
         stored.ended = True
 
         ended_at = stored.latest_end or _now()
+        self._fail_open_generations(
+            owning_trace_id,
+            stored.root_error or UNFINISHED_GENERATION_ERROR,
+            ended_at,
+        )
+        self._forget_trace_runs(owning_trace_id)
         started_at = stored.earliest_start or stored.opened_at or ended_at
         duration = _duration_ms(started_at, ended_at)
         if duration is not None:

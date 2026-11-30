@@ -255,6 +255,38 @@ def test_openai_agents_force_flush_sends_open_trace_once():
     assert len(calls) == 1
 
 
+def test_openai_agents_closes_a_model_call_still_open_at_trace_end_as_failed():
+    calls = []
+
+    def transport(_url, _headers, body):
+        calls.append(json.loads(body.decode()))
+        return 201, "{}"
+
+    lemma = Lemma(api_key="key", project_id=PROJECT_ID, transport=transport)
+    processor = openai_agents(lemma)
+
+    processor.on_trace_start(FakeTrace(trace_id="trace_open", name="agent"))
+    processor.on_span_start(
+        FakeSpan(
+            trace_id="trace_open",
+            span_id="span_gen",
+            span_data={
+                "type": "generation",
+                "model": "gpt-4o",
+                "input": [{"role": "user", "content": "status?"}],
+            },
+        )
+    )
+    processor.on_trace_end(FakeTrace(trace_id="trace_open", name="agent"))
+
+    generation = calls[0]["trace"]["spans"][0]
+    assert generation["status"] == "ERROR"
+    assert generation["error"] == "Model call did not finish"
+    assert generation["ended_at"]
+    assert generation["model"] == "gpt-4o"
+    assert generation["input"] == [{"role": "user", "content": "status?"}]
+
+
 def test_openai_agents_records_is_error_function_output_as_error():
     calls = []
 

@@ -9,6 +9,16 @@ meta:
   audience: "Engineers using the TypeScript tracing SDK"
 ---
 
+<Update label="7.14.1" description="November 30, 2026" tags={["Bug fixes", "[Generations]", "[Vercel AI]", "[LangChain]", "[OpenAI Agents]"]} rss={{ title: "Interrupted model calls are recorded as failed" }}>
+
+  ## Generations
+
+  - **Interrupted model calls:** A model call still running when its trace is sent is now closed with an end time, status `ERROR`, and an error message, and keeps its model and input. Before, the generation was sent with no end time and no status, so it looked like a call that returned nothing. The message is the run’s error when the run failed, and “Model call did not finish” otherwise.
+  - **Vercel AI:** After an abort or a thrown error, [fail(error)](/integrations/vercel-ai#abort-flush-and-shutdown) records the error on the model call that was in flight as well as on the trace.
+  - **LangChain and OpenAI Agents:** The same applies to a model call left open when a run fails or when `flush()`, `forceFlush()`, or `shutdown()` sends an open trace. A trace that had not failed is still sent without an error.
+
+</Update>
+
 <Update label="7.14.0" description="November 19, 2026" tags={["Improvements", "[Ingest]"]} rss={{ title: "Trace uploads retry and report dropped traces" }}>
 
   ## Ingest

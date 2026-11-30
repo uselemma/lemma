@@ -859,6 +859,36 @@ describe("langChain", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
+  it("closes a model call still open when the run fails as failed", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const h = handler(fetchMock);
+
+    h.handleChainStart({ name: "open" }, "hi", "chain-1");
+    h.handleLLMStart(
+      { id: ["langchain", "chat_models", "openai", "ChatOpenAI"], kwargs: { model: "gpt-4o" } },
+      ["hi"],
+      "llm-1",
+      "chain-1",
+    );
+    await h.handleChainError(new Error("The operation was aborted"), "chain-1");
+    await h.flush();
+
+    const trace = jsonBody(fetchMock.mock.calls[0]).trace;
+    expect(trace).toMatchObject({
+      status: "ERROR",
+      error: "The operation was aborted",
+    });
+    expect(trace.spans[0]).toMatchObject({
+      type: "generation",
+      status: "ERROR",
+      error: "The operation was aborted",
+      model: "gpt-4o",
+      input: ["hi"],
+    });
+    expect(trace.spans[0].ended_at).toEqual(expect.any(String));
+    expect(trace.spans[0]).not.toHaveProperty("output");
+  });
+
   it("attaches children with unknown parents as root-level spans of a new owned trace", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const h = handler(fetchMock);

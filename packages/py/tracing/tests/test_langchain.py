@@ -797,6 +797,40 @@ def test_flush_finalizes_once_and_shutdown_does_not_resend():
     assert len(calls) == 1
 
 
+def test_flush_closes_an_open_model_call_as_failed_without_failing_the_run():
+    calls = []
+    handler = langchain(
+        api_key="key",
+        project_id=PROJECT_ID,
+        transport=make_transport(calls),
+    )
+
+    handler.on_chain_start({"name": "open"}, "hi", run_id="chain-1")
+    handler.on_llm_start(
+        {
+            "id": ["langchain", "chat_models", "openai", "ChatOpenAI"],
+            "kwargs": {"model": "gpt-4o"},
+        },
+        ["hi"],
+        run_id="llm-1",
+        parent_run_id="chain-1",
+    )
+
+    handler.flush()
+
+    trace = calls[0]["body"]["trace"]
+    # The run itself was not reported as failed, so the root stays unmarked.
+    assert trace.get("status") is None
+    assert trace.get("error") is None
+    generation = trace["spans"][0]
+    assert generation["type"] == "generation"
+    assert generation["status"] == "ERROR"
+    assert generation["error"] == "Model call did not finish"
+    assert generation["ended_at"]
+    assert generation["model"] == "gpt-4o"
+    assert generation["input"] == ["hi"]
+
+
 def test_langgraph_uses_default_agent_name_and_nested_node_spans():
     calls = []
     handler = langgraph(
