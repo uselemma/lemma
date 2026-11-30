@@ -147,40 +147,48 @@ func normalizeOptions(opts SpanOptions) spanData {
 	return data
 }
 
-// merge lays what End supplied over what Start supplied. Only the fields
-// [SpanEnd] exposes can be set on end.
-func (d *spanData) merge(end spanData) {
-	if end.input != nil {
-		d.input = end.input
+// mergeEnd lays what End supplied over what Start supplied. A field left at
+// its zero value keeps the start value. The receiver is a copy of the span's
+// data, so the attributes map it shares with the span is replaced, not
+// written.
+func (d *spanData) mergeEnd(end SpanEnd) {
+	if raw := snapshot(end.Input); raw != nil {
+		d.input = raw
 	}
-	if end.output != nil {
-		d.output = end.output
+	if raw := snapshot(end.Output); raw != nil {
+		d.output = raw
 	}
-	if end.metadata != nil {
-		d.metadata = end.metadata
+	if len(end.Metadata) > 0 {
+		d.metadata = snapshot(end.Metadata)
 	}
-	if end.failure != "" {
-		d.failure = end.failure
+	if message := failureMessage(end.Error); message != "" {
+		d.failure = message
 	}
 	// A model named at start is the one requested; fill in from the response
 	// only when none was.
 	if d.model == "" {
-		d.model = end.model
+		d.model = end.Model
 	}
-	if end.usage != nil {
-		d.usage = end.usage
+	if usage := toWireUsage(end.Usage); usage != nil {
+		d.usage = usage
 	}
-	if end.llmInputMessages != nil {
-		d.llmInputMessages = end.llmInputMessages
+	if raw := snapshot(end.LLMInputMessages); raw != nil {
+		d.llmInputMessages = raw
 	}
-	if end.llmOutputMessages != nil {
-		d.llmOutputMessages = end.llmOutputMessages
+	if raw := snapshot(end.LLMOutputMessages); raw != nil {
+		d.llmOutputMessages = raw
 	}
-	for key, value := range end.attributes {
-		if d.attributes == nil {
-			d.attributes = map[string]rawJSON{}
+	if len(end.Attributes) > 0 {
+		attributes := make(map[string]rawJSON, len(d.attributes)+len(end.Attributes))
+		for key, value := range d.attributes {
+			attributes[key] = value
 		}
-		d.attributes[key] = value
+		for key, value := range end.Attributes {
+			if raw := snapshot(value); raw != nil {
+				attributes[key] = raw
+			}
+		}
+		d.attributes = attributes
 	}
 }
 
