@@ -1,0 +1,564 @@
+import { DEFAULT_API_URL, type LemmaApiUrl } from "./api.js";
+import type { RunCommand } from "./command.js";
+import { failureReason } from "./errors.js";
+import {
+  inspectFile,
+  othersCanRead,
+  othersCanReadWarning,
+  PRIVATE_FILE_MODE,
+  writeFileAtomic,
+  writePrivateFile,
+  type NotEditableWhy,
+} from "./files.js";
+import { isGitIgnored } from "./git.js";
+import type { Placement } from "./placement.js";
+import { isUuid, lineEnding, listed } from "./shared.js";
+
+export const API_KEY_VARIABLE = "LEMMA_API_KEY";
+export const PROJECT_ID_VARIABLE = "LEMMA_PROJECT_ID";
+export const BASE_URL_VARIABLE = "LEMMA_BASE_URL";
+
+/** Variables to set in an env file; null removes the variable. */
+type EnvValues = Readonly<Record<string, string | null>>;
+
+/** What setup writes for the app, decided once from the API it runs against. */
+export type AppEnv = {
+  /**
+   * The value that points the app at that API: `LEMMA_BASE_URL` for an API
+   * other than production, and null for production, which both SDKs default
+   * to. Null removes a leftover `LEMMA_BASE_URL`, so a production key never
+   * goes to another API.
+   */
+  apiValues: EnvValues;
+  /** Every variable setup writes for the app, in file order. */
+  variables: readonly string[];
+};
+
+export function appEnvFor(apiUrl: LemmaApiUrl): AppEnv {
+  const baseUrl = apiUrl === DEFAULT_API_URL ? null : apiUrl;
+  return {
+    apiValues: { [BASE_URL_VARIABLE]: baseUrl },
+    variables:
+      baseUrl === null
+        ? [API_KEY_VARIABLE, PROJECT_ID_VARIABLE]
+        : [API_KEY_VARIABLE, PROJECT_ID_VARIABLE, BASE_URL_VARIABLE],
+  };
+}
+
+/** The variables `values` sets, as opposed to removes. */
+function setEntries(values: EnvValues): [string, string][] {
+  return Object.entries(values).flatMap(([name, value]) =>
+    value === null ? [] : [[name, value]],
+  );
+}
+
+/**
+ * The variables `values` removes that `assignments` gives a value. An empty
+ * assignment doesn't count: both SDKs treat it as unset, so setup neither
+ * removes nor reports it.
+ */
+function leftovers(
+  values: EnvValues,
+  assignments: ReadonlyMap<string, readonly string[]>,
+): string[] {
+  return Object.keys(values).filter(
+    (name) =>
+      values[name] === null &&
+      (assignments.get(name) ?? []).some((value) => value.trim() !== ""),
+  );
+}
+
+/** Everything setup writes for the app with a new ingest key. */
+function newKeyValues(input: {
+  apiKey: string;
+  projectId: string;
+  appEnv: AppEnv;
+}): EnvValues {
+  return {
+    [API_KEY_VARIABLE]: input.apiKey,
+    [PROJECT_ID_VARIABLE]: input.projectId,
+    ...input.appEnv.apiValues,
+  };
+}
+
+/** `.env.example` holds placeholders only and is meant to be committed. */
+const NEW_EXAMPLE_FILE_MODE = 0o644;
+
+const ASSIGNMENT =
+  /^(\s*)(export\s+)?([A-Za-z_][A-Za-z0-9_.]*)\s*=\s*(.*?)\s*$/;
+
+function unquoted(raw: string): string {
+  const quote = raw[0];
+  if ((quote === '"' || quote === "'") && raw.length >= 2) {
+    const end = raw.indexOf(quote, 1);
+    if (end > 0) return raw.slice(1, end);
+  }
+  const comment = raw.search(/\s#/);
+  return (comment === -1 ? raw : raw.slice(0, comment)).trim();
+}
+
+/** Every value assigned to each variable, in file order. */
+export function parseEnvAssignments(contents: string): Map<string, string[]> {
+  const values = new Map<string, string[]>();
+  for (const line of contents.split(/\r?\n/)) {
+    const match = ASSIGNMENT.exec(line);
+    if (!match) continue;
+    const [, , , name, raw] = match;
+    values.set(name, [...(values.get(name) ?? []), unquoted(raw)]);
+  }
+  return values;
+}
+
+/**
+ * The one value `name` has in the file, or null when it is missing, empty,
+ * or assigned conflicting values (dotenv loaders disagree on which wins).
+ */
+export function singleValue(
+  assignments: ReadonlyMap<string, readonly string[]>,
+  name: string,
+): string | null {
+  const distinct = new Set(assignments.get(name) ?? []);
+  if (distinct.size !== 1) return null;
+  const [value] = distinct;
+  return value ? value : null;
+}
+
+/**
+ * Sets each variable in place, keeping every other line, its `export`
+ * prefix, and the file's line endings; appends the variables it lacks and
+ * drops every assignment of a variable whose value is null.
+ */
+export function upsertEnvContents(contents: string, values: EnvValues): string {
+  const eol = lineEnding(contents);
+  const seen = new Set<string>();
+  const lines = contents === "" ? [] : contents.split(/\r?\n/);
+  if (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+  const updated = lines.flatMap((line) => {
+    const match = ASSIGNMENT.exec(line);
+    if (!match) return [line];
+    const [, indent, exported = "", name] = match;
+    if (!(name in values)) return [line];
+    seen.add(name);
+    const value = values[name];
+    return value === null ? [] : [`${indent}${exported}${name}=${value}`];
+  });
+  for (const [name, value] of setEntries(values)) {
+    if (!seen.has(name)) updated.push(`${name}=${value}`);
+  }
+  return `${updated.join(eol)}${eol}`;
+}
+
+/** Appends `NAME=` for each variable the file does not mention yet. */
+export function addPlaceholders(
+  contents: string,
+  names: readonly string[],
+): { contents: string; added: string[] } {
+  const present = parseEnvAssignments(contents);
+  const added = names.filter((name) => !present.has(name));
+  if (added.length === 0) return { contents, added };
+  return {
+    contents: upsertEnvContents(
+      contents,
+      Object.fromEntries(added.map((name) => [name, ""])),
+    ),
+    added,
+  };
+}
+
+/** The key `.env` already holds, read once when setup plans. */
+export type ExistingIngestKey =
+  | { kind: "none" }
+  /** A key without a usable `LEMMA_PROJECT_ID` to check it against. */
+  | { kind: "unusable" }
+  | { kind: "key"; apiKey: string; projectId: string };
+
+function existingIngestKey(
+  assignments: ReadonlyMap<string, readonly string[]>,
+): ExistingIngestKey {
+  const apiKey = singleValue(assignments, API_KEY_VARIABLE);
+  if (!apiKey) return { kind: "none" };
+  const projectId = singleValue(assignments, PROJECT_ID_VARIABLE);
+  return isUuid(projectId)
+    ? { kind: "key", apiKey, projectId }
+    : { kind: "unusable" };
+}
+
+/** `.env` as setup sees it: a file it may write (or create), or not. */
+type EnvFile =
+  | { kind: "not-editable"; why: NotEditableWhy }
+  | { kind: "editable"; contents: string | null; mode: number | null };
+
+/** The one reader of `.env`, for planning and for writing. */
+async function readEnvFile(path: string): Promise<EnvFile> {
+  const state = await inspectFile(path);
+  switch (state.kind) {
+    case "not-editable":
+      return state;
+    case "missing":
+      return { kind: "editable", contents: null, mode: null };
+    case "file":
+      return { kind: "editable", contents: state.contents, mode: state.mode };
+  }
+}
+
+function notWrittenReason(path: string, why: NotEditableWhy): string {
+  return `${path} ${why}, so setup does not write it`;
+}
+
+/**
+ * What every `.env` target carries: the key `.env` already holds, read once
+ * at planning, and the private file the key goes to, which is the plan for
+ * a private target and the fallback otherwise.
+ */
+type EnvTargetBase = {
+  existing: ExistingIngestKey;
+  fallbackPath: string;
+  /**
+   * What `.env` assigned when setup planned, so a removal that cannot be
+   * written later is still reported. Empty for a private target.
+   */
+  assignments: ReadonlyMap<string, readonly string[]>;
+};
+
+type EnvFileTarget = EnvTargetBase & { kind: "env-file"; path: string };
+
+/**
+ * A key announced, before approval, to go to its private file. `reason` is
+ * a clause: the line that prints it adds the `.env:` prefix and the period.
+ */
+type PrivateTarget = { kind: "private"; reason: string };
+
+/**
+ * Where the app's ingest key goes, decided before the handshake starts.
+ * `.env` is never written through a symlink or over something that is not
+ * a file; then the key goes to its private file, announced up front.
+ */
+export type EnvTarget = EnvFileTarget | (EnvTargetBase & PrivateTarget);
+
+/** A target setup writes the ingest key into. */
+export type PlaceableEnvTarget = Exclude<EnvTarget, PrivateTarget>;
+
+export async function planEnvTarget(
+  path: string,
+  fallbackPath: string,
+): Promise<EnvTarget> {
+  const file = await readEnvFile(path);
+  if (file.kind === "not-editable") {
+    return {
+      kind: "private",
+      reason: notWrittenReason(path, file.why),
+      existing: { kind: "none" },
+      assignments: new Map(),
+      fallbackPath,
+    };
+  }
+  const assignments = parseEnvAssignments(file.contents ?? "");
+  return {
+    kind: "env-file",
+    path,
+    existing: existingIngestKey(assignments),
+    assignments,
+    fallbackPath,
+  };
+}
+
+/** The line announcing, before approval, that the key will go to its private file. */
+export function plannedEnvNote(
+  target: EnvTarget,
+  appEnv: AppEnv,
+): string | null {
+  return target.kind === "private"
+    ? `.env: ${target.reason}. After approval, setup saves ${listed(appEnv.variables)} to ${target.fallbackPath} (readable only by you) instead.`
+    : null;
+}
+
+async function gitIgnoreWarning(
+  path: string,
+  run: RunCommand,
+): Promise<string[]> {
+  return (await isGitIgnored(path, run)) === false
+    ? [
+        "Warning: git does not ignore .env. Add .env to .gitignore before you commit, so the key stays out of the repository.",
+      ]
+    : [];
+}
+
+/** The outcome of setting variables in `.env`. */
+type EnvWrite =
+  | {
+      written: true;
+      result: "created" | "updated" | "unchanged";
+      /** The leftovers the file had, now removed. */
+      removed: string[];
+      mode: number | null;
+    }
+  | { written: false; reason: string };
+
+/**
+ * The one writer of `.env`: sets and removes `values` in place, owner-only
+ * when it creates the file. A file that already matches is left as it is.
+ */
+async function upsertEnvFile(
+  path: string,
+  values: EnvValues,
+): Promise<EnvWrite> {
+  try {
+    const file = await readEnvFile(path);
+    if (file.kind === "not-editable") {
+      return { written: false, reason: notWrittenReason(path, file.why) };
+    }
+    const assignments = parseEnvAssignments(file.contents ?? "");
+    const removed = leftovers(values, assignments);
+    const sets = setEntries(values);
+    const changed =
+      removed.length > 0 ||
+      sets.some(([name, value]) => singleValue(assignments, name) !== value);
+    if (!changed) {
+      return { written: true, result: "unchanged", removed, mode: file.mode };
+    }
+    // Only the leftovers are removed, so an empty assignment stays as it is.
+    const applied: EnvValues = Object.fromEntries([
+      ...sets,
+      ...removed.map((name) => [name, null] as const),
+    ]);
+    await writeFileAtomic(
+      path,
+      upsertEnvContents(file.contents ?? "", applied),
+      file.mode ?? PRIVATE_FILE_MODE,
+    );
+    return {
+      written: true,
+      result: file.contents === null ? "created" : "updated",
+      removed,
+      mode: file.mode,
+    };
+  } catch (error) {
+    return {
+      written: false,
+      reason: `setup could not write ${path} (${failureReason(error)})`,
+    };
+  }
+}
+
+/**
+ * Writes the new ingest key, its project, and the app's API values to `.env`
+ * in one write, with a warning when others can read the file or git does
+ * not ignore it.
+ */
+export async function placeIngestKey(input: {
+  target: PlaceableEnvTarget;
+  projectId: string;
+  apiKey: string;
+  appEnv: AppEnv;
+  run: RunCommand;
+}): Promise<Placement> {
+  const { path } = input.target;
+  const write = await upsertEnvFile(path, newKeyValues(input));
+  if (!write.written) return { placed: false, reason: write.reason };
+  const variables = listed(input.appEnv.variables);
+  return {
+    placed: true,
+    lines: [
+      write.result === "created"
+        ? `.env: created with ${variables}, readable only by you.`
+        : `.env: set ${variables}.`,
+      ...removedLines(write.removed),
+      ...(write.mode !== null && othersCanRead(write.mode)
+        ? [othersCanReadWarning(path, write.mode, "the ingest key")]
+        : []),
+      ...(await gitIgnoreWarning(path, input.run)),
+    ],
+  };
+}
+
+/** The line saying which leftover variables setup removed from `.env`. */
+function removedLines(removed: readonly string[]): string[] {
+  return removed.length === 0
+    ? []
+    : [
+        `.env: removed ${listed(removed)}, so the app sends traces to production.`,
+      ];
+}
+
+/**
+ * Writes the app's API values beside a kept key. Incomplete when a value the
+ * app needs, or the removal of a leftover one, could not be written; the
+ * line then says what to change by hand. What `.env` holds is read when
+ * setup plans, and setup doesn't read through a symlink or a non-file, so
+ * for such a `.env` it records nothing to remove.
+ */
+async function writeKeptApiValues(
+  target: EnvTarget,
+  appEnv: AppEnv,
+): Promise<{ complete: boolean; lines: string[] }> {
+  const needed = setEntries(appEnv.apiValues);
+  const write: EnvWrite =
+    target.kind === "private"
+      ? { written: false, reason: target.reason }
+      : await upsertEnvFile(target.path, appEnv.apiValues);
+  if (!write.written) {
+    const add = needed.map(([name, value]) => `${name}=${value}`);
+    const remove = leftovers(appEnv.apiValues, target.assignments);
+    const changes = [
+      ...(add.length > 0
+        ? [`Add ${listed(add)} where the app loads its environment`]
+        : []),
+      ...(remove.length > 0 ? [`Remove ${listed(remove)} from .env`] : []),
+    ];
+    return {
+      complete: changes.length === 0,
+      lines:
+        changes.length === 0
+          ? []
+          : [
+              `.env: ${write.reason}. ${changes.join("; ")}, so the kept key reaches the API it belongs to.`,
+            ],
+    };
+  }
+  return {
+    complete: true,
+    lines: [
+      ...(write.result !== "unchanged" && needed.length > 0
+        ? [`.env: set ${listed(needed.map(([name]) => name))}.`]
+        : []),
+      ...removedLines(write.removed),
+    ],
+  };
+}
+
+/**
+ * Keeps the key `.env` holds and sets the app's API values beside it, since
+ * that key belongs to the API setup ran against.
+ */
+export async function keepIngestKey(input: {
+  target: EnvTarget;
+  appEnv: AppEnv;
+  run: RunCommand;
+}): Promise<{ complete: boolean; lines: string[] }> {
+  const { target, appEnv, run } = input;
+  const api = await writeKeptApiValues(target, appEnv);
+  return {
+    complete: api.complete,
+    lines: [
+      `.env: kept ${API_KEY_VARIABLE} and ${PROJECT_ID_VARIABLE}; the key is already limited to this project.`,
+      ...api.lines,
+      ...(target.kind === "env-file"
+        ? await gitIgnoreWarning(target.path, run)
+        : []),
+    ],
+  };
+}
+
+export function missingIngestLine(projectId: string): string {
+  return `.env: Lemma approved project ${projectId} but returned no ingest key for it, and .env holds no key for that project. Run \`start\` again.`;
+}
+
+/** The result of saving the key to its private file, with the lines that say so. */
+export type PrivateSave = { saved: boolean; lines: string[] };
+
+/** Where the ingest key ended up after the one-time exchange, with the lines that say so. */
+export type IngestOutcome =
+  /** In `.env`. */
+  | { kind: "written"; lines: string[] }
+  /** The client's existing key stays, with what the app needs beside it. */
+  | { kind: "kept"; lines: string[] }
+  /** The client's existing key stays, but setup could not set or remove what the app needs beside it. */
+  | { kind: "kept-incomplete"; lines: string[] }
+  /**
+   * In a file only the user can read, for the user to copy. `planned` when
+   * setup announced that file before approval; otherwise a write failed.
+   */
+  | { kind: "saved-privately"; planned: boolean; lines: string[] }
+  /** Nowhere: the server returned no key, or every write failed. */
+  | { kind: "nothing-saved"; lines: string[] };
+
+/** Saves the key, its project, and the app's API values where only the user can read them. */
+export async function saveIngestKeyPrivately(input: {
+  fallbackPath: string;
+  projectId: string;
+  apiKey: string;
+  appEnv: AppEnv;
+  reason: string;
+}): Promise<PrivateSave> {
+  const { reason } = input;
+  try {
+    await writePrivateFile(
+      input.fallbackPath,
+      upsertEnvContents("", newKeyValues(input)),
+    );
+  } catch (error) {
+    return {
+      saved: false,
+      lines: [
+        `.env: ${reason}, and setup could not save the key elsewhere (${failureReason(error)}). Run \`start\` again.`,
+      ],
+    };
+  }
+  return {
+    saved: true,
+    lines: [
+      `.env: ${reason}. ${listed(input.appEnv.variables)} are in ${input.fallbackPath} (readable only by you); copy them where the app loads its environment, then delete that file.`,
+    ],
+  };
+}
+
+/**
+ * What setup does with `.env.example`. A symlink or a non-file is skipped:
+ * a shared example is not worth editing or failing setup over.
+ */
+export type EnvExamplePlan =
+  | { kind: "skip"; reason: string }
+  | { kind: "update"; path: string };
+
+function exampleSkipLine(path: string, why: NotEditableWhy): string {
+  return `.env.example: ${path} ${why}, so setup leaves it unchanged.`;
+}
+
+export async function planEnvExample(path: string): Promise<EnvExamplePlan> {
+  const state = await inspectFile(path).catch(() => null);
+  return state?.kind === "not-editable"
+    ? { kind: "skip", reason: exampleSkipLine(path, state.why) }
+    : { kind: "update", path };
+}
+
+/** The line announcing, before approval, that `.env.example` is skipped. */
+export function plannedExampleNote(plan: EnvExamplePlan): string | null {
+  return plan.kind === "skip" ? plan.reason : null;
+}
+
+/**
+ * Adds empty placeholders for the setup variables to `.env.example`, and
+ * returns the lines that say what it did. It never fails setup: a skip or
+ * a failed write is reported and nothing else. A planned skip returns no
+ * line, since `start` and `wait` print it with the plan.
+ */
+export async function writeEnvExample(
+  plan: EnvExamplePlan,
+  appEnv: AppEnv,
+): Promise<string[]> {
+  if (plan.kind === "skip") return [];
+  try {
+    const state = await inspectFile(plan.path);
+    if (state.kind === "not-editable") {
+      return [exampleSkipLine(plan.path, state.why)];
+    }
+    const existing = state.kind === "file" ? state : null;
+    const { contents, added } = addPlaceholders(
+      existing?.contents ?? "",
+      appEnv.variables,
+    );
+    if (added.length === 0) return [];
+    await writeFileAtomic(
+      plan.path,
+      contents,
+      existing?.mode ?? NEW_EXAMPLE_FILE_MODE,
+    );
+    return [
+      `.env.example: ${existing ? "added" : "created with"} ${listed(added.map((name) => `${name}=`))}.`,
+    ];
+  } catch (error) {
+    return [
+      `.env.example: setup could not update it (${failureReason(error)}).`,
+    ];
+  }
+}

@@ -13,7 +13,7 @@ description: >-
   fixing trace delivery and shape — that is lemma-tracing and
   lemma-diagnostics.
 metadata:
-  version: 3.0.0
+  version: 3.0.1
 ---
 
 # Lemma Artifacts
@@ -55,12 +55,13 @@ those words first, every time.
 4. **Never modify the user's code.** You are reading their repository to
    describe it. No edits, no new files, no reformatting — not even to a
    README, and not to "fix" something you noticed. Mention it and move on.
-5. **Never touch the key.** You reach Lemma with `LEMMA_MCP_API_KEY`, which
-   the user sets in the environment you run in. Reference it by name only.
-   Never read, print, echo, or write its value into any file, tracked or not,
-   and never ask the user to paste it into this conversation. A placeholder
-   line such as `LEMMA_MCP_API_KEY=` in an env example is fine. If it is
-   missing, see [When Lemma refuses the connection](#when-lemma-refuses-the-connection).
+5. **Never touch the credential.** You reach Lemma through the `lemma` server
+   in your MCP config, either signed in as the user with OAuth or with a key
+   in its `Authorization` header or read from `LEMMA_MCP_API_KEY`. Never read,
+   print, echo, or write a key or token into any file, tracked or not, and
+   never ask the user to paste one into this conversation. A placeholder line
+   such as `LEMMA_MCP_API_KEY=` in an env example is fine. If Lemma refuses
+   the connection, see [When Lemma refuses the connection](#when-lemma-refuses-the-connection).
 6. **Never write the agent understanding, and never call
    `regenerate_project_artifacts`.** Lemma writes the understanding itself.
    Regenerating starts Lemma's own learning run, which costs real time and
@@ -122,17 +123,25 @@ its traces to a different project from the one the user wants described.
 
 ## When Lemma refuses the connection
 
-A `401` from any Lemma tool means the key behind `LEMMA_MCP_API_KEY` is
-missing, expired, or revoked. It is a thing for the user to fix, never a thing
-to work around.
+A `401` from any Lemma tool means your `lemma` MCP server is not signed in,
+its sign-in ended (the user left the organization, or the connection was
+revoked), or the key it sends is missing, expired, or revoked. It is a thing
+for the user to fix, never a thing to work around.
 
-Stop there. Upload nothing, offer nothing, and tell the user to set
-`LEMMA_MCP_API_KEY` in the environment this agent runs in, then run you again.
-A key comes from the **Describe your agent** step in Lemma onboarding, or from
-**Settings → API keys** in the dashboard.
+Stop there. Upload nothing, offer nothing, and ask the user to fix it the way
+their `lemma` server connects:
 
-Do not ask them to paste the key to you. Do not read it back out of a file or
-the environment to check it. Do not retry the call until they say it is set.
+- **No key in its config**: sign in again with your harness's sign-in for
+  that server, such as `claude mcp login lemma` or `/mcp` in Claude Code, or
+  `codex mcp login lemma`.
+- **A key**: replace it wherever the server gets it, its `Authorization`
+  header or `LEMMA_MCP_API_KEY` when the header refers to that variable, with
+  a new admin key from **Developer → API keys** in your organization
+  settings.
+
+Then run you again. Do not ask them to paste a key to you. Do not read it back
+out of a file or the environment to check it. Do not retry the call until they
+say they signed in or replaced the key.
 
 ## When this is not the right skill
 

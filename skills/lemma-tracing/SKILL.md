@@ -7,7 +7,7 @@ description: >-
   Agents SDK, LangChain, LangGraph, Langfuse side-by-side installs, or
   debugging Lemma trace delivery and trace shape.
 metadata:
-  version: 1.1.1
+  version: 1.1.4
 ---
 
 # Lemma Tracing
@@ -64,7 +64,6 @@ Use docs in this order:
 
 1. Fetch `https://docs.uselemma.ai/llms.txt` when live docs are needed.
 2. Read the relevant current page before editing:
-   - Quickstart: `https://docs.uselemma.ai/tracing/instrumentation/setup.md`
    - Step-by-step agent instrumentation: `https://docs.uselemma.ai/tracing/instrumentation/instrument-an-agent.md`
    - Traces and handles: `https://docs.uselemma.ai/tracing/instrumentation/traces.md`
    - Cross-process turns: `https://docs.uselemma.ai/tracing/instrumentation/cross-process-turns.md`
@@ -106,12 +105,13 @@ Ask one focused clarification question only when the agent boundary or finalizat
 ## Implementation Rules
 
 - Create one shared `Lemma` client on the server side.
-- Use `LEMMA_API_KEY` and `LEMMA_PROJECT_ID`. The default endpoint is `https://api.uselemma.ai`; pass `baseUrl` / `base_url` only for staging or self-hosted deployments.
+- Use `LEMMA_API_KEY` and `LEMMA_PROJECT_ID`. The SDK sends to `LEMMA_BASE_URL` when it is set, otherwise to `https://api.uselemma.ai`. Set `LEMMA_BASE_URL`, or pass `baseUrl` / `base_url` (which wins over it), only for staging or self-hosted deployments.
 - Never expose `LEMMA_API_KEY` in browser code or `NEXT_PUBLIC_*` variables.
 - Never write the value of `LEMMA_API_KEY` into any file, tracked or not, and do not ask the user to paste it into the conversation. A placeholder line such as `LEMMA_API_KEY=` in an env example is fine. `LEMMA_PROJECT_ID` is not a secret; fill it in when you know it.
 - Use callback traces when one function owns the whole run.
 - In TypeScript, use trace handles when the run is coordinated across callbacks, streaming, or helpers; do not set final duration until `trace.end(...)`.
 - In Python, use callback traces as the root boundary and use `start_span`, `start_tool`, and `start_generation` on the active trace context for work in progress.
+- In Python async code on a serverless runtime that freezes the process once the handler returns, such as AWS Lambda, put any timeout inside the `async_trace` callback (`await asyncio.wait_for(run_agent(...), timeout=...)`), never around the `lemma.async_trace(...)` call. A cancelled `async_trace` uploads its trace in the background, which the frozen process can lose; a timeout inside the callback raises `TimeoutError`, which `async_trace` records and uploads before it re-raises. That upload can add up to 34 seconds while Lemma is unreachable, so leave that headroom under the runtime's own timeout.
 - For Vercel AI SDK and OpenAI Agents SDK, do not wrap normal runs in `lemma.trace(...)`; use the integration so it creates and closes the trace from framework lifecycle events.
 - Record completed work with `recordSpan`, `recordTool`, and `recordGeneration`.
 - Use `startSpan`, `startTool`, and `startGeneration` when you need a handle before the work finishes.
@@ -187,7 +187,9 @@ Validation checklist before considering an integration complete:
 
 ## Handing Back
 
-End by telling the user what to set before they run the app: `LEMMA_API_KEY`, an ingest-scoped key from the **Connect your agent** step in Lemma onboarding or from **Settings → API keys** in the dashboard, and `LEMMA_PROJECT_ID`. Nothing is sent until both are set. If the user arrived here from `lemma-artifacts`, the agent name you used is the one they chose in onboarding; say so, so they can see the two line up.
+If `lemma-setup` sent you here, `npx @uselemma/setup` already wrote `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` to `.env`, and `LEMMA_BASE_URL` when setup ran against a Lemma API other than production. Don't tell the user to fetch or set a key. Say the app reads them from `.env`, and leave deployment to the `lemma-setup` hand-back.
+
+Otherwise, end by telling the user what to set before they run the app: `LEMMA_API_KEY`, an ingest-scoped key, and `LEMMA_PROJECT_ID`. [Set up manually](https://docs.uselemma.ai/tracing/instrumentation/setup#set-up-manually) shows where both come from. Nothing is sent until both are set. For deployment, also set `LEMMA_RELEASE` to the deployed version, such as the commit SHA. If the user arrived here from `lemma-artifacts`, the agent name you used is the one they chose in onboarding; say so, so they can see the two line up.
 
 ## Skill Feedback
 

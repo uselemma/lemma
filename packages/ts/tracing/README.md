@@ -16,7 +16,6 @@ import { Lemma } from "@uselemma/tracing";
 const lemma = new Lemma({
   apiKey: process.env.LEMMA_API_KEY,
   projectId: process.env.LEMMA_PROJECT_ID,
-  release: "1.8.3", // or set LEMMA_RELEASE
 });
 
 const answer = await lemma.trace(
@@ -49,7 +48,7 @@ const answer = await lemma.trace(
 
 `trace()` creates one Lemma trace. The callback receives a context object; any child span, generation, or tool recorded through that context is attached to the trace.
 
-Pass `release` (or set `LEMMA_RELEASE`) to stamp the running app version on every ingest payload. An explicit constructor value wins. Empty or invalid values are omitted.
+Set `LEMMA_RELEASE` to the deployed version, such as the commit SHA, to stamp it on every ingest payload; that needs no code. To reuse a variable your host sets at runtime, pass it as `release`, for example Vercel's `VERCEL_GIT_COMMIT_SHA`, Render's `RENDER_GIT_COMMIT`, or Railway's `RAILWAY_GIT_COMMIT_SHA`. An explicit constructor value wins, and an unset one falls back to `LEMMA_RELEASE`. Empty or invalid values are omitted.
 
 ## One-Off Events
 
@@ -186,7 +185,7 @@ await lemma.ingest(context, { startedAt });
 
 `ingest()` is not an incremental merge API: omitted root fields do not preserve prior values, and after Lemma processes the trace once, a later re-delivery does not re-run issue extraction (occasional late child spans may still append to the tree for display). Retries of the same complete payload are safe — already-stored span IDs are skipped — so a failed send can be retried as-is. It throws on a non-2xx response and never mutates the trace's status.
 
-Automatic delivery (`trace(options, fn)` and `TraceHandle.end()`) fails open: a Lemma ingest 4xx/5xx or network error is logged in debug mode and dropped so it cannot fail the caller's application. Framework integrations that close through `end()` inherit this. Use `ingest()` when you need a failed send to throw so you can retry.
+Automatic delivery (`trace(options, fn)` and `TraceHandle.end()`) fails open so it cannot fail the caller's application. Each send times out after 10 seconds. A network error, timeout, 408, 429, or 5xx is retried twice with backoff; when every attempt fails, or Lemma rejects the trace with another 4xx, the trace is dropped with a `console.warn`. The first drop names the trace ID and the reason; drops in the minute after a warning are counted, the next warning says how many, and `LEMMA_DEBUG=1` logs each one. Framework integrations that close through `end()` inherit this. `trace(options, fn)` waits for delivery, retries included, before it returns; if your own timeout ends the call while delivery runs, that call's result is lost, though the trace is still delivered. Use `ingest()` when you need a failed send to throw so you can retry: it sends once and does not retry.
 
 ## Cross-process turns
 
@@ -455,13 +454,14 @@ Pass the `trace` or span handle into helpers that need to record child work. The
 
 ## Configuration
 
-| Option      | Environment variable | Default                   |
-| ----------- | -------------------- | ------------------------- |
-| `apiKey`    | `LEMMA_API_KEY`      | Required                  |
-| `projectId` | `LEMMA_PROJECT_ID`   | Required                  |
-| `baseUrl`   | none                 | `https://api.uselemma.ai` |
+| Option      | Environment variable | Default                       |
+| ----------- | -------------------- | ----------------------------- |
+| `apiKey`    | `LEMMA_API_KEY`      | Required                      |
+| `projectId` | `LEMMA_PROJECT_ID`   | Required                      |
+| `baseUrl`   | `LEMMA_BASE_URL`     | `https://api.uselemma.ai`     |
+| `userAgent` | none                 | `@uselemma/tracing/<version>` |
 
-The SDK sends to `${baseUrl}/traces/ingest`.
+The SDK sends to `${baseUrl}/traces/ingest`. A `baseUrl` you pass wins over `LEMMA_BASE_URL`; an empty `LEMMA_BASE_URL` counts as unset.
 
 You can pass configuration directly to the constructor instead of using
 environment variables:
@@ -469,7 +469,7 @@ environment variables:
 ```typescript
 const lemma = new Lemma({
   apiKey: "sk_...",
-  projectId: "proj_...",
+  projectId: "12345678-1234-1234-1234-123456789012",
   baseUrl: "https://api.uselemma.ai",
 });
 ```
