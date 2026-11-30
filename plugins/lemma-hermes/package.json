@@ -3,6 +3,11 @@
   "version": "0.1.2",
   "description": "Lemma SDK tracing for Hermes Agent sessions",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/uselemma/lemma",
+    "directory": "plugins/lemma-hermes"
+  },
   "type": "module",
   "bin": {
     "lemma-hermes": "./scripts/setup.mjs"

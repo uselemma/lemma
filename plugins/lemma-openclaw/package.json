@@ -3,6 +3,11 @@
   "version": "0.1.2",
   "description": "Lemma SDK tracing for OpenClaw agent sessions",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/uselemma/lemma",
+    "directory": "plugins/lemma-openclaw"
+  },
   "type": "module",
   "main": "./dist/index.js",
   "bin": {
