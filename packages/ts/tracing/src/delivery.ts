@@ -170,12 +170,37 @@ export function failedBeforeSending(error: unknown): DeliveryFailure {
   return { ok: false, error, cause: `before sending: ${describeError(error)}` };
 }
 
-function failedAfter(attempts: number, attempt: SendFailed): DeliveryFailure {
+/**
+ * `ceilingMs` names the total ceiling when it ended delivery, so a shortened
+ * last attempt doesn't read as Lemma failing fast.
+ */
+function failedAfter(
+  attempts: number,
+  attempt: SendFailed,
+  ceilingMs?: number,
+): DeliveryFailure {
+  const ceiling =
+    ceilingMs === undefined ? "" : ` (${ceilingMs}ms delivery ceiling reached)`;
   return {
     ok: false,
     error: attempt.error,
-    cause: `after ${attempts} attempt${attempts === 1 ? "" : "s"}: ${attempt.reason}`,
+    cause: `after ${attempts} attempt${attempts === 1 ? "" : "s"}: ${attempt.reason}${ceiling}`,
   };
+}
+
+/** Why delivery stops after a failed attempt, or undefined to retry. */
+function stopReason(
+  attempt: SendFailed,
+  attempts: number,
+  maxAttempts: number,
+  timing: { deadline: number; delayMs: number },
+): "rejected" | "attempts" | "ceiling" | undefined {
+  if (!attempt.retryable) return "rejected";
+  const now = Date.now();
+  if (now >= timing.deadline) return "ceiling";
+  if (attempts >= maxAttempts) return "attempts";
+  if (now + timing.delayMs >= timing.deadline) return "ceiling";
+  return undefined;
 }
 
 type SendFailed = {
@@ -249,21 +274,16 @@ export async function deliver(
     const attempt = await sendOnce(post, log, timeoutMs);
     if (attempt.ok) return { ok: true, response: attempt.response };
     const delayMs = ingestRetryDelayMs(attempts, attempt.retryAfterMs);
-    const outOfTime = Date.now() + delayMs >= deadline;
-    if (!attempt.retryable || attempts >= maxAttempts || outOfTime) {
-      const failure = failedAfter(attempts, attempt);
-      // Names the ceiling when it, not the attempt limit, ended delivery, so
-      // a shortened last attempt doesn't read as Lemma failing fast.
-      const stoppedByCeiling =
-        attempt.retryable &&
-        outOfTime &&
-        (attempts < maxAttempts || Date.now() >= deadline);
-      return stoppedByCeiling
-        ? {
-            ...failure,
-            cause: `${failure.cause} (${totalTimeoutMs}ms delivery ceiling reached)`,
-          }
-        : failure;
+    const stop = stopReason(attempt, attempts, maxAttempts, {
+      deadline,
+      delayMs,
+    });
+    if (stop) {
+      return failedAfter(
+        attempts,
+        attempt,
+        stop === "ceiling" ? totalTimeoutMs : undefined,
+      );
     }
     lemmaDebug("client", "retrying trace ingest", {
       ...log,
