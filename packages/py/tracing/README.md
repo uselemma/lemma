@@ -46,9 +46,10 @@ answer = lemma.trace(
 ```
 
 `lemma.trace()` measures the trace from callback start to completion. Use
-`async_trace()` for async callbacks. An integer `thread_id` or `user_id`, such
-as a database primary key, is sent as a string; so is one read from LangChain
-or OpenAI Agents metadata.
+`await lemma.async_trace()` for async callbacks: `trace()` raises a `TypeError`
+when its callback is async or returns an awaitable, and sends nothing. An
+integer `thread_id` or `user_id`, such as a database primary key, is sent as a
+string; so is one read from LangChain or OpenAI Agents metadata.
 
 Set `LEMMA_RELEASE` to the deployed version, such as the commit SHA, to stamp
 it on every ingest payload; that needs no code. To reuse a variable your host
@@ -182,7 +183,8 @@ while its callback runs doesn't wait for delivery: the cancellation reaches you
 at once and the trace is delivered in the background. Use `ingest()` when you
 need a failed send to raise so you can retry: it sends once and does not retry.
 `TraceHandle.end()` delivers through `ingest()`, so a failed send raises there
-too.
+too. Call `end()` again to resend the same trace; once a send succeeds, later
+calls do nothing.
 
 A serverless runtime that freezes the process once your handler returns can
 lose the background upload of a cancelled `async_trace`. Put the timeout inside
@@ -277,6 +279,11 @@ deliveries at the same deadline, then lets a delivery already sending finish,
 which can take up to 34 seconds more. At most 1,000 deliveries wait at once,
 which bounds memory while Lemma is unreachable; a trace that finishes past that
 is dropped with a warning.
+
+`Runner.run_sync()` waits up to 34 seconds for its trace's delivery before it
+returns, so a sync caller such as an AWS Lambda handler or an RQ (Redis Queue)
+job doesn't need to flush. The SDK drops a trace that hasn't started sending by
+then and logs a warning; one already sending continues in the background.
 
 Enable debug mode to validate live span shape while developing:
 

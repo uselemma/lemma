@@ -24,7 +24,7 @@ npm install @uselemma/tracing @mastra/core @mastra/observability
 
 ## Register the exporter
 
-Register the Lemma exporter in the Mastra observability config where you create your `Mastra` instance, for example `src/mastra/index.ts`. By default, credentials are read from `LEMMA_API_KEY` and `LEMMA_PROJECT_ID`:
+Register the Lemma exporter in the Mastra observability config where you create your `Mastra` instance, for example `src/mastra/index.ts`. By default, the exporter reads credentials from `LEMMA_API_KEY` and `LEMMA_PROJECT_ID`:
 
 ```typescript
 import { Mastra } from "@mastra/core";
@@ -74,6 +74,8 @@ export async function callAgent(userMessage: string) {
   return result.text;
 }
 ```
+
+`flush()` doesn’t throw when a trace can’t be sent; the SDK logs a `dropped trace` warning instead. When `apiKey` or `projectId` is missing from both the exporter options and the environment, the exporter logs one `console.error` per process naming the missing variable. It then drops its traces until you set the variable, and your app keeps running.
 
 ## What Lemma records
 

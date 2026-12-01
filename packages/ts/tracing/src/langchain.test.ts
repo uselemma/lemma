@@ -776,7 +776,7 @@ describe("langChain", () => {
     });
   });
 
-  it("nests a hand-driven tool under a generation that asked for it inside a chain", async () => {
+  it("finishes a chain's generation on its end, so a hand-driven tool started under it opens its own trace", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const h = handler(fetchMock);
 
@@ -808,13 +808,18 @@ describe("langChain", () => {
     await h.handleChainEnd("found it", "chain-1");
     await h.flush();
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const spans: { id: string; type: string; parent_id?: string }[] = jsonBody(
-      fetchMock.mock.calls[0],
-    ).trace.spans;
-    const generation = spans.find((span) => span.type === "generation");
-    const tool = spans.find((span) => span.type === "tool");
-    expect(tool?.parent_id).toBe(generation?.id);
+    // Real LangChain never starts a run under an LLM run; in this hand-driven
+    // sequence the tool's parent has already ended, so it opens its own trace.
+    const traces = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+    expect(
+      traces.map((t: { name: string; spans: { type: string }[] }) => [
+        t.name,
+        t.spans.map((span) => span.type),
+      ]),
+    ).toEqual([
+      ["search", ["tool"]],
+      ["agent", ["generation"]],
+    ]);
   });
 
   it("sends an owned LLM's trace when it ends, even when it asks for tools", async () => {

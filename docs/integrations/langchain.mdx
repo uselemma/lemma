@@ -96,6 +96,8 @@ def call_agent(user_message: str, conversation_id: str):
 
 In async code, `ainvoke()` hands delivery to the SDK’s worker pool and returns without waiting for it, so retries don’t block your event loop. Await `lemma_handler.aflush()` before a short-lived process such as a serverless handler returns: it waits for those deliveries without blocking the loop. In sync code, call `lemma_handler.flush()`.
 
+You can share one handler across threads, like the module-level `lemma_handler` above. When concurrent runs share the handler, call `flush()` or `aflush()` only at shutdown. Either call sends every open trace immediately, and later steps of a run still in progress start new traces.
+
 ## Traces whose root run never ends
 
 A root run that never ends, such as an abandoned stream, keeps its trace open. The handler sends that partial trace once it has been idle for `openTraceTtlMs` / `open_trace_ttl` (default 2 hours), so handler memory stays bounded. Idle time counts from the latest start or end of any run in the trace, so a long agent loop that still emits callbacks stays open.
@@ -111,6 +113,11 @@ Start callbacks check for idle traces at most once per `evictionIntervalMs` / `e
 | Tool start/end | Tool call with name, input, output **or** soft/hard error (never both), timing, parent ID |
 | Retriever start/end | Span with query input, output, timing, and parent ID |
 | Nested chain start/end | Child span preserving LangChain parent run IDs (orphan-safe fallback to root) |
+
+In Python, Lemma records a tool call from LangGraph’s `ToolNode` or LangChain’s `create_agent` as failed when its `ToolMessage` has one of:
+
+- A soft error, such as `{"error": "…"}` or `{"isError": true}`, in its content or artifact
+- `status="error"`, which `handle_tool_error` or `handle_validation_error` sets
 
 Promote identity from configurable metadata/tag keys (`threadIdKey` / `thread_id_key`, `userIdKey` / `user_id_key`). Defaults also check `conversation_id`, `session_id`, and `resourceId`.
 

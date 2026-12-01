@@ -122,7 +122,8 @@
               "tracing/instrumentation/generations",
               "tracing/instrumentation/tool-calls",
               "tracing/instrumentation/spans",
-              "tracing/instrumentation/context"
+              "tracing/instrumentation/context",
+              "tracing/instrumentation/go"
             ]
           },
           {
