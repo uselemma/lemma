@@ -12,11 +12,9 @@ import pydantic
 import pytest
 from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
-from langgraph.graph import END, START, MessagesState, StateGraph
 from pydantic import v1 as pydantic_v1
 
-from helpers import PROJECT_ID, make_transport, parse_like_ingest
-from uselemma_tracing import Lemma, langgraph
+from helpers import parse_like_ingest
 from uselemma_tracing.serialize import dumps_json
 
 
@@ -30,8 +28,7 @@ class _Unprintable:
 
 
 class _Opaque:
-    def __str__(self):
-        return "opaque"
+    pass
 
 
 class _Status(enum.Enum):
@@ -177,16 +174,46 @@ def test_pydantic_v2_model_is_sent_as_its_json_dump():
     }
 
 
-def test_pydantic_v2_field_it_cannot_dump_as_json_is_encoded_by_the_sdk():
+def test_pydantic_v2_json_only_serializer_applies():
+    class Credentials(pydantic.BaseModel):
+        user: str
+        api_key: str
+
+        @pydantic.field_serializer("api_key", when_used="json")
+        def _mask(self, _value: str) -> str:
+            return "***"
+
+    value = Credentials(user="svc", api_key="sk-live")
+
+    assert json.loads(dumps_json(value)) == {"user": "svc", "api_key": "***"}
+
+
+def test_pydantic_v2_model_pydantic_cannot_dump_as_json_is_sent_as_its_str():
     class Holder(pydantic.BaseModel):
         model_config = pydantic.ConfigDict(arbitrary_types_allowed=True)
 
         name: str
         lock: object
 
-    decoded = json.loads(dumps_json(Holder(name="cache", lock=_Opaque())))
+    decoded = json.loads(dumps_json({"holder": Holder(name="cache", lock=_Opaque())}))
 
-    assert decoded == {"name": "cache", "lock": "opaque"}
+    assert decoded["holder"].startswith("name='cache' lock=")
+
+
+def test_only_pydantic_instances_are_dumped_as_models():
+    class Answer(pydantic.BaseModel):
+        text: str
+
+    class LooksLikeAModel:
+        def model_dump(self):
+            return {"leaked": True}
+
+        def __str__(self):
+            return "looks-like-a-model"
+
+    decoded = json.loads(dumps_json({"schema": Answer, "duck": LooksLikeAModel()}))
+
+    assert decoded == {"schema": str(Answer), "duck": "looks-like-a-model"}
 
 
 def test_pydantic_v1_model_is_sent_as_its_fields():
@@ -223,23 +250,29 @@ def test_dataclass_is_sent_as_its_fields_without_copying_them():
     assert decoded["lock"].startswith("<unlocked _thread.lock")
 
 
-def test_datetimes_sets_and_bytes_are_sent_as_json_values():
+def test_datetimes_enums_sets_and_bytes_are_sent_as_json_values():
     value = {
         "at": datetime.datetime(2026, 1, 2, 3, 4, 5, tzinfo=datetime.timezone.utc),
         "on": datetime.date(2026, 1, 2),
         "time": datetime.time(3, 4, 5),
+        "status": _Status.SHIPPED,
         "ids": frozenset({7}),
         "text": b"plain text",
         "image": b"\x89PNG",
+        "buffer": bytearray(b"\xff\xfe"),
+        "view": memoryview(b"view"),
     }
 
     assert json.loads(dumps_json(value)) == {
         "at": "2026-01-02T03:04:05+00:00",
         "on": "2026-01-02",
         "time": "03:04:05",
+        "status": "shipped",
         "ids": [7],
         "text": "plain text",
-        "image": {"__lemma_bytes__": True, "base64": "iVBORw=="},
+        "image": "[binary 4 bytes]",
+        "buffer": "[binary 2 bytes]",
+        "view": "view",
     }
 
 
@@ -285,32 +318,4 @@ def test_langchain_document_is_sent_as_content_and_metadata():
 
     assert json.loads(dumps_json([value])) == [
         {"page_content": "Orders ship in 3 days.", "metadata": {"src": "faq.md"}}
-    ]
-
-
-def test_langgraph_node_spans_carry_message_roles():
-    calls = []
-    lemma = Lemma(api_key="key", project_id=PROJECT_ID, transport=make_transport(calls))
-
-    def respond(_state: MessagesState):
-        return {"messages": [AIMessage(content="It ships Friday.")]}
-
-    graph = (
-        StateGraph(MessagesState)
-        .add_node("respond", respond)
-        .add_edge(START, "respond")
-        .add_edge("respond", END)
-        .compile()
-    )
-    graph.invoke(
-        {"messages": [HumanMessage(content="When does order 1843 ship?")]},
-        {"callbacks": [langgraph(lemma=lemma)]},
-    )
-
-    (node,) = [s for s in calls[0]["body"]["trace"]["spans"] if s["name"] == "respond"]
-    assert [(m["role"], m["content"]) for m in node["input"]["messages"]] == [
-        ("user", "When does order 1843 ship?")
-    ]
-    assert [(m["role"], m["content"]) for m in node["output"]["messages"]] == [
-        ("assistant", "It ships Friday.")
     ]

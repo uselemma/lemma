@@ -11,15 +11,13 @@ bad value never drops the trace.
 
 from __future__ import annotations
 
-import base64
 import dataclasses
 import datetime
+import enum
 import json
 import math
 import sys
 from typing import Any
-
-_BYTES_MARKER_KEY = "__lemma_bytes__"
 
 
 def dumps_json(
@@ -53,23 +51,20 @@ def _encode_object(value: Any) -> Any:
         return _langchain_message(value)
     if _is_instance(value, "langchain_core.documents.base", "Document"):
         return _langchain_document(value)
-    if callable(getattr(type(value), "model_dump", None)):  # pydantic v2
-        try:
-            return value.model_dump(mode="json", warnings=False)
-        except Exception:
-            # A field pydantic can't write as JSON: its Python value is
-            # encoded here instead.
-            return value.model_dump(warnings=False)
-    if hasattr(type(value), "__fields__") and callable(getattr(value, "dict", None)):
-        return value.dict()  # pydantic v1
+    if _is_instance(value, "pydantic.main", "BaseModel") or _is_instance(
+        value, "pydantic.v1.main", "BaseModel"
+    ):
+        return _pydantic_model(value)
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         # Shallow, unlike ``asdict``, which deep-copies every field value.
         return {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
     if isinstance(value, (datetime.date, datetime.time)):
         return value.isoformat()
+    if isinstance(value, enum.Enum):
+        return value.value
     if isinstance(value, (set, frozenset)):
         return list(value)
-    if isinstance(value, (bytes, bytearray)):
+    if isinstance(value, (bytes, bytearray, memoryview)):
         return _bytes(value)
     return str(value)
 
@@ -82,7 +77,10 @@ def _is_instance(value: Any, module: str, class_name: str) -> bool:
 
 
 def _langchain_message(message: Any) -> dict[str, Any]:
-    """The ``{role, content, ...}`` shape generation spans already use."""
+    """``normalize_message``'s ``{role, content, ...}`` shape, plus the
+    message ``id``."""
+    # Imported here: ``langchain`` imports ``client``, which imports this
+    # module.
     from .langchain import normalize_message
 
     encoded = normalize_message(message)
@@ -98,14 +96,26 @@ def _langchain_document(document: Any) -> dict[str, Any]:
     return encoded
 
 
-def _bytes(value: bytes | bytearray) -> Any:
+def _pydantic_model(model: Any) -> Any:
+    if not hasattr(model, "model_dump"):
+        return model.dict()  # pydantic v1
     try:
-        return value.decode("utf-8")
+        return model.model_dump(mode="json", warnings=False)
+    except Exception:
+        # A field pydantic can't write as JSON. Python mode would bypass
+        # serializers that apply only to JSON, which can mask a value, so the
+        # model is sent as its ``str()``.
+        return str(model)
+
+
+def _bytes(value: bytes | bytearray | memoryview) -> str:
+    data = bytes(value)
+    try:
+        return data.decode("utf-8")
     except UnicodeDecodeError:
-        return {
-            _BYTES_MARKER_KEY: True,
-            "base64": base64.b64encode(value).decode("ascii"),
-        }
+        # The TypeScript SDK's form: the bytes themselves bloat the payload
+        # and aren't readable.
+        return f"[binary {len(data)} bytes]"
 
 
 def _placeholder(value: Any) -> str:

@@ -383,19 +383,26 @@ Use `attributes` for raw attributes that do not yet have a native SDK keyword.
 Inputs, outputs, metadata, and attributes are sent as JSON:
 
 - pydantic models (v1 and v2) and dataclasses are sent as their fields; a
-  pydantic v2 model is sent as `model_dump(mode="json")`
+  pydantic v2 model is sent as `model_dump(mode="json")`, or as its `str()`
+  when pydantic can't dump it as JSON
 - LangChain messages are sent as `{"role", "content"}`, plus `tool_calls`,
   `tool_call_id`, a tool message's `name`, and the message `id` when they are
   set; LangChain documents are sent as `{"page_content", "metadata"}`, plus
-  `id` when it is set
-- datetimes, dates, and times are sent as ISO 8601 strings and sets as lists
-- bytes are sent as UTF-8 text, or as
-  `{"__lemma_bytes__": true, "base64": "..."}` when they aren't UTF-8
+  `id` when it is set. Messages inside a pydantic model, such as a LangGraph
+  state model, are sent the way `model_dump` writes them
+- datetimes, dates, and times are sent as ISO 8601 strings, enums as their
+  values, and sets as lists
+- bytes are sent as UTF-8 text, or as `"[binary <n> bytes]"` when they aren't
+  UTF-8
 - `NaN`, `inf`, and `-inf` are sent as `null`, as `JSON.stringify` does
 - any other object JSON can't represent is sent as `str(value)`
 - a value that can't be encoded at all, such as a reference cycle or an object
   whose `str()` raises, is sent as `"[unserializable: <type>]"`, and the rest
   of the trace is kept
+
+A field hidden from `repr()` (`field(repr=False)`, `Field(repr=False)`) is
+still sent. Keep a secret out of a trace with pydantic's `SecretStr` or
+`Field(exclude=True)`, or with `before_send`.
 
 ## Configuration
 
