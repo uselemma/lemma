@@ -22,6 +22,7 @@ __pycache__/
 *.pyc
 *.pyo
 .venv/
+.venv-floor/
 *.egg-info/
 .ruff_cache/
 .mypy_cache/
