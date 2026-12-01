@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { leftovers, parseEnvAssignments, type AppEnv } from "./env-file.js";
 import { readFileFollowingSymlinks } from "./files.js";
 import {
-  environmentSelector,
+  selectedEnvironment,
   type OverridingSource,
   type Runtime,
 } from "./runtime.js";
@@ -95,10 +95,6 @@ export function shadowNote(shadow: Shadow): string {
     case "file":
       return `Warning: ${shadow.file} also sets ${variables}. The app's dev server loads it ahead of .env, so the app would keep those values. Remove ${variables} from ${shadow.file}.`;
     case "environment-file":
-      return `Warning: ${shadow.file} also sets ${variables}. ${capitalized(environmentSelector(shadow.environment))}, wrangler loads it ahead of .env, so the Worker would keep those values. Remove ${variables} from ${shadow.file}.`;
+      return `Warning: ${shadow.file} also sets ${variables}. For ${selectedEnvironment(shadow.environment)}, wrangler loads it ahead of .env, so the Worker would keep those values. Remove ${variables} from ${shadow.file}.`;
   }
-}
-
-function capitalized(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1);
 }

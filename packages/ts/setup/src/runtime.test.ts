@@ -120,7 +120,7 @@ describe("the app's runtime", () => {
       notes: [
         ENV_NOTE,
         "Warning: the Wrangler config declares secrets, so wrangler loads LEMMA_API_KEY and LEMMA_PROJECT_ID from .env only when `secrets.required` lists them. Add them to it.",
-        "Warning: for environment staging (`--env staging` or `CLOUDFLARE_ENV=staging`), wrangler loads .dev.vars.staging in place of .env, so the Worker would not see the new values there. Add LEMMA_API_KEY and LEMMA_PROJECT_ID to .dev.vars.staging too.",
+        "Warning: for environment staging (`wrangler dev --env staging`, or `CLOUDFLARE_ENV=staging` with the Cloudflare Vite plugin), wrangler loads .dev.vars.staging in place of .env, so the Worker would not see the new values there. Add LEMMA_API_KEY and LEMMA_PROJECT_ID to .dev.vars.staging too.",
       ],
     });
   });
@@ -267,13 +267,14 @@ describe("the app's runtime", () => {
 
   it.each([
     [
-      "a Worker on .dev.vars",
+      "a Worker on .dev.vars, whose environment files are .dev.vars.<name>",
       {
         "wrangler.toml": "[env.staging]\n",
         ".env": "OTHER=1\n",
         ".dev.vars": "OTHER=1\n",
       },
       [],
+      [WORKER_NOTE],
     ],
     [
       "a Pages project, whose dev server takes no --env",
@@ -284,16 +285,16 @@ describe("the app's runtime", () => {
         ".dev.vars.preview": "OTHER=1\n",
       },
       [ENV_LOCAL],
+      [ENV_NOTE],
     ],
   ])(
-    "checks no environment's own file for %s",
-    async (_case, files, overriding) => {
+    "checks no environment's .env files for %s",
+    async (_case, files, overriding, notes) => {
       const runtime = await runtimeOf(await appWith(files));
       expect(runtime.overriding).toEqual(overriding);
-      expect(runtime.notes.join("\n")).not.toContain("for environment");
+      expect(runtime.notes).toEqual(notes);
     },
   );
-
 
   it.each([
     ["wrangler.toml", 'pages_build_output_dir = "dist"\n'],
@@ -403,7 +404,7 @@ describe("the app's runtime", () => {
     );
     expect(runtime.notes).toEqual([
       WORKER_NOTE,
-      "Warning: for environment staging (`--env staging` or `CLOUDFLARE_ENV=staging`), wrangler loads .dev.vars.staging in place of .dev.vars, so the Worker would not see the new values there. Add LEMMA_API_KEY and LEMMA_PROJECT_ID to .dev.vars.staging too.",
+      "Warning: for environment staging (`wrangler dev --env staging`, or `CLOUDFLARE_ENV=staging` with the Cloudflare Vite plugin), wrangler loads .dev.vars.staging in place of .dev.vars, so the Worker would not see the new values there. Add LEMMA_API_KEY and LEMMA_PROJECT_ID to .dev.vars.staging too.",
     ]);
   });
 

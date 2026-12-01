@@ -331,7 +331,7 @@ describe("start", () => {
         ".env.staging": "LEMMA_PROJECT_ID=old\n",
       });
       expect(warnings).toContain(
-        "Warning: .env.staging also sets LEMMA_PROJECT_ID. For environment staging (`--env staging` or `CLOUDFLARE_ENV=staging`), wrangler loads it ahead of .env, so the Worker would keep those values. Remove LEMMA_PROJECT_ID from .env.staging.",
+        "Warning: .env.staging also sets LEMMA_PROJECT_ID. For environment staging (`wrangler dev --env staging`, or `CLOUDFLARE_ENV=staging` with the Cloudflare Vite plugin), wrangler loads it ahead of .env, so the Worker would keep those values. Remove LEMMA_PROJECT_ID from .env.staging.",
       );
     });
   });

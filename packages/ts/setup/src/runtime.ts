@@ -58,9 +58,13 @@ const DOTENV: Runtime = {
   notes: [],
 };
 
-/** How a Worker's dev server is told to use the environment `name`. */
-export function environmentSelector(name: string): string {
-  return `for environment ${name} (\`--env ${name}\` or \`CLOUDFLARE_ENV=${name}\`)`;
+/**
+ * The environment `name`, with how a Worker's dev server selects it: wrangler
+ * reads an environment's own files only for `--env`, while the Cloudflare
+ * Vite plugin takes `CLOUDFLARE_ENV`.
+ */
+export function selectedEnvironment(name: string): string {
+  return `environment ${name} (\`wrangler dev --env ${name}\`, or \`CLOUDFLARE_ENV=${name}\` with the Cloudflare Vite plugin)`;
 }
 
 const DEV_SERVER =
@@ -237,27 +241,25 @@ function devVarsEnvironments(names: ReadonlySet<string>) {
 
 /**
  * The warnings about what keeps the `variables` setup writes to `envFile`
- * from a Worker: an undeclared secret, and an environment's own file, when
- * the dev server can select environments.
+ * from a Worker: an undeclared secret, and each `.dev.vars.<environment>`
+ * file in `devVarsFiles`.
  */
 function workerWarnings(input: {
-  names: ReadonlySet<string>;
   config: WranglerConfig;
   envFile: Runtime["envFile"];
   variables: readonly string[];
-  selectsEnvironments: boolean;
+  devVarsFiles: readonly { name: string; environment: string }[];
 }): string[] {
-  const { names, config, envFile, variables, selectsEnvironments } = input;
+  const { config, envFile, variables, devVarsFiles } = input;
   const notes: string[] = [];
   if (config.declaresSecrets) {
     notes.push(
       `Warning: the Wrangler config declares secrets, so wrangler loads ${listed(variables)} from ${envFile} only when \`secrets.required\` lists them. Add them to it.`,
     );
   }
-  const files = selectsEnvironments ? devVarsEnvironments(names) : [];
-  for (const { name, environment } of files) {
+  for (const { name, environment } of devVarsFiles) {
     notes.push(
-      `Warning: ${environmentSelector(environment)}, wrangler loads ${name} in place of ${envFile}, so the Worker would not see the new values there. Add ${listed(variables)} to ${name} too.`,
+      `Warning: for ${selectedEnvironment(environment)}, wrangler loads ${name} in place of ${envFile}, so the Worker would not see the new values there. Add ${listed(variables)} to ${name} too.`,
     );
   }
   return notes;
@@ -346,11 +348,10 @@ export async function detectRuntime(input: {
     notes: [
       ...notes,
       ...workerWarnings({
-        names,
         config,
         envFile,
         variables,
-        selectsEnvironments,
+        devVarsFiles: selectsEnvironments ? devVarsEnvironments(names) : [],
       }),
       ...varsWarning,
     ],
