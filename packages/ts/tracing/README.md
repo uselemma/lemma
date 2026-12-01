@@ -388,8 +388,9 @@ fallback. Call `flush()` after a run to send its trace. It waits only for
 traces whose root run already ended, so concurrent traces on the same handler
 stay intact; call `shutdown()` before the process exits to also send traces
 still open. A trace whose root never ends, such as an abandoned stream, is sent
-as a partial trace from the next start callback after it has been idle for
-`openTraceTtlMs` (default 2 hours; `null` disables).
+as a partial trace by a start callback once it has been idle for
+`openTraceTtlMs` (default 2 hours; `null` disables). Start callbacks check at
+most once per `evictionIntervalMs` (default 5 minutes).
 
 ```typescript
 import { ChatOpenAI } from "@langchain/openai";
