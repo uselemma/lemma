@@ -1,15 +1,23 @@
 """Encode trace content as JSON that ingest accepts.
 
 Ingest parses the body with ``JSON.parse``, so a non-finite float is sent as
-``null``, as ``JSON.stringify`` does. A value that can't be encoded, such as a
+``null``, as ``JSON.stringify`` does. A pydantic model, a dataclass or a
+LangChain document is sent as its fields, the way ``JSON.stringify`` sends a
+JavaScript object, and a LangChain message as ``{role, content, ...}``.
+Datetimes, enums, sets and bytes have JSON forms of their own, and any other
+object is sent as its ``str()``. A value that can't be encoded, such as a
 reference cycle or an object whose ``str()`` raises, becomes a placeholder in
 its own field, so one bad value never drops the trace.
 """
 
 from __future__ import annotations
 
+import dataclasses
+import datetime
+import enum
 import json
 import math
+import sys
 from typing import Any
 
 
@@ -40,7 +48,90 @@ def dumps_json(
 
 def _encode_object(value: Any) -> Any:
     """What a value that isn't a JSON type is sent as."""
+    # LangChain messages and documents are pydantic models, so they are
+    # matched before the pydantic branches.
+    if _is_instance(value, "langchain_core.messages.base", "BaseMessage"):
+        # Imported here: ``langchain`` imports ``client``, which imports this
+        # module.
+        from .langchain import normalize_message
+
+        return normalize_message(value)
+    if _is_instance(value, "langchain_core.documents.base", "Document"):
+        return _langchain_document(value)
+    # A pydantic v2 model or pydantic dataclass, through the serializer behind
+    # ``model_dump``.
+    pydantic_serializer = getattr(type(value), "__pydantic_serializer__", None)
+    if pydantic_serializer is not None:
+        return _pydantic_json(value, pydantic_serializer)
+    # A pydantic<2 install (pydantic.main) or the pydantic.v1 shim.
+    if _is_instance(value, "pydantic.main", "BaseModel") or _is_instance(
+        value, "pydantic.v1.main", "BaseModel"
+    ):
+        return value.dict()
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        # Shallow, unlike ``asdict``, which deep-copies every field value.
+        return {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
+    if isinstance(value, (datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, enum.Enum):
+        return value.value
+    if isinstance(value, (set, frozenset)):
+        return list(value)
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return _bytes(value)
     return str(value)
+
+
+def _is_instance(value: Any, module: str, class_name: str) -> bool:
+    # Looked up in ``sys.modules``: an instance exists only once its module is
+    # imported, so this never imports an optional framework.
+    cls = getattr(sys.modules.get(module), class_name, None)
+    return cls is not None and isinstance(value, cls)
+
+
+def _langchain_document(document: Any) -> dict[str, Any]:
+    encoded = {"page_content": document.page_content, "metadata": document.metadata}
+    if getattr(document, "id", None):
+        encoded["id"] = document.id
+    return encoded
+
+
+def _pydantic_json(value: Any, serializer: Any) -> Any:
+    options = _pydantic_alias_options()
+    try:
+        # ``fallback`` sends a field value of a type pydantic doesn't know
+        # through these rules, keeping the rest of the dump.
+        return serializer.to_python(
+            value, mode="json", warnings=False, fallback=_encode_object, **options
+        )
+    except Exception:
+        # Pydantic can't write the whole model as JSON: for example, it holds
+        # bytes that aren't UTF-8 or a value whose ``str()`` raises. Python
+        # mode keeps the structure and applies ``exclude`` and ``SecretStr``,
+        # but not ``when_used="json"`` serializers.
+        return serializer.to_python(value, warnings=False, **options)
+
+
+def _pydantic_alias_options() -> dict[str, Any]:
+    config_keys = getattr(
+        getattr(sys.modules.get("pydantic"), "ConfigDict", None), "__annotations__", {}
+    )
+    if "serialize_by_alias" in config_keys:
+        # Pydantic 2.11+: the core resolves each model's own setting, as
+        # ``model_dump`` does.
+        return {}
+    # Before 2.11 the core defaulted to aliases; ``model_dump`` passes False.
+    return {"by_alias": False}
+
+
+def _bytes(value: bytes | bytearray | memoryview) -> str:
+    data = bytes(value)
+    try:
+        return data.decode("utf-8")
+    except UnicodeDecodeError:
+        # Raw binary bloats the payload and isn't readable, so only its size
+        # is sent.
+        return f"[binary {len(data)} bytes]"
 
 
 def _placeholder(value: Any) -> str:

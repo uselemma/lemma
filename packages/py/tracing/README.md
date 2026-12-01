@@ -382,11 +382,34 @@ Use `attributes` for raw attributes that do not yet have a native SDK keyword.
 
 Inputs, outputs, metadata, and attributes are sent as JSON:
 
+- pydantic models (v1 and v2) and dataclasses are sent as their fields; a
+  pydantic v2 model or pydantic dataclass is sent as `model_dump(mode="json")`
+  writes it, with any field value pydantic can't write as JSON sent by the
+  rules below
+- LangChain messages are sent as `{"role", "content"}`, plus `tool_calls`,
+  `tool_call_id`, and a tool message's `name` when they are set, the shape
+  generation spans use; LangChain documents are sent as
+  `{"page_content", "metadata"}`, plus `id` when it is set. Messages inside a
+  pydantic model, such as a LangGraph state model, are sent the way
+  `model_dump` writes them, by their declared type: annotate a message list as
+  `list[AnyMessage]`, not `list[BaseMessage]`, to keep an AI message's
+  `tool_calls`
+- datetimes, dates, and times are sent as ISO 8601 strings, enums as their
+  values, and sets as lists
+- bytes are sent as UTF-8 text, or as `"[binary <n> bytes]"` when they aren't
+  UTF-8
 - `NaN`, `inf`, and `-inf` are sent as `null`, as `JSON.stringify` does
 - any other object JSON can't represent is sent as `str(value)`
-- a value that can't be encoded at all, such as a reference cycle or an object
-  whose `str()` raises, is sent as `"[unserializable: <type>]"`, and the rest
-  of the trace is kept
+- a value that can't be encoded at all, such as a reference cycle, an object
+  whose `str()` raises, or a pydantic model whose field serializer raises, is
+  sent as `"[unserializable: <type>]"`, and the rest of the trace is kept
+
+A field hidden from `repr()` (`field(repr=False)`, `Field(repr=False)`) is
+still sent. Keep a secret out of a trace with pydantic's `SecretStr` or
+`Field(exclude=True)`, or with `before_send`. A serializer marked
+`when_used="json"` applies only while pydantic can write the whole model as
+JSON. A model that can't be written that way, for example one that also holds
+non-UTF-8 bytes, is sent in Python mode, where that serializer doesn't run.
 
 ## Configuration
 
