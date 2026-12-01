@@ -30,13 +30,13 @@ import {
   createDeliveryFetch,
   deliverTrace,
   rejectedCredentialStatus,
-  retainedReason,
 } from "./coding-agent-delivery";
 import {
   acquireFlushLock,
   flushPendingTurns,
-  writePendingTurn,
+  retainedReason,
   type RetainedTurn,
+  writePendingTurn,
 } from "./coding-agent-queue";
 
 const directories: string[] = [];

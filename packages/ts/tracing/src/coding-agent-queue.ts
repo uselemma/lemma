@@ -16,11 +16,11 @@ import type {
   CompletedCodingAgentTurn,
 } from "./coding-agent";
 import {
+  isRecord,
   pendingEntryNames,
   prepareFlush,
   stopOnRejectedCredential,
 } from "./coding-agent-backlog";
-import { retainedReason } from "./coding-agent-delivery";
 
 /**
  * The pending-turn queue of the coding-agent plugins that run inside the
@@ -34,10 +34,6 @@ import { retainedReason } from "./coding-agent-delivery";
  * directory lock that one process owns at a time, removes each file once its
  * trace is delivered, and leaves a failed one for the next flush.
  */
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 /** Total time one flush spends delivering, so a backlog never holds the agent. */
 export const DEFAULT_FLUSH_TIMEOUT_MS = 10_000;
@@ -191,6 +187,7 @@ export async function writePendingTurn(
   await rename(temporaryPath, path);
 }
 
+/** Why a flush kept a queued turn for a later flush. */
 export type RetainedTurn =
   /** The file is unreadable, or not a completed turn of this harness. */
   | { kind: "invalid" }
@@ -288,6 +285,15 @@ export async function flushPendingTurns<Credentials extends CredentialScope>(
     const remaining = await pendingEntryNames(options.dataDir);
     if (!remaining.some((entry) => !attempted.has(entry))) return sent;
   }
+}
+
+/**
+ * Why a queued trace was kept, for a retry warning. A file that fails to
+ * parse is not quoted, since the parser's message can echo its content.
+ */
+export function retainedReason(error: unknown): string {
+  if (error instanceof SyntaxError) return "the queued trace is not valid JSON";
+  return error instanceof Error ? error.message : String(error);
 }
 
 /** Why the shared flush kept a queued turn, for a retry warning. */

@@ -23,9 +23,9 @@ import {
   prepareFlush,
   stopOnRejectedCredential,
 } from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
+import { retainedReason } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 import {
   deliverTrace,
-  retainedReason,
 } from "../../../packages/ts/tracing/src/coding-agent-delivery.js";
 
 import {

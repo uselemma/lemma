@@ -98,12 +98,3 @@ export async function deliverTrace(
     throw new TraceDeliveryError(status, error);
   }
 }
-
-/**
- * Why a queued trace was kept, for a retry warning. A file that fails to
- * parse is not quoted, since the parser's message can echo its content.
- */
-export function retainedReason(error: unknown): string {
-  if (error instanceof SyntaxError) return "the queued trace is not valid JSON";
-  return error instanceof Error ? error.message : String(error);
-}
