@@ -133,6 +133,9 @@ def _lookup_string(
             value = source.get(key)
             if isinstance(value, str) and value:
                 return value
+            # Ingest keeps an id only as a string; an ORM primary key is an int.
+            if isinstance(value, int) and not isinstance(value, bool):
+                return str(value)
     return None
 
 
