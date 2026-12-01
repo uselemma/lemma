@@ -636,9 +636,11 @@ def _locked(callback: Callable[..., None]) -> Callable[..., None]:
                 try:
                     callback(self, *args, **kwargs)
                 finally:
-                    self._depth -= 1
-                    if self._depth == 0:
+                    # Swapped before the count drops, so a call that re-enters
+                    # here appends to the list this call takes.
+                    if self._depth == 1:
                         finished, self._finished = self._finished, []
+                    self._depth -= 1
         finally:
             for context, started_at, ended_at in finished:
                 self.lemma._deliver_automatic_without_blocking_loop(
@@ -711,7 +713,9 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         # it, and the parallel branches of a sync run. Callbacks change this
         # state only under the lock. It is reentrant because the cycle
         # collector can close an abandoned stream generator on a thread that
-        # holds it, and LangChain then calls on_chain_error on that thread.
+        # holds it, and LangChain then calls on_chain_error on that thread in
+        # the middle of the outer callback, so loops over the maps iterate a
+        # snapshot.
         self._lock = threading.RLock()
         # ``_locked`` calls in progress on the thread that holds the lock.
         self._depth = 0
@@ -921,7 +925,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
 
     def _run_activity(self) -> dict[str, list[datetime]]:
         activity: dict[str, list[datetime]] = {}
-        for run in self._runs.values():
+        for run in list(self._runs.values()):
             activity.setdefault(run.owning_trace_id, []).append(run.started_at)
         return activity
 
@@ -954,7 +958,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         self._finalize(run.owning_trace_id, stored)
 
     def _deferred_owner_for(self, owning_trace_id: str) -> StoredRun | None:
-        for run in self._runs.values():
+        for run in list(self._runs.values()):
             if (
                 run.owns_trace
                 and run.defer_finalize

@@ -1554,7 +1554,7 @@ def test_a_callback_that_raises_still_delivers_the_traces_it_finished():
     assert [call["body"]["trace"]["name"] for call in calls] == ["stale"]
 
 
-def test_shutdown_keeps_a_run_another_thread_opens_during_its_flush(monkeypatch):
+def test_shutdown_keeps_a_run_opened_while_it_waits_for_deliveries(monkeypatch):
     calls = []
     handler = langchain(api_key="key", project_id=PROJECT_ID, transport=make_transport(calls))
     monkeypatch.setattr(

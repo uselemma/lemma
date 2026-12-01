@@ -74,7 +74,7 @@ def select_stale_traces(
     activity = run_activity or {}
     return [
         (trace_id, stored)
-        for trace_id, stored in traces.items()
+        for trace_id, stored in list(traces.items())
         if not stored.ended
         and last_activity_at(stored, activity.get(trace_id, ())) < cutoff
     ]
