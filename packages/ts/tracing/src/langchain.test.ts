@@ -1103,8 +1103,10 @@ describe("langChain open-trace TTL", () => {
 
     h.handleChainStart({ name: "stale" }, "left hanging", "stale-1");
     h.handleLLMStart({ name: "ChatOpenAI" }, ["left hanging"], "llm-stale", "stale-1");
-    at(3 * HOUR - 5 * MINUTE);
+    at(HOUR + 30 * MINUTE);
     h.handleChainStart({ name: "fresh" }, "still running", "fresh-1");
+    await h.flush();
+    expect(fetchMock).not.toHaveBeenCalled();
 
     at(3 * HOUR);
     h.handleChainStart({ name: "trigger" }, "sweep", "trigger-1");
@@ -1174,19 +1176,45 @@ describe("langChain open-trace TTL", () => {
 
     h.handleChainStart({ name: "ended-child" }, "hi", "long-1");
     h.handleChainStart({ name: "open-child" }, "hi", "long-2");
-    at(HOUR + 50 * MINUTE);
+    at(30 * MINUTE);
     h.handleLLMStart({ name: "ChatOpenAI" }, ["hi"], "llm-1", "long-1");
+    at(HOUR + 50 * MINUTE);
     await h.handleLLMEnd({ generations: [[{ text: "still going" }]] }, "llm-1");
     h.handleLLMStart({ name: "ChatOpenAI" }, ["hi"], "llm-2", "long-2");
 
     // Opened 3 hours ago, but idle for only 70 minutes.
     at(3 * HOUR);
     h.handleChainStart({ name: "other" }, "later", "other-1");
+    await h.flush();
+    expect(fetchMock).not.toHaveBeenCalled();
+
     await h.handleChainEnd("done", "long-1");
     await h.flush();
-
     expect(sentTraceNames(fetchMock)).toEqual(["ended-child"]);
-    expect(jsonBody(fetchMock.mock.calls[0]).trace.spans).toHaveLength(1);
+    expect(jsonBody(fetchMock.mock.calls[0]).trace).toMatchObject({
+      output: "done",
+      spans: [expect.objectContaining({ name: "ChatOpenAI" })],
+    });
+  });
+
+  it("sweeps before a start callback looks up its parent, as the Python handler does", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const h = handler(fetchMock, { evictionIntervalMs: 0 });
+    captureWarnings();
+
+    h.handleChainStart({ name: "paused" }, "hi", "root-1");
+    at(3 * HOUR);
+    h.handleLLMStart({ name: "ChatOpenAI" }, ["resume"], "llm-1", "root-1");
+    await h.handleLLMEnd({ generations: [[{ text: "resumed" }]] }, "llm-1");
+    await h.flush();
+
+    const traces = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+    expect(
+      traces.map((t: { name: string; spans: unknown[] }) => [t.name, t.spans.length]),
+    ).toEqual([
+      ["paused", 0],
+      ["ChatOpenAI", 1],
+    ]);
   });
 
   it("never evicts when openTraceTtlMs is null", async () => {

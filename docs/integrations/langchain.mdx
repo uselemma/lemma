@@ -12,8 +12,6 @@ Use Lemma’s LangChain integration when your app runs chains, chat models, retr
 
 You do not need to wrap LangChain calls in `lemma.trace()`. Pass the callback handler through LangChain’s `callbacks` option, then `flush()` to send the trace. A complete docs-chat agent using this integration lives in [`examples/langchain`](https://github.com/uselemma/lemma/tree/main/examples/langchain) (TypeScript) and [`examples/python/langchain`](https://github.com/uselemma/lemma/tree/main/examples/python/langchain) (Python). See [Runnable examples](/guides/examples).
 
-In a long-lived process, open traces that stay idle past `openTraceTtlMs` / `open_trace_ttl` (default 2 hours) are finalized and sent so handler state cannot grow without bound. Last activity is the latest of the root open time, child ends, and in-flight run starts, so a long agent loop that still emits callbacks is not evicted. The sweep runs from every start callback (`handle*Start` / `on_*_start`) at most once per `evictionIntervalMs` / `eviction_interval` (default 5 minutes), and logs one warning with the IDs of the traces it sends. Lemma sends the partial owned trace, the same payload `shutdown()` sends, rather than dropping abandoned runs. Pass `openTraceTtlMs: null` / `open_trace_ttl=None` to disable.
-
 ## TypeScript
 
 Install LangChain and the Lemma SDK:
@@ -89,6 +87,12 @@ def call_agent(user_message: str, conversation_id: str):
 ```
 
 In async code, `ainvoke()` hands delivery to the SDK’s worker pool and returns without waiting for it, so retries don’t block your event loop. Await `lemma_handler.aflush()` before a short-lived process such as a serverless handler returns: it waits for those deliveries without blocking the loop. In sync code, call `lemma_handler.flush()`.
+
+## Traces whose root run never ends
+
+A root run that never ends, such as an abandoned stream, keeps its trace open. The handler sends that partial trace once it has been idle for `openTraceTtlMs` / `open_trace_ttl` (default 2 hours), so handler memory stays bounded. Idle time counts from the latest start or end of any run in the trace, so a long agent loop that still emits callbacks stays open.
+
+Start callbacks check for idle traces at most once per `evictionIntervalMs` / `eviction_interval` (default 5 minutes). Each check that sends traces logs one warning with their LangChain root run IDs. The payload matches what `shutdown()` sends, with no error status. Pass `openTraceTtlMs: null` / `open_trace_ttl=None` to turn this off.
 
 ## What Lemma records
 
