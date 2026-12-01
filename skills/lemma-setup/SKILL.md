@@ -136,7 +136,7 @@ If the output warns that a file already sets `LEMMA_API_KEY`, `LEMMA_PROJECT_ID`
 
 If the output warns about a `.dev.vars.<environment>` file, ask the user to add the variables it names to that file too, without reading it. If it warns that the Wrangler config declares secrets, add the variables it names to `secrets.required` in that config.
 
-If the output warns that git doesn't ignore `.env`, add `.env` to `.gitignore`. If it says git tracks `.env`, `.gitignore` alone can't keep a key out of commits: ask the user before you add `.env` to `.gitignore` and run `git rm --cached .env` from the app's directory, as the output says. Committing that removes `.env` from the repository, and pulling the commit deletes `.env` from each teammate's working copy. If the user keeps `.env` tracked, they copy the values from the private file into a gitignored file the app loads, such as `.env.local` for Next.js, never into `.env`.
+If the output warns that git doesn't ignore `.env`, add `.env` to `.gitignore`. If it says git tracks `.env`, `.gitignore` alone can't keep a key out of commits: ask the user before you add `.env` to `.gitignore` and run `git rm --cached .env` from the app's directory, as the output says. Committing that removes `.env` from the repository, and pulling the commit deletes `.env` from each teammate's working copy. If the user keeps `.env` tracked, they copy the values from the private file into a gitignored file the app loads, such as `.env.local` for Next.js, never into `.env`. If the output also says to revoke the `LEMMA_API_KEY` the tracked `.env` holds, tell the user: untracking doesn't remove a key already in git history, so they revoke it under **Developer → API keys** in case it was pushed.
 
 ## 4. Instrument with lemma-tracing
 
