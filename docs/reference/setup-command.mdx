@@ -67,14 +67,24 @@ The key is named for the coding agent and the day, for example `Setup: Claude Co
 
 If git neither tracks nor ignores `.env`, the command prints a warning. Add `.env` to `.gitignore` before you commit. A `.env` that git already tracks stays in every commit whatever `.gitignore` says, so setup saves the values to the private file instead and tells you to add `.env` to `.gitignore` and run `git rm --cached .env`. Once you commit that, pulling the commit deletes `.env` from each teammate’s working copy. To keep `.env` tracked, copy the values into a gitignored file your app loads, such as `.env.local` for Next.js.
 
+Untracking `.env` doesn’t remove a key already in git history. When the tracked `.env` holds a `LEMMA_API_KEY`, setup also tells you to revoke that key, in case it was pushed. Revoke it under **Developer → API keys** in your organization settings.
+
 `start` and `wait` also warn when `.env.development.local`, `.env.local`, `.env.development`, or the environment they run in already sets a variable setup writes, even to an empty value, or a `LEMMA_BASE_URL` that a production setup removes. The app would use those values instead of the new ones:
 
-- **A file**: in development, Next.js and Vite-based frameworks load these files ahead of `.env`. Remove the variables from the file
+- **A file**: in development, Next.js and Vite-based frameworks load these files ahead of `.env`, and wrangler loads `.env.local` ahead of it. Remove the variables from the file
 - **The environment**: dotenv, `node --env-file`, python-dotenv, Next.js, and Vite keep a variable the environment already sets. Run the app without it, and remove the export where it’s set
 
 The warning names the variables, never their values.
 
-In a Cloudflare Workers app, one with `wrangler.json`, `wrangler.jsonc`, or `wrangler.toml` in the directory, setup uses `.dev.vars` wherever this section says `.env`: `wrangler dev` reads `.dev.vars`, and ignores `.env` once `.dev.vars` exists. `start` says so before the approval, and names `.env` or `.env.local` when they would stop reaching the Worker. Setup still adds the placeholders to `.env.example`. Once `.dev.vars` exists, a Worker loads neither `.env.local` nor the shell’s environment, so setup warns instead about each `.dev.vars.<environment>` file, which wrangler loads in place of `.dev.vars` for that environment. When the Wrangler config declares `secrets`, `start` warns to add the variables setup writes to `secrets.required`, since wrangler loads only the keys listed there from `.dev.vars`.
+In a Cloudflare Workers app, one with `wrangler.json`, `wrangler.jsonc`, or `wrangler.toml` in the directory, `wrangler dev` reads `.dev.vars` when it exists, and `.env` with `.env.local` otherwise. So setup writes `.dev.vars` when it exists or there’s no `.env`, and `.env` otherwise, which keeps the app’s other `.env` variables reaching the Worker. `start` says which before the approval, and names `.env.local` when creating `.dev.vars` would stop it reaching the Worker. Setup still adds the placeholders to `.env.example`.
+
+For a Worker, `start` and `wait` warn only about what wrangler loads ahead of the file setup writes:
+
+- **`.env.local`**: when setup writes `.env`, as in the list above
+- **The environment**: when setup writes `.env` and the Wrangler config declares `secrets` or `CLOUDFLARE_INCLUDE_PROCESS_ENV` is `true`. Otherwise wrangler doesn’t read it
+- **`.dev.vars.<environment>`**: wrangler loads it in place of the file setup writes for that environment
+
+When the Wrangler config declares `secrets`, `start` and `wait` warn to add the variables setup writes to `secrets.required`, since wrangler loads only the keys listed there. When the config sets one of those variables under `vars`, they warn to remove it, and to redeploy first if your deployment has it, before you run the secret commands. Wrangler refuses a secret whose name a var uses, and deploying the var deletes the secret.
 
 Next.js (including through OpenNext), SvelteKit, and Nuxt run their dev server in Node and load `.env` themselves, so setup keeps `.env` when one of their config files is beside a Wrangler config. Astro and React Router on Cloudflare run their dev server in the Workers runtime, so setup treats them as Workers. With any Wrangler config, `wait` ends with an `npx wrangler secret put` command for each variable, in place of the line that says to add the variables to your deployment’s environment variables or secrets. For a Pages project it gives `npx wrangler pages secret put` instead, and says to redeploy, since Pages secrets reach only later deployments.
 

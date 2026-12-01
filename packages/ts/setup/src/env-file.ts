@@ -71,18 +71,26 @@ function setEntries(values: EnvValues): [string, string][] {
 }
 
 /**
- * The variables `values` removes that `assignments` gives a value. An empty
- * assignment doesn't count: both SDKs treat it as unset, so setup neither
- * removes nor reports it.
+ * Whether `assignments` gives `name` a value. An empty assignment doesn't
+ * count: both SDKs treat it as unset.
+ */
+function assignsValue(
+  assignments: ReadonlyMap<string, readonly string[]>,
+  name: string,
+): boolean {
+  return (assignments.get(name) ?? []).some((value) => value.trim() !== "");
+}
+
+/**
+ * The variables `values` removes that `assignments` gives a value, so setup
+ * neither removes nor reports an empty one.
  */
 export function leftovers(
   values: EnvValues,
   assignments: ReadonlyMap<string, readonly string[]>,
 ): string[] {
   return Object.keys(values).filter(
-    (name) =>
-      values[name] === null &&
-      (assignments.get(name) ?? []).some((value) => value.trim() !== ""),
+    (name) => values[name] === null && assignsValue(assignments, name),
   );
 }
 
@@ -200,12 +208,17 @@ function existingIngestKey(
     : { kind: "unusable" };
 }
 
-/** Why setup does not write the env file; each reads after the path. */
-type NotWrittenWhy = NotEditableWhy | "is tracked by git";
+/**
+ * Why setup does not write the env file. `reason` is a clause: the line
+ * that prints it adds the file's prefix and the period. `advice` is one or
+ * two sentences that follow the note before approval and the line naming
+ * the saved file.
+ */
+type NotWritten = { reason: string; advice: string | null };
 
 /** The env file as setup sees it: a file it may write (or create), or not. */
 type EnvFile =
-  | { kind: "not-editable"; why: NotWrittenWhy }
+  | ({ kind: "not-editable" } & NotWritten)
   | { kind: "editable"; contents: string | null; mode: number | null };
 
 /**
@@ -215,28 +228,40 @@ type EnvFile =
  */
 async function readEnvFile(path: string, run: RunCommand): Promise<EnvFile> {
   const state = await inspectFile(path);
-  if (state.kind === "not-editable") return state;
+  if (state.kind === "not-editable") return notEditable(path, state.why, null);
   if ((await isGitTracked(path, run)) === true) {
-    return { kind: "not-editable", why: "is tracked by git" };
+    const holdsKey =
+      state.kind === "file" &&
+      assignsValue(parseEnvAssignments(state.contents), API_KEY_VARIABLE);
+    return notEditable(path, "is tracked by git", untrackAdvice(path, holdsKey));
   }
   return state.kind === "missing"
     ? { kind: "editable", contents: null, mode: null }
     : { kind: "editable", contents: state.contents, mode: state.mode };
 }
 
-function notWrittenReason(path: string, why: NotWrittenWhy): string {
-  return `${path} ${why}, so setup does not write it`;
+function notEditable(
+  path: string,
+  why: NotEditableWhy | "is tracked by git",
+  advice: string | null,
+): Extract<EnvFile, { kind: "not-editable" }> {
+  return {
+    kind: "not-editable",
+    reason: `${path} ${why}, so setup does not write it`,
+    advice,
+  };
 }
 
 /**
- * What to do before a key goes into the env file, said with each line about the
- * private file: `git rm --cached` untracks a file, `.gitignore` alone never
- * does.
+ * What to do about an env file git tracks before the new key goes into it:
+ * `git rm --cached` untracks a file, `.gitignore` alone never does, and
+ * neither removes a key the file already holds from git history.
  */
-function notWrittenAdvice(path: string, why: NotWrittenWhy): string | null {
-  return why === "is tracked by git"
-    ? `Add ${basename(path)} to .gitignore and run \`${shownCommandIn(dirname(path), "git", ["rm", "--cached", basename(path)])}\` so git stops tracking it, before a key goes into it.`
-    : null;
+function untrackAdvice(path: string, holdsKey: boolean): string {
+  const untrack = `Add ${basename(path)} to .gitignore and run \`${shownCommandIn(dirname(path), "git", ["rm", "--cached", basename(path)])}\` so git stops tracking it, before the new key goes into it.`;
+  return holdsKey
+    ? `${untrack} In your organization settings, under Developer → API keys, revoke the ${API_KEY_VARIABLE} it holds, in case it was pushed.`
+    : untrack;
 }
 
 /**
@@ -258,17 +283,8 @@ type EnvTargetBase = {
 
 type EnvFileTarget = EnvTargetBase & { kind: "env-file" };
 
-/**
- * A key announced, before approval, to go to its private file. `reason` is
- * a clause: the line that prints it adds the file's prefix and the period.
- * `advice` is a sentence that follows the note before approval and the
- * line naming the saved file.
- */
-type PrivateTarget = {
-  kind: "private";
-  reason: string;
-  advice: string | null;
-};
+/** A key announced, before approval, to go to its private file. */
+type PrivateTarget = { kind: "private" } & NotWritten;
 
 /**
  * Where the app's ingest key goes, decided before the handshake starts.
@@ -297,8 +313,8 @@ export async function planEnvTarget(
     return {
       kind: "private",
       path,
-      reason: notWrittenReason(path, file.why),
-      advice: notWrittenAdvice(path, file.why),
+      reason: file.reason,
+      advice: file.advice,
       existing: { kind: "none" },
       assignments: new Map(),
       fallbackPath,
@@ -352,7 +368,7 @@ type EnvWrite =
       removed: string[];
       mode: number | null;
     }
-  | { written: false; reason: string; advice: string | null };
+  | ({ written: false } & NotWritten);
 
 /**
  * The one writer of the env file: sets and removes `values` in place,
@@ -369,8 +385,8 @@ async function upsertEnvFile(
     if (file.kind === "not-editable") {
       return {
         written: false,
-        reason: notWrittenReason(path, file.why),
-        advice: notWrittenAdvice(path, file.why),
+        reason: file.reason,
+        advice: file.advice,
       };
     }
     const assignments = parseEnvAssignments(file.contents ?? "");
@@ -413,7 +429,7 @@ async function upsertEnvFile(
  */
 export type IngestPlacement =
   | Extract<Placement, { placed: true }>
-  | { placed: false; reason: string; advice: string | null };
+  | ({ placed: false } & NotWritten);
 
 /**
  * Writes the new ingest key, its project, and the app's API values to the
@@ -567,7 +583,7 @@ export async function saveIngestKeyPrivately(input: {
   apiKey: string;
   appEnv: AppEnv;
   reason: string;
-  /** A sentence that follows the line naming the private file. */
+  /** One or two sentences that follow the line naming the private file. */
   advice: string | null;
 }): Promise<PrivateSave> {
   const { file, reason } = input;

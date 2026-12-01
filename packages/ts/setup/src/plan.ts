@@ -55,7 +55,11 @@ export async function plan(input: {
 }): Promise<SetupPlan> {
   const { environment, appDir, harness, paths } = input;
   const appEnv = appEnvFor(input.apiUrl);
-  const runtime = await detectRuntime(appDir, appEnv.variables);
+  const runtime = await detectRuntime({
+    appDir,
+    variables: appEnv.variables,
+    env: environment.env,
+  });
   const [env, example, mcp, shadows] = await Promise.all([
     planEnvTarget(
       join(appDir, runtime.envFile),
@@ -70,10 +74,12 @@ export async function plan(input: {
       env: environment.env,
       run: environment.run,
     }),
-    // A Worker loads neither `.env.local` nor the shell's environment.
-    runtime.envFile === ".env"
-      ? findShadows({ appDir, env: environment.env, appEnv })
-      : [],
+    findShadows({
+      appDir,
+      env: environment.env,
+      appEnv,
+      overriding: runtime.overriding,
+    }),
   ]);
   return {
     runtime,

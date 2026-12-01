@@ -68,7 +68,7 @@ describe("existing keys", () => {
     expect(printed(run)).not.toContain(EXISTING_KEY);
   });
 
-  it("never checks or keeps a key in a .env git tracks, and saves the new key privately", async () => {
+  it("never checks or keeps a key in a .env git tracks, saves the new key privately, and says to revoke the tracked one", async () => {
     const run = await setUp({
       api: {
         keys: {
@@ -91,6 +91,10 @@ describe("existing keys", () => {
     expect(
       await readFile(setupPaths(run.home, run.app).savedKeys, "utf8"),
     ).toBe(`LEMMA_API_KEY=${INGEST_KEY}\nLEMMA_PROJECT_ID=${PROJECT_ID}\n`);
+    const revoke =
+      "In your organization settings, under Developer → API keys, revoke the LEMMA_API_KEY it holds, in case it was pushed.";
+    // At start, again at wait before polling, and with the saved file's path.
+    expect(run.lines.filter((line) => line.endsWith(revoke))).toHaveLength(3);
     expect(printed(run)).not.toContain(EXISTING_KEY);
   });
 
