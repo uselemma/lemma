@@ -207,6 +207,12 @@ describe("binary values", () => {
 
     expect(parsed([view])).toEqual(["[binary 16 bytes]"]);
   });
+
+  it("replaces binary data a toJSON returns with its size", () => {
+    const image = { toJSON: () => new Uint8Array(2048) };
+
+    expect(parsed({ image })).toEqual({ image: "[binary 2048 bytes]" });
+  });
 });
 
 describe("trace delivery with an unserializable value", () => {
