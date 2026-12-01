@@ -1274,3 +1274,102 @@ def test_deduplicate_span_content_stores_parent_reference():
 def test_rejects_non_positive_max_payload_bytes():
     with pytest.raises(ValueError, match="max_payload_bytes"):
         Lemma(api_key="key", project_id=PROJECT_ID, max_payload_bytes=0)
+
+
+def _parse_like_ingest(body: bytes):
+    """``JSON.parse`` semantics: the ``NaN`` / ``Infinity`` tokens are invalid."""
+
+    def reject(token):
+        raise ValueError(f"invalid JSON token {token}")
+
+    return json.loads(body.decode(), parse_constant=reject)
+
+
+def test_trace_with_non_finite_numbers_is_delivered_with_them_as_null():
+    bodies = []
+    lemma = Lemma(
+        api_key="key",
+        project_id=PROJECT_ID,
+        transport=lambda _url, _headers, body: bodies.append(body) or (201, "{}"),
+    )
+
+    def run(trace):
+        trace.record_generation(
+            name="score",
+            model="gpt-4o",
+            output={"confidence": float("inf")},
+            llm_invocation_parameters={"temperature": float("nan")},
+        )
+        trace.record_tool(
+            name="query_sheet",
+            output=[{"revenue": float("nan")}, {"revenue": 12.5}],
+            attributes={"rows.mean": float("-inf")},
+        )
+        return {"score": float("nan")}
+
+    lemma.trace("analyst", run, metadata={"threshold": float("inf")})
+
+    payload = _parse_like_ingest(bodies[0])
+    trace = payload["trace"]
+    generation, tool = trace["spans"]
+    assert trace["output"] == {"score": None}
+    assert trace["metadata"] == {"threshold": None}
+    assert generation["output"] == {"confidence": None}
+    assert json.loads(generation["attributes"]["llm.invocation_parameters"]) == {
+        "temperature": None
+    }
+    assert tool["output"] == [{"revenue": None}, {"revenue": 12.5}]
+    assert tool["attributes"]["rows.mean"] is None
+
+
+def test_trace_with_an_unencodable_value_keeps_every_other_field():
+    bodies = []
+    lemma = Lemma(
+        api_key="key",
+        project_id=PROJECT_ID,
+        transport=lambda _url, _headers, body: bodies.append(body) or (201, "{}"),
+        deduplicate_span_content=True,
+    )
+    document: dict = {"id": "doc-1"}
+    document["parent"] = document
+
+    def run(trace):
+        agent = trace.start_span(name="agent", input=document)
+        trace.record_tool(
+            name="load_document", parent_id=agent.id, input=document, output=document
+        )
+        trace.record_generation(
+            name="answer", model="gpt-4o", llm_invocation_parameters=document
+        )
+        agent.end()
+        return "done"
+
+    lemma.trace("reader", run, input={("order", 1843): "lookup"})
+
+    trace = _parse_like_ingest(bodies[0])["trace"]
+    agent, tool, generation = trace["spans"]
+    assert trace["input"] == {"('order', 1843)": "lookup"}
+    assert trace["output"] == "done"
+    assert agent["input"] == {"id": "doc-1", "parent": "[unserializable: dict]"}
+    assert tool["input"]["__lemma_deduplicated__"] is True
+    assert tool["output"] == {"id": "doc-1", "parent": "[unserializable: dict]"}
+    assert json.loads(generation["attributes"]["llm.invocation_parameters"]) == {
+        "id": "doc-1",
+        "parent": "[unserializable: dict]",
+    }
+
+
+def test_a_400_drop_warning_names_what_ingest_rejected(caplog):
+    lemma = Lemma(
+        api_key="key",
+        project_id=PROJECT_ID,
+        transport=lambda _url, _headers, _body: (
+            400,
+            '{"detail":"project_id must be a UUID"}',
+        ),
+    )
+
+    with caplog.at_level("WARNING", logger="uselemma_tracing"):
+        lemma.trace("support-agent", lambda _trace: "ok")
+
+    assert "ingest returned 400 (project_id must be a UUID)" in caplog.text

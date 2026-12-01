@@ -7,8 +7,9 @@ keys (ids, timings, names, roles) are never replaced.
 
 from __future__ import annotations
 
-import json
 from typing import Any, Callable, Iterable, Optional
+
+from .serialize import dumps_json
 
 # A runtime alias, so it cannot use PEP 604 ``X | None`` on Python 3.9.
 BeforeSend = Callable[[dict[str, Any]], Optional[dict[str, Any]]]
@@ -43,13 +44,8 @@ _CONTENT_KEYS = frozenset({"input", "output", "error"})
 _NESTED_CONTENT_MAPS = frozenset({"metadata", "attributes"})
 
 
-def dumps_payload(value: Any) -> str:
-    """Serialize the way ``Lemma._build_ingest_body`` does, so size checks match the POST."""
-    return json.dumps(value, default=str)
-
-
 def encoded_size(value: Any) -> int:
-    return len(dumps_payload(value).encode())
+    return len(dumps_json(value).encode())
 
 
 def truncation_marker(value: Any, *, kind: str = "payload_cap") -> dict[str, Any]:
@@ -79,10 +75,7 @@ def dedup_marker(parent_id: str) -> dict[str, Any]:
 
 
 def _canonical(value: Any) -> str:
-    try:
-        return json.dumps(value, default=str, separators=(",", ":"), sort_keys=True)
-    except TypeError:
-        return dumps_payload(value)
+    return dumps_json(value, separators=(",", ":"), sort_keys=True)
 
 
 def apply_span_content_dedup(payload: dict[str, Any]) -> dict[str, Any]:

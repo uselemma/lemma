@@ -37,6 +37,15 @@ def test_ingest_failure_hint():
     assert ingest_failure_hint(503) is None
 
 
+def test_ingest_failure_hint_for_a_400_is_the_ingest_detail():
+    assert (
+        ingest_failure_hint(400, '{"detail":"Invalid JSON payload"}')
+        == "Invalid JSON payload"
+    )
+    for body in ("", "<html>Bad Request</html>", '["detail"]', '{"detail":""}'):
+        assert ingest_failure_hint(400, body) == "ingest rejected the payload as invalid"
+
+
 def test_is_retryable_ingest_status():
     for status in (408, 429, 500, 502, 503, 504):
         assert is_retryable_ingest_status(status)
