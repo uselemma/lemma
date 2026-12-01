@@ -58,10 +58,11 @@ type StoredRun = {
   /** True when this run created and owns the managed trace. */
   ownsTrace: boolean;
   /**
-   * Owned LLM ended with tool_calls — keep the run stub so later tools /
-   * generations can nest, and defer finalize until a final answer or flush.
+   * LLM ended with tool_calls: the run is kept as an ended stub so later
+   * tools / generations can nest under it. An owned one defers its trace's
+   * finalize until a final answer or flush.
    */
-  deferFinalize?: boolean;
+  awaitingTools?: boolean;
 };
 
 type StoredTrace = {
@@ -1250,7 +1251,7 @@ export class LemmaLangChainCallbackHandler {
   private deferredOwnerFor(owningTraceId: string): StoredRun | undefined {
     // An owner's run is keyed by its root run id, which is also the trace id.
     const run = this.runs.get(owningTraceId);
-    return run?.ownsTrace && run.deferFinalize ? run : undefined;
+    return run?.ownsTrace && run.awaitingTools ? run : undefined;
   }
 
   handleLLMEnd(output: LLMResult, runId: RunId) {
@@ -1289,7 +1290,7 @@ export class LemmaLangChainCallbackHandler {
     if (awaitingTools) {
       // Keep the run stub so tool/follow-up generation callbacks can nest
       // under this generation (whether or not this run owns the root trace).
-      if (run.ownsTrace) run.deferFinalize = true;
+      run.awaitingTools = true;
       return;
     }
 
@@ -1547,7 +1548,8 @@ export class LemmaLangChainCallbackHandler {
   /**
    * Await delivery of every trace whose root run already ended. One handler
    * serves every concurrent run, so a trace whose root is still running stays
-   * open; `shutdown()` sends those.
+   * open, as does an owned LLM's trace while a run nested under it is still
+   * running; `shutdown()` sends those.
    */
   async flush(): Promise<void> {
     // An owned LLM that ended with tool_calls has ended its root run; its
@@ -1555,8 +1557,8 @@ export class LemmaLangChainCallbackHandler {
     const deferred: string[] = [];
     const busy = new Set<string>();
     for (const run of this.runs.values()) {
-      if (run.ownsTrace && run.deferFinalize) deferred.push(run.owningTraceId);
-      else busy.add(run.owningTraceId);
+      if (!run.awaitingTools) busy.add(run.owningTraceId);
+      else if (run.ownsTrace) deferred.push(run.owningTraceId);
     }
     for (const traceId of deferred) {
       if (!busy.has(traceId)) this.finalizeDeferredOwner(traceId);
