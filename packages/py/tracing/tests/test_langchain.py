@@ -7,7 +7,7 @@ from datetime import timedelta
 import pytest
 
 from helpers import PROJECT_ID, make_transport
-from uselemma_tracing import langchain, langgraph
+from uselemma_tracing import langchain, langgraph, off_loop
 
 
 def test_langchain_records_generation_retriever_and_tool_children():
@@ -1555,8 +1555,6 @@ def test_a_callback_that_raises_still_delivers_the_traces_it_finished():
 
 
 def test_shutdown_keeps_a_run_another_thread_opens_during_its_flush(monkeypatch):
-    from uselemma_tracing import off_loop
-
     calls = []
     handler = langchain(api_key="key", project_id=PROJECT_ID, transport=make_transport(calls))
     monkeypatch.setattr(
