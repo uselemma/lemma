@@ -960,8 +960,10 @@ export class TraceContext {
 }
 
 export class TraceHandle extends TraceContext {
-  private sendPromise: Promise<void> = Promise.resolve();
-  private ended = false;
+  /** The send `end()` started; cleared when a strict send fails. */
+  private sending: Promise<void> | undefined;
+  /** Set by the first `end()`; a retry reuses its output and root timing. */
+  private rootTiming: { startedAt: Date; endedAt: Date } | undefined;
   protected readonly startedAt: Date;
 
   constructor(
@@ -983,39 +985,52 @@ export class TraceHandle extends TraceContext {
     // terminal send from `end()` carries the complete trace.
   }
 
-  async end(): Promise<void>;
-  async end(output: unknown): Promise<void>;
-  async end(options: TraceEndOptions): Promise<void>;
-  async end(outputOrOptions?: unknown | TraceEndOptions) {
-    // Ending is idempotent: a trace is sent exactly once so a second end()
-    // can't duplicate its spans.
-    if (this.ended) return this.sendPromise;
-    let endedAtOverride: Date | undefined;
-    let startedAtOverride: Date | undefined;
-    if (isTraceEndOptions(outputOrOptions)) {
-      if ("output" in outputOrOptions) {
-        this.output(outputOrOptions.output);
-      }
-      if (outputOrOptions.durationMs != null) {
-        this.duration(outputOrOptions.durationMs);
-      }
-      startedAtOverride = coerceDate(outputOrOptions.startedAt);
-      endedAtOverride = coerceDate(outputOrOptions.endedAt);
-    } else if (arguments.length > 0) {
-      this.output(outputOrOptions);
-    }
-    this.ended = true;
-    const startedAt = startedAtOverride ?? this.startedAt;
-    const endedAt = endedAtOverride ?? new Date();
-    this.sendPromise = this.sendPromise.then(() =>
+  end(): Promise<void>;
+  end(output: unknown): Promise<void>;
+  end(options: TraceEndOptions): Promise<void>;
+  end(outputOrOptions?: unknown | TraceEndOptions): Promise<void> {
+    // A second end() returns the first send, so a delivered trace's spans
+    // are never sent twice. Only a failed strict send lets end() send again.
+    if (this.sending) return this.sending;
+    this.rootTiming ??= this.applyEnd(outputOrOptions, arguments.length > 0);
+    const { startedAt, endedAt } = this.rootTiming;
+    // Deferred, so a sendFn that throws synchronously rejects the returned
+    // promise instead of throwing from end().
+    const sending = Promise.resolve().then(() =>
       this.sendFn(this, startedAt, endedAt),
     );
-    await this.sendPromise;
+    this.sending = sending;
+    // Registered before the caller's own handler, so a caller that catches
+    // the failure can call end() again at once. It also observes the
+    // rejection, so an end() nobody awaits is not an unhandled rejection.
+    sending.catch(() => {
+      this.sending = undefined;
+    });
+    return sending;
   }
 
-  /** Whether this trace has already been delivered via `end()`. */
+  /** Apply the first `end()`'s output and duration, and fix the root timing. */
+  private applyEnd(
+    outputOrOptions: unknown,
+    hasArgument: boolean,
+  ): { startedAt: Date; endedAt: Date } {
+    if (!isTraceEndOptions(outputOrOptions)) {
+      if (hasArgument) this.output(outputOrOptions);
+      return { startedAt: this.startedAt, endedAt: new Date() };
+    }
+    if ("output" in outputOrOptions) this.output(outputOrOptions.output);
+    if (outputOrOptions.durationMs != null) {
+      this.duration(outputOrOptions.durationMs);
+    }
+    return {
+      startedAt: coerceDate(outputOrOptions.startedAt) ?? this.startedAt,
+      endedAt: coerceDate(outputOrOptions.endedAt) ?? new Date(),
+    };
+  }
+
+  /** Whether `end()` has sent this trace, or is sending it. */
   get isEnded() {
-    return this.ended;
+    return this.sending !== undefined;
   }
 }
 
