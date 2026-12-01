@@ -359,7 +359,6 @@ try {
     "--no-fund",
     `@opencode-ai/plugin@${OPENCODE_VERSION}`,
   ]);
-  await rm(join(configDir, "package-lock.json"));
 
   const isolatedHome = join(root, "home");
   const openCodeNpmCache = join(isolatedHome, ".npm");
