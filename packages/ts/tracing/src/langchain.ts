@@ -6,6 +6,7 @@ import {
   type TraceHandle,
 } from "./client";
 import { describeError } from "./error-message";
+import { ensureLangChainAsyncContext } from "./langchain-context";
 import { IdleTraceSweeper, type IdleTraceOptions } from "./langchain-eviction";
 import { scheduleMacrotask } from "./schedule";
 import { toolResultError } from "./tool-result";
@@ -720,6 +721,7 @@ export class LemmaLangChainCallbackHandler {
   private readonly idleTraces: IdleTraceSweeper;
 
   constructor(private readonly options: LangChainIntegrationOptions = {}) {
+    ensureLangChainAsyncContext();
     this.lemma = options.lemma;
     this.idleTraces = new IdleTraceSweeper(options);
   }
