@@ -1,8 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
-import { captureWarnings, withFakeTimers } from "../test-helpers";
+import { captureWarnings, timed, withFakeTimers } from "../test-helpers";
 import { Lemma, TraceContext } from "./client";
 import { disableDebugMode, enableDebugMode } from "./debug-mode";
-import { INGEST_MAX_ATTEMPTS, INGEST_REQUEST_TIMEOUT_MS } from "./delivery";
+import {
+  AWAITED_INGEST_TOTAL_TIMEOUT_MS,
+  INGEST_MAX_ATTEMPTS,
+  INGEST_REQUEST_TIMEOUT_MS,
+} from "./delivery";
 
 describe("automatic trace delivery", () => {
   function lemmaWith(fetchMock: unknown) {
@@ -89,6 +93,50 @@ describe("automatic trace delivery", () => {
     expect(signals[0]?.aborted).toBe(true);
     expect(signals[1]?.aborted).toBe(false);
     expect(warn).not.toHaveBeenCalled();
+  });
+
+  it("returns the callback's result within the awaited ceiling while ingest hangs", async () => {
+    const warn = captureWarnings();
+    const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+    const lemma = lemmaWith(fetchMock);
+
+    const { result, elapsedMs } = await timed(() =>
+      lemma.trace("support-agent", async () => "ok"),
+    );
+
+    expect(result).toBe("ok");
+    expect(elapsedMs).toBeLessThanOrEqual(AWAITED_INGEST_TOTAL_TIMEOUT_MS);
+    expect(fetchMock).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("rethrows the callback's own error within the awaited ceiling while ingest hangs", async () => {
+    captureWarnings();
+    const lemma = lemmaWith(vi.fn(() => new Promise<Response>(() => {})));
+
+    const { result, elapsedMs } = await timed(() =>
+      lemma
+        .trace("support-agent", async () => {
+          throw new Error("agent failed");
+        })
+        .catch((error: unknown) => error),
+    );
+
+    expect(String(result)).toContain("agent failed");
+    expect(elapsedMs).toBeLessThanOrEqual(AWAITED_INGEST_TOTAL_TIMEOUT_MS);
+  });
+
+  it("keeps the background budget for a trace handle's end()", async () => {
+    captureWarnings();
+    const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+    const trace = lemmaWith(fetchMock).trace("support-agent");
+
+    const { elapsedMs } = await timed(() => trace.end({ output: "ok" }));
+
+    expect(fetchMock).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
+    expect(elapsedMs).toBeGreaterThanOrEqual(
+      INGEST_MAX_ATTEMPTS * INGEST_REQUEST_TIMEOUT_MS,
+    );
   });
 
   it("waits out a 429 Retry-After before resending", async () => {
