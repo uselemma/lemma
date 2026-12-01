@@ -70,7 +70,7 @@ function assignsValue(
  * The variables `values` removes that `assignments` gives a value, so setup
  * neither removes nor reports an empty one.
  */
-function leftovers(
+export function leftovers(
   values: EnvValues,
   assignments: ReadonlyMap<string, readonly string[]>,
 ): string[] {

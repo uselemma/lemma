@@ -132,6 +132,43 @@ describe("start", () => {
     expect(printed(run)).not.toContain(INGEST_KEY);
   });
 
+  it("warns at start and wait, before approval, when a file loaded ahead of .env or the environment already sets a Lemma variable", async () => {
+    const run = await setUp({
+      api: { polls: [approvedWithKey] },
+      env: { LEMMA_PROJECT_ID: PROJECT_ID },
+      prepare: async (app) => {
+        await writeFile(
+          join(app, ".env.local"),
+          "LEMMA_API_KEY=lemma_sk_old\n",
+        );
+      },
+    });
+    await run.start();
+    const approve = run.lines.findIndex((line) =>
+      line.startsWith("Approve connecting"),
+    );
+    const warnings = run.lines.filter((line) => line.startsWith("Warning:"));
+    expect(warnings).toEqual([
+      expect.stringContaining("Warning: .env.local also sets LEMMA_API_KEY."),
+      expect.stringContaining(
+        "Warning: LEMMA_PROJECT_ID is already set in the environment",
+      ),
+    ]);
+    for (const warning of warnings) {
+      expect(run.lines.indexOf(warning)).toBeLessThan(approve);
+    }
+    run.lines.length = 0;
+    await expect(run.wait()).resolves.toEqual({ status: "approved" });
+    const waiting = run.lines.findIndex((line) =>
+      line.startsWith("Waiting for approval"),
+    );
+    for (const warning of warnings) {
+      expect(run.lines.indexOf(warning)).toBeGreaterThanOrEqual(0);
+      expect(run.lines.indexOf(warning)).toBeLessThan(waiting);
+    }
+    expect(printed(run)).not.toContain("lemma_sk_old");
+  });
+
   it("skips an .env.example that is not a file, saying so at start and wait, and never fails for it", async () => {
     const run = await setUp({
       api: { polls: [approvedWithKey] },

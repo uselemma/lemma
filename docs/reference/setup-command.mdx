@@ -69,6 +69,13 @@ If git neither tracks nor ignores `.env`, the command prints a warning. Add `.en
 
 Untracking `.env` doesn’t remove a key already in git history. When the tracked `.env` holds a `LEMMA_API_KEY`, setup also tells you to revoke that key, in case it was pushed. Revoke it under **Developer → API keys** in your organization settings.
 
+`start` and `wait` also warn when `.env.development.local`, `.env.local`, `.env.development`, or the environment they run in already sets a variable setup writes, even to an empty value, or a `LEMMA_BASE_URL` that a production setup removes. The app would use those values instead of the new ones:
+
+- **A file**: in development, Next.js and Vite-based frameworks load these files ahead of `.env`. Remove the variables from the file
+- **The environment**: dotenv, `node --env-file`, python-dotenv, Next.js, and Vite keep a variable the environment already sets. Run the app without it, and remove the export where it’s set
+
+The warning names the variables, never their values.
+
 Lemma returns the new key once, so `wait` never drops it. When `.env` can’t take the ingest key although neither `start` nor `wait` found anything wrong before polling, `wait` saves `LEMMA_API_KEY` and `LEMMA_PROJECT_ID`, with `LEMMA_BASE_URL` for an API other than production, to that private file, says where, finishes the other steps, and exits with `1`. Copy the values where the app loads its environment, then delete that file. When `wait` can’t set `LEMMA_BASE_URL` beside a key Lemma kept, or can’t remove a leftover one on a production setup, it says what to change by hand and exits with `1`.
 
 ## Where the lemma server goes for each coding agent
@@ -145,7 +152,7 @@ The setup prompt in Lemma tells your coding agent to fetch and follow [`skills/l
 2. Ask the Approach question (which integration path) and the Scope question (which agent paths), before any code changes
 3. Run `start`, show you the approval URL and code, then run `wait --sign-in` until it exits with `0`. `start` gets `--project-id` when the prompt names a project, and `--api-url` when it names a Lemma API
 4. Instrument the agent with the `lemma-tracing` skill, using the approved agent name as the root trace `name`
-5. Send a first trace, after you agree to run the agent
+5. Send a first trace, after you agree to run the agent, and check that the debug log reports the approved project’s ID and the Lemma API setup used
 6. Make sure the agent is signed in to the Lemma MCP server. When setup writes the server, step 3’s `wait --sign-in` signs the agent in; if setup printed the server, or that sign-in didn’t finish, the agent asks you to sign in with the command or step `wait` printed. Then it loads the server and records the agent’s context with the `lemma-artifacts` skill
 7. Report the files it changed and the build or deploy steps that need attention, such as adding both variables to your deployment’s secrets
 

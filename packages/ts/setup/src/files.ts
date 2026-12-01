@@ -5,6 +5,7 @@ import {
   mkdir,
   readFile,
   rename,
+  stat,
   unlink,
   writeFile,
 } from "node:fs/promises";
@@ -53,8 +54,24 @@ export async function inspectFile(path: string): Promise<FileState> {
 }
 
 /**
+ * The file's contents, following a symlink, or null when nothing readable is
+ * there. For files setup only inspects and never writes or prints from. A
+ * FIFO or a directory is skipped, since reading one blocks or fails.
+ */
+export async function readFileFollowingSymlinks(
+  path: string,
+): Promise<string | null> {
+  try {
+    if (!(await stat(path)).isFile()) return null;
+    return await readFile(path, "utf8");
+  } catch {
+    return null;
+  }
+}
+
+/**
  * The file's contents and mode, or null when it does not exist. Refuses a
- * symlink, so nothing setup reads can point elsewhere.
+ * symlink, so a file setup reads in order to write it cannot point elsewhere.
  */
 export async function readRegularFile(
   path: string,

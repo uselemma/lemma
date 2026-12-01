@@ -54,6 +54,8 @@ export type SetupRunInput = {
   prepare?: (app: string, home: string) => Promise<void>;
   /** What git does with `.env`; ignored by default. */
   envInGit?: "ignored" | "not-ignored" | "tracked";
+  /** The environment setup runs in; empty by default. */
+  env?: NodeJS.ProcessEnv;
   /** Whether a person is at the terminal; off by default, as when a coding agent runs setup. */
   interactive?: boolean;
   /** How the sign-in command ends; it exits with 0 by default. */
@@ -127,7 +129,7 @@ export function setupRuns(): {
     const environment: SetupEnvironment = {
       cwd: app,
       homeDir: home,
-      env: {},
+      env: input.env ?? {},
       fetch: productionToMock(api.url),
       launchBrowser: async (url) => {
         opened.push(url);
