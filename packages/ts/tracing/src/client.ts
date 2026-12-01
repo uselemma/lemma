@@ -1330,8 +1330,8 @@ export class Lemma {
 
   /**
    * A trace handle whose `end()` delivers within `budget`. A caller's
-   * `lemma.trace()` handle uses `AWAITED_DELIVERY`; an integration that
-   * starts and ends its own trace after the run passes `BACKGROUND_DELIVERY`.
+   * `lemma.trace()` handle uses `AWAITED_DELIVERY`; `startBackgroundTrace()`
+   * uses `BACKGROUND_DELIVERY`.
    *
    * @internal
    */

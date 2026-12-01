@@ -1,11 +1,11 @@
-import type {
-  Lemma,
-  SpanHandle,
-  TraceContext,
-  TraceEndOptions,
-  TraceHandle,
+import {
+  type Lemma,
+  type SpanHandle,
+  startBackgroundTrace,
+  type TraceContext,
+  type TraceEndOptions,
+  type TraceHandle,
 } from "./client";
-import { startBackgroundTrace } from "./client";
 import { describeError } from "./error-message";
 import { scheduleMacrotask } from "./schedule";
 import {
