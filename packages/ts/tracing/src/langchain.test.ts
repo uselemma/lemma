@@ -952,6 +952,51 @@ describe("langChain", () => {
     ).toEqual(["generation", "tool"]);
   });
 
+  it("flush closes an owned LLM's tool loop once every nested run has ended", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const h = handler(fetchMock);
+    const toolCall = {
+      generations: [
+        [
+          {
+            message: {
+              type: "ai",
+              content: "",
+              tool_calls: [{ id: "c1", name: "search", args: {} }],
+            },
+          },
+        ],
+      ],
+    };
+
+    h.handleChatModelStart(
+      { name: "ChatOpenAI", id: ["langchain_openai", "ChatOpenAI"] },
+      [[{ type: "human", content: "lookup" }]],
+      "llm-1",
+    );
+    await h.handleLLMEnd(toolCall, "llm-1");
+    h.handleToolStart({ name: "search" }, {}, "tool-1", "llm-1");
+    await h.handleToolEnd({ ok: 1 }, "tool-1");
+    // A nested generation also asks for tools; its ended stub is not in flight.
+    h.handleChatModelStart(
+      { name: "ChatOpenAI", id: ["langchain_openai", "ChatOpenAI"] },
+      [[{ type: "human", content: "lookup" }]],
+      "llm-2",
+      "llm-1",
+    );
+    await h.handleLLMEnd(toolCall, "llm-2");
+    h.handleToolStart({ name: "search" }, {}, "tool-2", "llm-2");
+    await h.handleToolEnd({ ok: 2 }, "tool-2");
+    await h.flush();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(
+      jsonBody(fetchMock.mock.calls[0]).trace.spans.map(
+        (span: { type: string }) => span.type,
+      ),
+    ).toEqual(["generation", "tool", "generation", "tool"]);
+  });
+
   it("attaches children with unknown parents as root-level spans of a new owned trace", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const h = handler(fetchMock);
