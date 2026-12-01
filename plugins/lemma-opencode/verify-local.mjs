@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -21,11 +22,12 @@ function run(command, args, options = {}) {
       env: options.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    const commandLine = [command, ...args].join(" ");
     let stdout = "";
     let stderr = "";
     const timeout = setTimeout(() => {
       child.kill("SIGTERM");
-      reject(new Error(`${command} timed out\n${stderr}`));
+      reject(new Error(`${commandLine} timed out\n${stdout}\n${stderr}`));
     }, options.timeoutMilliseconds ?? 120_000);
     child.stdout.on("data", (chunk) => {
       stdout += chunk.toString();
@@ -45,7 +47,7 @@ function run(command, args, options = {}) {
       }
       reject(
         new Error(
-          `${command} exited with ${code ?? signal ?? "unknown"}\n${stdout}\n${stderr}`,
+          `${commandLine} exited with ${code ?? signal ?? "unknown"}\n${stdout}\n${stderr}`,
         ),
       );
     });
@@ -195,7 +197,8 @@ try {
   const apiUrl = `http://127.0.0.1:${address.port}`;
   const packDir = join(root, "pack");
   const consumerDir = join(root, "consumer");
-  const configDir = join(root, "config");
+  const xdgConfigDir = join(root, "xdg-config");
+  const configDir = join(xdgConfigDir, "opencode");
   const dataDir = join(root, "lemma-data");
   const workspaceDir = join(root, "workspace");
   await Promise.all(
@@ -342,21 +345,52 @@ try {
     )}\n`,
   );
 
+  // At startup OpenCode installs @opencode-ai/plugin, at its own version,
+  // into each config directory with its embedded npm client and waits for
+  // that install before loading plugins. That client stalls downloading
+  // tarballs on GitHub-hosted runners and npm does not, so install the
+  // package with npm here. OpenCode skips its install when node_modules
+  // exists and package-lock.json lists, by name, every package.json
+  // dependency plus @opencode-ai/plugin.
+  await run("npm", [
+    "install",
+    "--prefix",
+    configDir,
+    "--ignore-scripts",
+    "--no-audit",
+    "--no-fund",
+    `@opencode-ai/plugin@${OPENCODE_VERSION}`,
+  ]);
+
   const isolatedHome = join(root, "home");
+  const opencodeNpmCache = join(isolatedHome, ".npm");
+  // Host OPENCODE_* variables add config directories, config files and flags,
+  // which would load and modify the developer's own OpenCode setup.
+  const hostEnvironment = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith("OPENCODE_")),
+  );
   const environment = {
-    ...process.env,
+    ...hostEnvironment,
     HOME: isolatedHome,
-    OPENCODE_CONFIG_DIR: configDir,
+    npm_config_cache: opencodeNpmCache,
     OPENCODE_DISABLE_AUTOUPDATE: "true",
     LEMMA_OPENCODE_DATA_DIR: dataDir,
+    // configDir is OpenCode's global config directory under this value. An
+    // inherited XDG_CONFIG_HOME (GitHub's Ubuntu runners export one) takes
+    // precedence over HOME and would point OpenCode at the host's config.
+    XDG_CONFIG_HOME: xdgConfigDir,
     XDG_DATA_HOME: join(root, "xdg-data"),
     XDG_CACHE_HOME: join(root, "xdg-cache"),
     XDG_STATE_HOME: join(root, "xdg-state"),
   };
-  const debugInfo = await run(opencodePath, ["debug", "info"], {
-    cwd: workspaceDir,
-    env: environment,
-  });
+  const debugInfo = await run(
+    opencodePath,
+    ["debug", "info", "--print-logs", "--log-level", "DEBUG"],
+    {
+      cwd: workspaceDir,
+      env: environment,
+    },
+  );
   assert(
     debugInfo.stdout.includes("uselemma-opencode.js"),
     `OpenCode did not discover the installed Lemma plugin:\n${debugInfo.stdout}\n${debugInfo.stderr}`,
@@ -378,6 +412,13 @@ try {
       ...PROMPT.split(" "),
     ],
     { cwd: workspaceDir, env: environment, timeoutMilliseconds: 180_000 },
+  );
+  // OpenCode's npm client caches in npm_config_cache when it loads npm
+  // config and in $HOME/.npm otherwise. Both are opencodeNpmCache, so it
+  // exists only if OpenCode ran its npm client.
+  assert(
+    !existsSync(opencodeNpmCache),
+    `OpenCode ran its npm client at runtime (${opencodeNpmCache} exists):\n${result.stdout}\n${result.stderr}`,
   );
   assert(
     result.stdout.includes("OpenCode E2E complete."),
