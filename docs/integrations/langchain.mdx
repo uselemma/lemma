@@ -92,7 +92,7 @@ In async code, `ainvoke()` hands delivery to the SDK’s worker pool and returns
 
 A root run that never ends, such as an abandoned stream, keeps its trace open. The handler sends that partial trace once it has been idle for `openTraceTtlMs` / `open_trace_ttl` (default 2 hours), so handler memory stays bounded. Idle time counts from the latest start or end of any run in the trace, so a long agent loop that still emits callbacks stays open.
 
-Start callbacks check for idle traces at most once per `evictionIntervalMs` / `eviction_interval` (default 5 minutes). Each check that sends traces logs one warning with their LangChain root run IDs. The payload matches what `shutdown()` sends, with no error status. Pass `openTraceTtlMs: null` / `open_trace_ttl=None` to turn this off.
+Start callbacks check for idle traces at most once per `evictionIntervalMs` / `eviction_interval` (default 5 minutes). Each check that sends traces logs one warning with their LangChain root run IDs. Each sent trace matches what `shutdown()` sends, with no error status. Pass `openTraceTtlMs: null` / `open_trace_ttl=None` to turn off idle-trace sending.
 
 ## What Lemma records
 

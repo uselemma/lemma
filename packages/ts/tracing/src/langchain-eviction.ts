@@ -15,15 +15,19 @@ const DEFAULT_EVICTION_INTERVAL_MS = 5 * 60 * 1000;
 type IdleTrace = { ended: boolean; lastActivityAt: Date };
 
 export type IdleTraceOptions = {
-  /** `null` disables eviction. */
+  /**
+   * Send and drop an open trace that stays idle this long (no run starts or
+   * ends), such as an abandoned stream. Default: 2 hours. `null` disables.
+   */
   openTraceTtlMs?: number | null;
+  /** Minimum time between idle-trace sweeps, which run from start callbacks. Default: 5 minutes. */
   evictionIntervalMs?: number;
 };
 
 export class IdleTraceSweeper {
   private readonly ttlMs: number | null;
   private readonly intervalMs: number;
-  private lastSweepAt: number | undefined;
+  private lastSweepAt = Number.NEGATIVE_INFINITY;
 
   constructor({
     openTraceTtlMs = DEFAULT_OPEN_TRACE_TTL_MS,
@@ -43,12 +47,7 @@ export class IdleTraceSweeper {
   ): void {
     if (this.ttlMs === null) return;
     const now = Date.now();
-    if (
-      this.lastSweepAt !== undefined &&
-      now - this.lastSweepAt < this.intervalMs
-    ) {
-      return;
-    }
+    if (now - this.lastSweepAt < this.intervalMs) return;
     this.lastSweepAt = now;
 
     const cutoff = now - this.ttlMs;

@@ -6,7 +6,7 @@ import {
   type TraceHandle,
 } from "./client";
 import { describeError } from "./error-message";
-import { IdleTraceSweeper } from "./langchain-eviction";
+import { IdleTraceSweeper, type IdleTraceOptions } from "./langchain-eviction";
 import { scheduleMacrotask } from "./schedule";
 import { toolResultError } from "./tool-result";
 import { pickGenerationModelIdentity, pickModelIdentity } from "./model";
@@ -31,7 +31,7 @@ type LLMResult = {
   llmOutput?: Record<string, unknown>;
 };
 
-export type LangChainIntegrationOptions = {
+export type LangChainIntegrationOptions = IdleTraceOptions & {
   lemma?: Lemma;
   apiKey?: LemmaClientOptions["apiKey"];
   projectId?: LemmaClientOptions["projectId"];
@@ -44,13 +44,6 @@ export type LangChainIntegrationOptions = {
   threadIdKey?: string;
   /** Key looked up on run metadata / tags for userId. Default: `userId`, then `resourceId`. */
   userIdKey?: string;
-  /**
-   * Send and drop an open trace that stays idle this long (no child start or
-   * end), such as an abandoned stream. Default: 2 hours. `null` disables.
-   */
-  openTraceTtlMs?: number | null;
-  /** Minimum time between idle-trace sweeps, which run from start callbacks. Default: 5 minutes. */
-  evictionIntervalMs?: number;
 };
 
 type RunKind = "chain" | "llm" | "tool" | "retriever";
@@ -979,9 +972,9 @@ export class LemmaLangChainCallbackHandler {
 
   /** Send the partial trace of each root idle past `openTraceTtlMs`, and forget it. */
   private evictIdleTraces() {
-    this.idleTraces.sweep(this.traces, (rootRunId, stored) =>
-      this.trackPending(this.finalizeTrace(rootRunId, stored)),
-    );
+    this.idleTraces.sweep(this.traces, (rootRunId, stored) => {
+      void this.finalizeTrace(rootRunId, stored);
+    });
   }
 
   /**

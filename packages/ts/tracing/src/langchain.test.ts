@@ -1156,7 +1156,7 @@ describe("langChain open-trace TTL", () => {
       openTraceTtlMs: MINUTE,
       evictionIntervalMs: 5 * MINUTE,
     });
-    captureWarnings();
+    const warn = captureWarnings();
 
     h.handleChainStart({ name: "first" }, "one", "first");
     at(2 * MINUTE);
@@ -1168,6 +1168,8 @@ describe("langChain open-trace TTL", () => {
     h.handleChainStart({ name: "third" }, "three", "third");
     await h.flush();
     expect(sentTraceNames(fetchMock).sort()).toEqual(["first", "second"]);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("first, second"));
   });
 
   it("keeps a long run whose child ended or started recently", async () => {
