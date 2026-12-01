@@ -156,15 +156,21 @@ If the sandbox dies before a complete journal, apply whatever records arrived. E
   </Tab>
 </Tabs>
 
-`turn.end()` is **strict**: a 4xx/5xx from Lemma throws so you can retry the same payload. In Python, call `turn.end()` again to resend it; once a send succeeds, later calls do nothing. Automatic `lemma.trace()` delivery retries transient failures, then fails open with a warning.
+`turn.end()` is **strict**: a failed send throws, so you can retry the same payload. In Python, call `turn.end()` again to resend it; once a send succeeds, later calls do nothing. Automatic `lemma.trace()` delivery retries transient failures, then fails open with a warning.
 
-In TypeScript, call `turn.end()` again to retry. The retry reuses the first call’s output and timing:
+In TypeScript, call `turn.end()` again to retry. The retry reuses the first call’s output and timing. When Lemma rejects the trace, the error is an `IngestError`: log and drop one whose `retryable` is `false`, such as a 400 or a 401. Retry anything else, network errors and timeouts included:
 
 ```typescript
+import { IngestError } from "@uselemma/tracing";
+
 try {
   await turn.end({ output: answer });
-} catch {
-  await turn.end();
+} catch (error) {
+  if (error instanceof IngestError && !error.retryable) {
+    console.warn(`Lemma rejected the trace (${error.status}): ${error.body}`);
+  } else {
+    await turn.end();
+  }
 }
 ```
 

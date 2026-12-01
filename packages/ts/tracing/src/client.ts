@@ -1185,7 +1185,12 @@ export class Lemma {
       ingestWarnings.push(
         `expected status ${EXPECTED_INGEST_SUCCESS_STATUS}, got ${response.status}`,
       );
-      const hint = ingestFailureHint(response.status);
+      // Best effort under its own timeout: a stalled body must neither hang
+      // the smoke test nor hide the status Lemma returned.
+      const failureBody = await withIngestTimeout(() => response.text()).catch(
+        () => "",
+      );
+      const hint = ingestFailureHint(response.status, failureBody);
       if (hint) hints.push(hint);
     }
     if (!responseHeaders["cf-ray"]) {
@@ -1371,8 +1376,9 @@ export class Lemma {
    * fields do not preserve prior values, and after Lemma processes the trace
    * once, a later re-delivery does not re-run issue extraction (late new span
    * IDs may still append for display). Retries of the same complete payload are
-   * safe: already-stored span IDs are skipped. Throws on a non-2xx response and
-   * never mutates the trace's status, so a failed send can be retried as-is.
+   * safe: already-stored span IDs are skipped. Throws an `IngestError` on
+   * a non-2xx response, and never mutates the trace's status, so a failed send
+   * can be retried as-is.
    */
   async ingest(
     context: TraceContext,

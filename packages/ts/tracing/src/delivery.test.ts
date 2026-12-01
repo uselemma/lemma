@@ -25,11 +25,11 @@ function respond(status: number, body = "", headers?: Record<string, string>) {
 
 describe("delivery", () => {
   it("maps ingest failure status codes to hints", () => {
-    expect(ingestFailureHint(401)).toContain("LEMMA_API_KEY");
-    expect(ingestFailureHint(403)).toContain("project_id");
-    expect(ingestFailureHint(429)).toContain("rate limit");
-    expect(ingestFailureHint(404)).toContain("baseUrl");
-    expect(ingestFailureHint(503)).toBeUndefined();
+    expect(ingestFailureHint(401, "")).toContain("LEMMA_API_KEY");
+    expect(ingestFailureHint(403, "")).toContain("project_id");
+    expect(ingestFailureHint(429, "")).toContain("rate limit");
+    expect(ingestFailureHint(404, "")).toContain("baseUrl");
+    expect(ingestFailureHint(503, "")).toBeUndefined();
   });
 
   it("retries timeouts, rate limits and server errors only", () => {
@@ -84,7 +84,7 @@ describe("delivery", () => {
       cause: `after ${INGEST_MAX_ATTEMPTS} attempts: ingest returned 503`,
     });
     expect(result.ok ? null : String(result.error)).toBe(
-      "Error: @uselemma/tracing: failed to ingest trace (503): busy",
+      "IngestError: @uselemma/tracing: failed to ingest trace (503): busy",
     );
   });
 
@@ -147,6 +147,28 @@ describe("delivery", () => {
       cause: `after 1 attempt: TimeoutError: ingest request timed out after ${INGEST_REQUEST_TIMEOUT_MS}ms`,
     });
     expect(signal?.aborted).toBe(true);
+  });
+
+  it("names what ingest rejected in a 400's drop cause", async () => {
+    const post = respond(
+      400,
+      JSON.stringify({ detail: "span.name is required" }),
+    );
+    const result = await deliver(post, LOG, BACKGROUND_DELIVERY);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+      ok: false,
+      cause: "after 1 attempt: ingest returned 400 (span.name is required)",
+    });
+  });
+
+  it("falls back to a generic 400 hint when the body has no detail", () => {
+    expect(ingestFailureHint(400, "<html>")).toBe(
+      "ingest rejected the payload as invalid",
+    );
+    expect(ingestFailureHint(400, JSON.stringify({ detail: "" }))).toBe(
+      "ingest rejected the payload as invalid",
+    );
   });
 
   it("sends once when one attempt is allowed", async () => {
