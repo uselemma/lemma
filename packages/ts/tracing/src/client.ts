@@ -34,7 +34,7 @@ import { readEnv } from "./env";
 import { describeError, failureMessage } from "./error-message";
 import { normalizeRelease } from "./release";
 import { stringifyTraceJson } from "./serialize";
-import { type WrappedStream, wrapReturnedStream } from "./stream-result";
+import { holdTraceForStream } from "./stream-result";
 import {
   attachResultUsage,
   normalizeTokenUsage,
@@ -1287,8 +1287,20 @@ export class Lemma {
         throw error;
       }
 
-      const wrapped = wrapReturnedStream(result);
-      if (wrapped) return this.holdTraceUntilEnded(context, startedAt, wrapped);
+      const held = holdTraceForStream(result, context, () =>
+        this.flushTraceAutomatic(
+          context,
+          startedAt,
+          new Date(),
+          BACKGROUND_DELIVERY,
+        ),
+      );
+      if (held) {
+        // Tracked from now, so a flush() called while the stream is still
+        // being read waits for its trace.
+        this.track(held.sent);
+        return held.stream;
+      }
       if (!context.hasOutput) {
         context.output(result);
       }
@@ -1303,35 +1315,6 @@ export class Lemma {
       );
       return result;
     })();
-  }
-
-  /**
-   * The trace of a callback that returned a stream stays open until the
-   * caller has read it, and the caller gets the wrapper back. The stream is
-   * not a meaningful root output, so the return value isn't used.
-   */
-  private holdTraceUntilEnded<T>(
-    context: TraceContext,
-    startedAt: Date,
-    wrapped: WrappedStream<T>,
-  ): T {
-    // Tracked from now, so a flush() called while the stream is still being
-    // read waits for its trace.
-    this.track(
-      wrapped.ended.then((failure) => {
-        if (failure) context.fail(failure.error);
-        return this.flushTraceAutomatic(
-          context,
-          startedAt,
-          new Date(),
-          BACKGROUND_DELIVERY,
-        );
-      }),
-    );
-    lemmaDebug("client", "trace stays open until the returned stream ends", {
-      traceId: context.id,
-    });
-    return wrapped.stream;
   }
 
   /**
