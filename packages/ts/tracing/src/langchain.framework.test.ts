@@ -118,6 +118,26 @@ describe("langChain through real LangChain", () => {
 });
 
 describe("langChain delivery and LangChain's callback queue", () => {
+  it("lets recordResult stamp usage after a chain root's invoke returns", async () => {
+    const fetchMock = ingestFetchMock();
+    const h = handler(fetchMock);
+    const model = new FakeListChatModel({ responses: ["hello"] });
+    const chain = RunnableLambda.from(async (input: string, config) =>
+      model.invoke([new HumanMessage(input)], config),
+    );
+
+    await chain.invoke("hi", { callbacks: [h] });
+    expect(
+      h.recordResult({ usage_metadata: { input_tokens: 9, output_tokens: 3 } }),
+    ).toBe(1);
+    await h.flush();
+
+    const trace = jsonBody(fetchMock.mock.calls[0]).trace;
+    expect(
+      trace.spans.find((span: { type: string }) => span.type === "generation"),
+    ).toMatchObject({ usage: { input_tokens: 9, output_tokens: 3 } });
+  });
+
   it("keeps the shared callback queue free while ingest is slow, and flush awaits every root", async () => {
     const ingest = gate();
     const fetchMock = vi.fn(async () => {

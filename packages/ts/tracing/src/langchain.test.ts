@@ -924,6 +924,35 @@ describe("langChain", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it("keeps a trace whose root reuses the run id of a trace not yet sent", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const h = handler(fetchMock);
+
+    h.handleChainStart({ name: "agent" }, "first", "run-1");
+    await h.handleChainEnd("first answer", "run-1");
+    h.handleChainStart({ name: "agent" }, "second", "run-1");
+    h.handleToolStart({ name: "lookup" }, "q", "tool-1", "run-1");
+    // Let the first trace's delayed send run while the second is open.
+    await new Promise((resolve) => setImmediate(resolve));
+    await h.handleToolEnd("found", "tool-1");
+    await h.handleChainEnd("second answer", "run-1");
+    await h.flush();
+
+    const traces = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+    expect(
+      traces.map(
+        (t: { input: string; output: string; spans: { name: string }[] }) => ({
+          input: t.input,
+          output: t.output,
+          spans: t.spans.map((span) => span.name),
+        }),
+      ),
+    ).toEqual([
+      { input: "first", output: "first answer", spans: [] },
+      { input: "second", output: "second answer", spans: ["lookup"] },
+    ]);
+  });
+
   it("forwards release onto the ingest payload", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const h = handler(fetchMock, { release: "1.8.3" });

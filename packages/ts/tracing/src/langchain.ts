@@ -935,8 +935,12 @@ export class LemmaLangChainCallbackHandler {
   }
 
   private async finalizeTrace(owningTraceId: string, stored: StoredTrace) {
-    this.traces.delete(owningTraceId);
-    this.forgetTraceRuns(owningTraceId);
+    // A caller can reuse a root runId (config.runId) before this trace's
+    // delayed send runs; the newer trace then owns the key and its runs.
+    if (this.traces.get(owningTraceId) === stored) {
+      this.traces.delete(owningTraceId);
+      this.forgetTraceRuns(owningTraceId);
+    }
     if (stored.ended) return;
     stored.ended = true;
 
@@ -948,43 +952,29 @@ export class LemmaLangChainCallbackHandler {
       durationMs: durationMs(startedAt, endedAt),
     };
 
-    if (stored.rootError) {
-      stored.handle.fail(stored.rootError);
-      await stored.handle.end(timing);
-      return;
-    }
-
-    if (stored.rootOutput === undefined) {
-      await stored.handle.end(timing);
-      return;
-    }
-
-    await stored.handle.end({
-      output: stored.rootOutput,
-      ...timing,
-    });
+    if (stored.rootError) stored.handle.fail(stored.rootError);
+    const output = stored.rootError ? undefined : stored.rootOutput;
+    await stored.handle.end(
+      output === undefined ? timing : { output, ...timing },
+    );
   }
 
   /**
-   * Send the trace on a later macrotask and track it in `pending`. Callbacks
-   * never await delivery, and recordResult(invoke return) can still stamp
-   * usage onto generations whose callback event omitted it.
+   * Send an owner's trace on a later macrotask and track it in `pending`.
+   * Callbacks never await delivery, and recordResult(invoke return) can still
+   * stamp usage onto generations whose callback event omitted it.
    */
-  private scheduleFinalize(owningTraceId: string, stored: StoredTrace) {
-    const promise = new Promise<void>((resolve, reject) => {
-      scheduleMacrotask(() => {
-        this.finalizeTrace(owningTraceId, stored).then(resolve, reject);
-      });
-    });
-    this.trackPending(promise);
-  }
-
   private maybeFinalizeOwner(run: StoredRun, endedAt: Date) {
     if (!run.ownsTrace) return;
     const stored = this.traces.get(run.owningTraceId);
     if (!stored || stored.ended) return;
     this.noteBounds(stored, run.startedAt, endedAt);
-    this.scheduleFinalize(run.owningTraceId, stored);
+    const promise = new Promise<void>((resolve, reject) => {
+      scheduleMacrotask(() => {
+        this.finalizeTrace(run.owningTraceId, stored).then(resolve, reject);
+      });
+    });
+    this.trackPending(promise);
   }
 
   /**
@@ -1072,7 +1062,7 @@ export class LemmaLangChainCallbackHandler {
     });
   }
 
-  async handleChainEnd(outputs: unknown, runId: RunId) {
+  handleChainEnd(outputs: unknown, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1092,12 +1082,10 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    if (run.ownsTrace && stored) {
-      this.scheduleFinalize(run.owningTraceId, stored);
-    }
+    this.maybeFinalizeOwner(run, endedAt);
   }
 
-  async handleChainError(error: unknown, runId: RunId) {
+  handleChainError(error: unknown, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1119,9 +1107,7 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    if (run.ownsTrace && stored) {
-      this.scheduleFinalize(run.owningTraceId, stored);
-    }
+    this.maybeFinalizeOwner(run, endedAt);
   }
 
   handleLLMStart(
@@ -1255,7 +1241,7 @@ export class LemmaLangChainCallbackHandler {
     return undefined;
   }
 
-  async handleLLMEnd(output: LLMResult, runId: RunId) {
+  handleLLMEnd(output: LLMResult, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run?.handle) return;
     const endedAt = new Date();
@@ -1310,7 +1296,7 @@ export class LemmaLangChainCallbackHandler {
     }
   }
 
-  private async finalizeDeferredOwner(
+  private finalizeDeferredOwner(
     owningTraceId: string,
     endedAt: Date,
     rootError?: string,
@@ -1323,7 +1309,7 @@ export class LemmaLangChainCallbackHandler {
     this.maybeFinalizeOwner(deferred, endedAt);
   }
 
-  async handleLLMError(error: unknown, runId: RunId) {
+  handleLLMError(error: unknown, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1347,7 +1333,7 @@ export class LemmaLangChainCallbackHandler {
       this.maybeFinalizeOwner(run, endedAt);
       return;
     }
-    void this.finalizeDeferredOwner(run.owningTraceId, endedAt, message);
+    this.finalizeDeferredOwner(run.owningTraceId, endedAt, message);
   }
 
   handleToolStart(
@@ -1400,7 +1386,7 @@ export class LemmaLangChainCallbackHandler {
     });
   }
 
-  async handleToolEnd(output: unknown, runId: RunId) {
+  handleToolEnd(output: unknown, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1434,7 +1420,7 @@ export class LemmaLangChainCallbackHandler {
     this.maybeFinalizeOwner(run, endedAt);
   }
 
-  async handleToolError(error: unknown, runId: RunId) {
+  handleToolError(error: unknown, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1458,7 +1444,7 @@ export class LemmaLangChainCallbackHandler {
       this.maybeFinalizeOwner(run, endedAt);
       return;
     }
-    void this.finalizeDeferredOwner(run.owningTraceId, endedAt, message);
+    this.finalizeDeferredOwner(run.owningTraceId, endedAt, message);
   }
 
   handleRetrieverStart(
@@ -1508,7 +1494,7 @@ export class LemmaLangChainCallbackHandler {
     });
   }
 
-  async handleRetrieverEnd(documents: unknown[], runId: RunId) {
+  handleRetrieverEnd(documents: unknown[], runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1529,7 +1515,7 @@ export class LemmaLangChainCallbackHandler {
     this.maybeFinalizeOwner(run, endedAt);
   }
 
-  async handleRetrieverError(error: unknown, runId: RunId) {
+  handleRetrieverError(error: unknown, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
