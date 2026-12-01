@@ -114,7 +114,7 @@ try {
 
 ## Streaming
 
-Use the same integration with `streamText`. Call `flush()` after the stream finishes to send the trace.
+Use the same integration with `streamText`. Call `flush()` after the stream finishes to send the trace. When the route returns the stream as its response, flush after the response is sent, as [Flush a framework integration](/tracing/instrumentation/serverless-and-edge#flush-a-framework-integration) shows for Next.js, Vercel Functions, and Cloudflare Workers.
 
 ```typescript
 import { streamText } from "ai";

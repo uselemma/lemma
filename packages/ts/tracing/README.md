@@ -187,6 +187,18 @@ await lemma.ingest(context, { startedAt });
 
 Automatic delivery (`trace(options, fn)` and `TraceHandle.end()`) fails open so it cannot fail the caller's application. Each `TraceHandle.end()` send times out after 10 seconds. When `fn` doesn't return a stream, `trace(options, fn)` makes your request wait, so each of its sends times out after 4 seconds and its delivery stops after 10 seconds in total, backoff included. A network error, timeout, 408, 429, or 5xx is retried twice with backoff; when every attempt fails, or Lemma rejects the trace with another 4xx, the trace is dropped with a `console.warn`. The first drop names the trace ID and the reason; drops in the minute after a warning are counted, the next warning says how many, and `LEMMA_DEBUG=1` logs each one. Framework integrations that close through `end()` inherit this. `trace(options, fn)` waits for delivery, retries included, before it returns, unless `fn` returns a plain `ReadableStream` or a native async generator: then it returns a wrapper of the same type at once and sends the trace when the stream ends; if your own timeout ends the call while delivery runs, that call's result is lost, though the trace is still delivered. Use `ingest()` when you need a failed send to throw so you can retry: it sends once and does not retry.
 
+## Serverless and edge runtimes
+
+A runtime that stops once the response is sent can cut a trace's delivery short. Once your traces have ended, pass `lemma.flush()` to its `waitUntil()`, call it inside `after()`, or await it last: it waits until every trace the client has started sending is delivered or dropped, including a callback trace held open by a returned plain `ReadableStream` or native async generator, and never rejects.
+
+```typescript
+ctx.waitUntil(lemma.flush()); // Cloudflare Workers
+after(() => lemma.flush()); // Next.js, `after` from "next/server"
+await lemma.flush(); // AWS Lambda, last thing before returning
+```
+
+See [Send traces from serverless and edge runtimes](https://docs.uselemma.ai/tracing/instrumentation/serverless-and-edge).
+
 ## Cross-process turns
 
 When a user turn spans a host and a sandbox such as E2B, record one trace. Export a context token on the host. The child records a journal with no API key. The host applies the journal and `ingest()`s once.
