@@ -96,7 +96,7 @@ Manual setup takes two steps: a project and its key, then the integration.
 
     An ingest key can only send traces. Keep it server-side: never commit it, and never put it in browser code.
 
-    The process that runs your agent must load `.env`: Next.js loads it, a Node.js script needs `node --env-file=.env`, and Python needs `python-dotenv`. Under `wrangler dev`, a Cloudflare Worker reads `.dev.vars`, or `.env` when there’s no `.dev.vars`; see [Cloudflare Workers](/tracing/instrumentation/serverless-and-edge).
+    The process that runs your agent must load `.env`: Next.js loads it, a Node.js script needs `node --env-file=.env`, and Python needs `python-dotenv`. Under `wrangler dev`, a Cloudflare Worker reads `.dev.vars`, or `.env` when there’s no `.dev.vars`; see [Cloudflare Workers](/tracing/instrumentation/serverless-and-edge#pass-credentials-from-bindings).
   </Step>
   <Step title="Add the integration">
     The setup modal shows tabs under the key with the install, client setup, and instrumentation steps for each framework and language. The project’s **Get started with Lemma** screen shows the same tabs under **Install manually instead**. Each integration page has the full setup: [Vercel AI SDK](/integrations/vercel-ai), [OpenAI Agents](/integrations/openai-agents), [LangChain](/integrations/langchain), [LangGraph](/integrations/langgraph), and [Mastra](/integrations/mastra). Without a framework, [Instrument an agent](/tracing/instrumentation/instrument-an-agent) adds the direct SDK one piece at a time. For a Go service, follow [Instrument a Go agent](/tracing/instrumentation/go).
