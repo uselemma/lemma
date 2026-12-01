@@ -196,10 +196,11 @@ function existingIngestKey(
 
 /**
  * Why setup does not write `.env`. `reason` is a clause: the line that
- * prints it adds the `.env:` prefix and the period. `advice` is a sentence
- * that follows the note before approval and the line naming the saved file.
+ * prints it adds the `.env:` prefix and the period. `advice` is one or two
+ * sentences that follow the note before approval and the line naming the
+ * saved file.
  */
-export type NotWritten = { reason: string; advice: string | null };
+type NotWritten = { reason: string; advice: string | null };
 
 /** `.env` as setup sees it: a file it may write (or create), or not. */
 type EnvFile =
@@ -212,23 +213,23 @@ type EnvFile =
  */
 async function readEnvFile(path: string, run: RunCommand): Promise<EnvFile> {
   const state = await inspectFile(path);
-  if (state.kind === "not-editable") return notWritten(path, state.why, null);
+  if (state.kind === "not-editable") return notEditable(path, state.why, null);
   if ((await isGitTracked(path, run)) === true) {
     const holdsKey =
       state.kind === "file" &&
       assignsValue(parseEnvAssignments(state.contents), API_KEY_VARIABLE);
-    return notWritten(path, "is tracked by git", untrackAdvice(path, holdsKey));
+    return notEditable(path, "is tracked by git", untrackAdvice(path, holdsKey));
   }
   return state.kind === "missing"
     ? { kind: "editable", contents: null, mode: null }
     : { kind: "editable", contents: state.contents, mode: state.mode };
 }
 
-function notWritten(
+function notEditable(
   path: string,
   why: NotEditableWhy | "is tracked by git",
   advice: string | null,
-): EnvFile {
+): Extract<EnvFile, { kind: "not-editable" }> {
   return {
     kind: "not-editable",
     reason: `${path} ${why}, so setup does not write it`,
@@ -244,7 +245,7 @@ function notWritten(
 function untrackAdvice(path: string, holdsKey: boolean): string {
   const untrack = `Add .env to .gitignore and run \`${shownCommandIn(dirname(path), "git", ["rm", "--cached", ".env"])}\` so git stops tracking it, before the new key goes into it.`;
   return holdsKey
-    ? `${untrack} Revoke the ${API_KEY_VARIABLE} it holds under Developer → API keys in your organization settings, in case it was pushed.`
+    ? `${untrack} In your organization settings, under Developer → API keys, revoke the ${API_KEY_VARIABLE} it holds, in case it was pushed.`
     : untrack;
 }
 
@@ -546,7 +547,7 @@ export async function saveIngestKeyPrivately(input: {
   apiKey: string;
   appEnv: AppEnv;
   reason: string;
-  /** A sentence that follows the line naming the private file. */
+  /** One or two sentences that follow the line naming the private file. */
   advice: string | null;
 }): Promise<PrivateSave> {
   const { reason } = input;

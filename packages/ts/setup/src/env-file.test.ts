@@ -53,15 +53,15 @@ function gitAnswering(code: number | null): RunCommand {
   });
 }
 
-/** Git answering every question with `code`; 0 means `.env` is tracked. */
 /** The advice for a `.env` git tracks in `directory`. */
 function untrackAdvice(directory: string): string {
   return `Add .env to .gitignore and run \`(cd ${shellWord(directory)} && git rm --cached .env)\` so git stops tracking it, before the new key goes into it.`;
 }
 
 const REVOKE =
-  "Revoke the LEMMA_API_KEY it holds under Developer → API keys in your organization settings, in case it was pushed.";
+  "In your organization settings, under Developer → API keys, revoke the LEMMA_API_KEY it holds, in case it was pushed.";
 
+/** Git answering every question with `code`; 0 means `.env` is tracked. */
 function gitAlways(code: number | null): RunCommand {
   return async () => ({ code, stdout: "", stderr: "" });
 }
@@ -333,7 +333,7 @@ describe("placing the ingest key", () => {
     },
   );
 
-  it("does not place the key when git starts tracking .env after planning, and says how to untrack it", async () => {
+  it("does not place the key when git starts tracking .env after planning, and says how to untrack it and to revoke a key it holds", async () => {
     const directory = await tempDir();
     const target = await envFileTarget(directory);
     const env = join(directory, ".env");
