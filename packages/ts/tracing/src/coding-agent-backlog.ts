@@ -20,7 +20,7 @@ import { rejectedCredentialStatus } from "./coding-agent-delivery";
  * module by path; it is not part of the package's public API.
  */
 
-function isRecord(value: unknown): value is Record<string, unknown> {
+export function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
@@ -45,7 +45,6 @@ export async function pendingEntryNames(dataDir: string): Promise<string[]> {
     });
 }
 
-/** Why a flush kept a queued turn for a later flush. */
 /**
  * Pending traces a plugin keeps. Nothing is sent while Lemma rejects the
  * credential or cannot be reached, so without a cap every new turn would grow

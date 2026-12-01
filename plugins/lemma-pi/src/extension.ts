@@ -33,9 +33,7 @@ import {
 import {
   rejectedCredentialStatus,
 } from "../../../packages/ts/tracing/src/coding-agent-delivery.js";
-import {
-  type RetainedTurn,
-} from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+import type { RetainedTurn } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 import {
   flushPendingTurns,
   writePendingTurn,
