@@ -181,7 +181,7 @@ End with a short report:
 - The project and agent names, and every file you changed
 - That the key setup wrote or saved can only send traces to this project
 - The build and deploy steps that need attention, for example:
-  - Add `LEMMA_API_KEY` and `LEMMA_PROJECT_ID`, and `LEMMA_BASE_URL` when setup wrote it, to the deployment's environment variables or secrets (Vercel, Railway, Fly.io, Docker, CI). With a Wrangler config, give the wrangler commands setup printed
+  - Add `LEMMA_API_KEY` and `LEMMA_PROJECT_ID`, and `LEMMA_BASE_URL` when setup wrote it, to the deployment's environment variables or secrets (Vercel, Railway, Fly.io, Docker, CI). With a Wrangler config, give the wrangler commands setup printed; when you added the variables to `secrets.required`, say that deploys fail until these commands run
   - Set `LEMMA_RELEASE` to the deployed version, such as the commit SHA, during deployment
   - Serverless functions and other short-lived processes must end and send each trace before they exit; `lemma-tracing` covers how
   - A container image or build that doesn't copy `.env` needs the variables set another way
