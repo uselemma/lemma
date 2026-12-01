@@ -33,8 +33,12 @@ available Cursor usage, or another model path supported by Cursor.
 ## Delivery behavior
 
 - `beforeSubmitPrompt` starts one turn using Cursor's stable generation ID.
-- `preToolUse`, `postToolUse`, and `postToolUseFailure` correlate tools by
-  `tool_use_id`.
+- `postToolUse` and `postToolUseFailure` record each tool's input, result or
+  error, and timing; Cursor's `duration` gives the tool's start. A tool that
+  never fires `postToolUse` or `postToolUseFailure`, such as one cut off when
+  a run stops, has no span.
+- The plugin registers no permission hook such as `preToolUse`, so it never
+  approves or denies a tool call. Cursor's own approval settings decide.
 - `afterAgentResponse` stores the final assistant response.
 - `stop` closes and queues the trace.
 - Scripted `cursor agent --print` sessions omit prompt/response hooks, so

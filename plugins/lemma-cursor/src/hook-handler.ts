@@ -28,7 +28,6 @@ import { PLUGIN_USER_AGENT } from "./user-agent.js";
 
 type CursorEventName =
   | "beforeSubmitPrompt"
-  | "preToolUse"
   | "postToolUse"
   | "postToolUseFailure"
   | "afterAgentResponse"
@@ -80,9 +79,6 @@ function eventName(input: CursorHookInput): CursorEventName | null {
     case "beforeSubmitPrompt":
     case "UserPromptSubmit":
       return "beforeSubmitPrompt";
-    case "preToolUse":
-    case "PreToolUse":
-      return "preToolUse";
     case "postToolUse":
     case "PostToolUse":
       return "postToolUse";
@@ -101,6 +97,16 @@ function eventName(input: CursorHookInput): CursorEventName | null {
     default:
       return null;
   }
+}
+
+/**
+ * Cursor merges every hook's `permission` answer into the tool-approval
+ * decision, so an observer registers no permission hook and never answers one.
+ */
+export function cursorHookResponse(
+  input: CursorHookInput,
+): { continue: true } | Record<string, never> {
+  return eventName(input) === "beforeSubmitPrompt" ? { continue: true } : {};
 }
 
 function eventTimestamp(input: CursorHookInput, now: () => Date): string {
@@ -350,12 +356,22 @@ export async function handleCursorHook(
     return { status: "recorded", event };
   }
 
-  if (event === "preToolUse") {
+  if (event === "postToolUse" || event === "postToolUseFailure") {
     const toolUseId = stringField(input, "tool_use_id");
     const toolName = stringField(input, "tool_name");
     if (!toolUseId || !toolName) return { status: "ignored" };
     await withSessionLock(dataDir, sessionId, async () => {
+      const endedAt = eventTimestamp(input, now);
+      const duration = numberField(input, "duration");
+      const startedAt =
+        duration === undefined
+          ? undefined
+          : new Date(Date.parse(endedAt) - duration).toISOString();
+      const toolInput = sanitizeCapturedValue(input.tool_input);
       let turn = await readTurn(dataDir, sessionId, turnId);
+      // Scripted `cursor agent --print` sessions emit no beforeSubmitPrompt,
+      // and their generation ID equals the conversation ID; sessionEnd fills
+      // the prompt from the transcript.
       if (!turn && sessionId === turnId) {
         const model = modelName(input);
         turn = startCodingAgentTurn({
@@ -364,50 +380,27 @@ export async function handleCursorHook(
           turnId,
           generationId: turnId,
           prompt: "",
-          startedAt: eventTimestamp(input, now),
+          startedAt: startedAt ?? endedAt,
           model,
           provider: providerForModel(model),
           metadata: turnMetadata(input),
         });
       }
       if (!turn || turn.status !== "open") return;
+      const started = startedAt
+        ? recordCodingAgentToolStart(turn, {
+            toolUseId,
+            toolName,
+            input: toolInput,
+            startedAt,
+          })
+        : turn;
       await writeTurn(
         dataDir,
-        recordCodingAgentToolStart(turn, {
+        recordCodingAgentToolResult(started, {
           toolUseId,
           toolName,
-          input: sanitizeCapturedValue(input.tool_input),
-          startedAt: eventTimestamp(input, now),
-        }),
-      );
-    });
-    return { status: "recorded", event };
-  }
-
-  if (event === "postToolUse" || event === "postToolUseFailure") {
-    const toolUseId = stringField(input, "tool_use_id");
-    const toolName = stringField(input, "tool_name");
-    if (!toolUseId || !toolName) return { status: "ignored" };
-    await withSessionLock(dataDir, sessionId, async () => {
-      const turn = await readTurn(dataDir, sessionId, turnId);
-      if (!turn || turn.status !== "open") return;
-      const endedAt = eventTimestamp(input, now);
-      const duration = numberField(input, "duration");
-      let next = turn;
-      if (!turn.tools.some((tool) => tool.toolUseId === toolUseId) && duration) {
-        next = recordCodingAgentToolStart(next, {
-          toolUseId,
-          toolName,
-          input: sanitizeCapturedValue(input.tool_input),
-          startedAt: new Date(Date.parse(endedAt) - duration).toISOString(),
-        });
-      }
-      await writeTurn(
-        dataDir,
-        recordCodingAgentToolResult(next, {
-          toolUseId,
-          toolName,
-          input: sanitizeCapturedValue(input.tool_input),
+          input: toolInput,
           output:
             event === "postToolUse"
               ? parsedToolOutput(input.tool_output)

@@ -10,6 +10,7 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  cursorHookResponse,
   flushPendingTurns,
   handleCursorHook,
   sanitizeCapturedValue,
@@ -105,7 +106,7 @@ describe("Cursor hook turn assembly", () => {
     );
     await handleCursorHook(
       {
-        hook_event_name: "preToolUse",
+        hook_event_name: "postToolUse",
         conversation_id: "conversation-1",
         generation_id: "generation-1",
         tool_use_id: "tool-1",
@@ -115,18 +116,6 @@ describe("Cursor hook turn assembly", () => {
           api_key: "private-api-key",
         },
         cwd: "/workspace",
-        timestamp: "2026-08-21T00:00:01.000Z",
-      },
-      { dataDir },
-    );
-    await handleCursorHook(
-      {
-        hook_event_name: "postToolUse",
-        conversation_id: "conversation-1",
-        generation_id: "generation-1",
-        tool_use_id: "tool-1",
-        tool_name: "Shell",
-        tool_input: { command: "curl example.test" },
         tool_output: JSON.stringify({
           exitCode: 0,
           stdout: "access_token=private-output-token",
@@ -191,6 +180,10 @@ describe("Cursor hook turn assembly", () => {
     expect(sent[0]?.tools[0]).toMatchObject({
       toolUseId: "tool-1",
       toolName: "Shell",
+      input: {
+        command: "curl -H 'Authorization: Bearer [REDACTED]' example.test",
+        api_key: "[REDACTED]",
+      },
       output: { exitCode: 0, stdout: "access_token=[REDACTED]" },
       startedAt: "2026-08-21T00:00:01.000Z",
       endedAt: "2026-08-21T00:00:02.000Z",
@@ -198,7 +191,7 @@ describe("Cursor hook turn assembly", () => {
     expect(await listPendingTurns(dataDir)).toEqual([]);
   });
 
-  it("derives a missing tool start from Cursor duration", async () => {
+  it("records a failed tool with its start from Cursor duration", async () => {
     const dataDir = await temporaryDataDir();
     const sent: CompletedCodingAgentTurn[] = [];
     await handleCursorHook(
@@ -256,6 +249,50 @@ describe("Cursor hook turn assembly", () => {
     });
   });
 
+  it("marks a tool start missing when Cursor omits duration", async () => {
+    const dataDir = await temporaryDataDir();
+    const sent: CompletedCodingAgentTurn[] = [];
+    for (const event of [
+      {
+        hook_event_name: "beforeSubmitPrompt",
+        prompt: "Read the README",
+        timestamp: "2026-08-21T00:00:00.000Z",
+      },
+      {
+        hook_event_name: "postToolUse",
+        tool_use_id: "tool-1",
+        tool_name: "ReadFile",
+        tool_input: { path: "README.md" },
+        tool_output: "contents",
+        timestamp: "2026-08-21T00:00:02.000Z",
+      },
+      { hook_event_name: "stop" },
+    ]) {
+      await handleCursorHook(
+        {
+          conversation_id: "conversation-1",
+          generation_id: "generation-1",
+          ...event,
+        },
+        { dataDir },
+      );
+    }
+    await flushPendingTurns({
+      dataDir,
+      sendTrace: async ({ turn }) => {
+        sent.push(turn);
+      },
+    });
+    expect(sent[0]?.tools[0]).toMatchObject({
+      toolUseId: "tool-1",
+      input: { path: "README.md" },
+      output: "contents",
+      endedAt: "2026-08-21T00:00:02.000Z",
+      startTimeMissing: true,
+    });
+    expect(sent[0]?.tools[0]?.startedAt).toBeUndefined();
+  });
+
   it("reconstructs a scripted CLI turn with tools at sessionEnd", async () => {
     const dataDir = await temporaryDataDir();
     const transcriptPath = await writeTranscript(dataDir, [
@@ -293,24 +330,14 @@ describe("Cursor hook turn assembly", () => {
 
     await handleCursorHook(
       {
-        hook_event_name: "preToolUse",
-        conversation_id: "scripted-1",
-        generation_id: "scripted-1",
-        tool_use_id: "tool-1",
-        tool_name: "ReadFile",
-        tool_input: { path: "README.md" },
-        timestamp: "2026-08-21T01:00:00.000Z",
-      },
-      { dataDir },
-    );
-    await handleCursorHook(
-      {
         hook_event_name: "postToolUse",
         conversation_id: "scripted-1",
         generation_id: "scripted-1",
         tool_use_id: "tool-1",
         tool_name: "ReadFile",
+        tool_input: { path: "README.md" },
         tool_output: "first sentence",
+        duration: 1000,
         timestamp: "2026-08-21T01:00:01.000Z",
       },
       { dataDir },
@@ -341,6 +368,7 @@ describe("Cursor hook turn assembly", () => {
     expect(sent[0]).toMatchObject({
       sessionId: "scripted-1",
       turnId: "scripted-1",
+      startedAt: "2026-08-21T01:00:00.000Z",
       prompt: "Inspect secret=[REDACTED]",
       response: "Finished with Bearer [REDACTED]",
       model: "claude-sonnet-4-6",
@@ -353,7 +381,10 @@ describe("Cursor hook turn assembly", () => {
     expect(sent[0]?.tools[0]).toMatchObject({
       toolUseId: "tool-1",
       toolName: "ReadFile",
+      input: { path: "README.md" },
       output: "first sentence",
+      startedAt: "2026-08-21T01:00:00.000Z",
+      endedAt: "2026-08-21T01:00:01.000Z",
     });
   });
 
@@ -506,6 +537,39 @@ describe("Cursor hook turn assembly", () => {
     );
     expect(result.status).toBe("ignored");
     expect(warnings.join("\n")).toContain("setup is incomplete");
+  });
+
+  it("never answers a tool-approval question", async () => {
+    const dataDir = await temporaryDataDir();
+    const preToolUse = {
+      hook_event_name: "preToolUse",
+      conversation_id: "conversation-1",
+      generation_id: "conversation-1",
+      tool_use_id: "tool-1",
+      tool_name: "Shell",
+      tool_input: { command: "rm -rf build" },
+    };
+    expect(
+      cursorHookResponse({ ...preToolUse, hook_event_name: "beforeSubmitPrompt" }),
+    ).toEqual({ continue: true });
+    for (const name of [
+      "preToolUse",
+      "PreToolUse",
+      "postToolUse",
+      "postToolUseFailure",
+      "afterAgentResponse",
+      "stop",
+      "sessionEnd",
+      "beforeShellExecution",
+      "beforeMCPExecution",
+    ]) {
+      expect(cursorHookResponse({ ...preToolUse, hook_event_name: name })).toEqual(
+        {},
+      );
+    }
+    expect(await handleCursorHook(preToolUse, { dataDir })).toEqual({
+      status: "ignored",
+    });
   });
 
   it("redacts nested sensitive values", () => {

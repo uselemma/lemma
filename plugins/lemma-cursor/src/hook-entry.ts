@@ -3,7 +3,11 @@ import { dirname, resolve } from "node:path";
 import { stdin, stderr, stdout } from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { handleCursorHook, type CursorHookInput } from "./hook-handler.js";
+import {
+  cursorHookResponse,
+  handleCursorHook,
+  type CursorHookInput,
+} from "./hook-handler.js";
 
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
@@ -21,19 +25,6 @@ function scheduleTraceDelivery(): void {
     env: process.env,
   });
   child.unref();
-}
-
-function hookOutput(input: CursorHookInput): Record<string, unknown> {
-  switch (input.hook_event_name) {
-    case "beforeSubmitPrompt":
-    case "UserPromptSubmit":
-      return { continue: true };
-    case "preToolUse":
-    case "PreToolUse":
-      return { permission: "allow" };
-    default:
-      return {};
-  }
 }
 
 async function main(): Promise<void> {
@@ -56,7 +47,7 @@ async function main(): Promise<void> {
       `Lemma Cursor hook failed open: ${error instanceof Error ? error.message : String(error)}\n`,
     );
   }
-  stdout.write(`${JSON.stringify(hookOutput(input))}\n`);
+  stdout.write(`${JSON.stringify(cursorHookResponse(input))}\n`);
 }
 
 await main();
