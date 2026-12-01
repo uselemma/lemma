@@ -506,6 +506,13 @@ function normalizeSpan(
   };
 }
 
+/** JSON for a built payload, which is a plain object and always serializes. */
+function payloadBody(payload: SdkTracePayload): string {
+  const body = stringifyTraceJson(payload);
+  if (body === undefined) throw new Error("trace payload is empty");
+  return body;
+}
+
 function warnNoop(message: string) {
   console.warn(`@uselemma/tracing: ${message}`);
 }
@@ -1106,7 +1113,7 @@ export class Lemma {
     const payload = this.stampRelease(
       context.toPayload(this.projectId, startedAt, new Date()),
     );
-    const body = JSON.stringify(payload);
+    const body = payloadBody(payload);
     const url = `${this.baseUrl}${INGEST_PATH}`;
 
     let response: Response;
@@ -1589,8 +1596,7 @@ export class Lemma {
       const payload = this.stampRelease(
         context.toPayload(this.projectId, startedAt, endedAt),
       );
-      const body = stringifyTraceJson(payload);
-      if (body === undefined) throw new Error("trace payload is empty");
+      const body = payloadBody(payload);
       lemmaDebug("client", "sending trace", {
         traceId: payload.trace.id,
         name: payload.trace.name,
