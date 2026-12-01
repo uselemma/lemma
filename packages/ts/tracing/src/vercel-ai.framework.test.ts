@@ -3,9 +3,12 @@
  * No network: MockLanguageModelV3 + mocked ingest.
  */
 import { generateText } from "ai";
+import { generateText as generateTextV6 } from "ai-v6";
+import { MockLanguageModelV3 as MockLanguageModelV6 } from "ai-v6/test";
 import { MockLanguageModelV3 } from "ai/test";
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ingestFetchMock, jsonBody, LEMMA_PROJECT_ID } from "../test-helpers";
+import { resetIntegrationClientErrors } from "./integration-client";
 import { vercelAI } from "./vercel-ai";
 
 function mockModel(text: string) {
@@ -51,5 +54,76 @@ describe("vercelAI through real AI SDK", () => {
     expect(
       trace.spans.some((span: { type: string }) => span.type === "generation"),
     ).toBe(true);
+  });
+
+  describe("when credentials are missing", () => {
+    beforeEach(() => {
+      resetIntegrationClientErrors();
+      vi.stubEnv("LEMMA_API_KEY", "");
+      vi.stubEnv("LEMMA_PROJECT_ID", "");
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it("logs one console error per process while AI SDK 7 runs finish", async () => {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+
+      const texts = [];
+      for (const answer of ["first", "second"]) {
+        const lemmaTelemetry = vercelAI();
+        const result = await generateText({
+          model: mockModel(answer),
+          prompt: "hi",
+          telemetry: { functionId: "agent", integrations: [lemmaTelemetry] },
+        });
+        await lemmaTelemetry.flush();
+        texts.push(result.text);
+      }
+
+      expect(texts).toEqual(["first", "second"]);
+      expect(errors).toHaveBeenCalledTimes(1);
+      expect(errors.mock.calls[0][0]).toContain(
+        "vercelAI() can't send traces: Missing LEMMA_API_KEY. Set LEMMA_API_KEY and LEMMA_PROJECT_ID",
+      );
+    });
+
+    it("logs one console error while an AI SDK 6 run finishes", async () => {
+      const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+      const lemmaTelemetry = vercelAI();
+
+      const result = await generateTextV6({
+        model: new MockLanguageModelV6({
+          doGenerate: async () => ({
+            finishReason: { unified: "stop", raw: undefined },
+            usage: {
+              inputTokens: {
+                total: 8,
+                noCache: undefined,
+                cacheRead: undefined,
+                cacheWrite: undefined,
+              },
+              outputTokens: { total: 4, text: undefined, reasoning: undefined },
+            },
+            content: [{ type: "text", text: "v6 answer" }],
+            warnings: [],
+          }),
+        }),
+        prompt: "hi",
+        experimental_telemetry: {
+          isEnabled: true,
+          functionId: "agent",
+          integrations: [lemmaTelemetry],
+        },
+      });
+      await lemmaTelemetry.flush();
+
+      expect(result.text).toBe("v6 answer");
+      expect(errors).toHaveBeenCalledTimes(1);
+      expect(errors.mock.calls[0][0]).toContain(
+        "vercelAI() can't send traces: Missing LEMMA_API_KEY.",
+      );
+    });
   });
 });

@@ -165,6 +165,7 @@ Use [debug-mode.md](debug-mode.md) when Vercel AI traces are missing or incomple
 
 For AI SDK-specific debugging:
 
+- `vercelAI() can't send traces: Missing LEMMA_API_KEY` (or `LEMMA_PROJECT_ID`) in the console means the runtime lacks the variable and no `apiKey` / `projectId` was passed. The integration logs it once per process, keeps the AI SDK call running, and drops its traces until the variable is set where the app runs.
 - Expect `trace started` for managed traces or `trace handle created` for explicit handle traces.
 - Expect `sending trace` followed by `trace sent`.
 - Confirm `spanCount` includes the model generation and any tool executions.
