@@ -219,12 +219,15 @@ def _span_input(data: dict[str, Any]) -> Any:
 @functools.cache
 def _run_sync_codes() -> frozenset[CodeType]:
     try:
-        from agents.run import AgentRunner, Runner
+        from agents import run
     except ImportError:
         return frozenset()
+    # Looked up by name so a runner class that moves doesn't hide the other.
+    runners = (getattr(run, name, None) for name in ("Runner", "AgentRunner"))
     return frozenset(
-        inspect.unwrap(run_sync).__code__
-        for run_sync in (Runner.run_sync, AgentRunner.run_sync)
+        inspect.unwrap(runner.run_sync).__code__
+        for runner in runners
+        if runner is not None
     )
 
 
