@@ -21,6 +21,8 @@ export async function runVercelAIV7(
     },
   });
 
+  // AI SDK v7 reports a failed call to the integration through onError;
+  // flushing in finally sends that trace before the caller sees the error.
   try {
     const result = await generateText({
       model,
@@ -30,10 +32,8 @@ export async function runVercelAIV7(
         integrations: [lemmaTelemetry],
       },
     });
-    await lemmaTelemetry.flush();
     return result.text;
-  } catch (error) {
-    await lemmaTelemetry.fail(error);
-    throw error;
+  } finally {
+    await lemmaTelemetry.flush();
   }
 }

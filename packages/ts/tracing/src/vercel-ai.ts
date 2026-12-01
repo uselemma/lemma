@@ -1,4 +1,9 @@
-import { type SpanHandle, type TraceContext, type TraceHandle } from "./client";
+import {
+  type SpanHandle,
+  type TraceContext,
+  type TraceEndOptions,
+  type TraceHandle,
+} from "./client";
 import { describeError } from "./error-message";
 import {
   integrationClientGetter,
@@ -147,6 +152,8 @@ type VercelAIV6StepFinishEvent = {
 
 type VercelAIV6StartEvent = {
   model: VercelAIV6ModelInfo;
+  /** AI SDK 6 only: the caller's signal, the one way v6 reveals an abort. */
+  abortSignal?: AbortSignal;
   /** AI SDK 7 `instructions`; `system` is the deprecated alias. */
   instructions?: unknown;
   system?: string;
@@ -224,6 +231,11 @@ type VercelAITelemetryHandlers = {
   onToolCallFinish?: (
     event: VercelAIV6ToolCallFinishEvent,
   ) => MaybePromise<void>;
+  onAbort?: (event: {
+    callId?: string;
+    reason?: unknown;
+  }) => MaybePromise<void>;
+  onError?: (event: unknown) => MaybePromise<void>;
   fail: (error: unknown) => Promise<void>;
   recordResult: (result: unknown) => number;
   flush: () => Promise<void>;
@@ -247,7 +259,20 @@ export type VercelAITelemetryIntegration = {
   onFinish?: (event: object) => MaybePromise<void>;
   onEnd?: (event: object) => MaybePromise<void>;
   onToolCallFinish?: (event: object) => MaybePromise<void>;
-  /** Mark the active run as failed and end the owned trace. */
+  /**
+   * AI SDK 7: the call's abort signal fired. A caller's stop is sent as
+   * cancelled; a timeout as failed.
+   */
+  onAbort?: (event: object) => MaybePromise<void>;
+  /**
+   * AI SDK 7: setup or provider failure; the run is sent as failed, or as
+   * cancelled for an `AbortError` or `ResponseAborted`.
+   */
+  onError?: (event: unknown) => MaybePromise<void>;
+  /**
+   * Mark the active run as failed and end the owned trace. An `AbortError` or
+   * `ResponseAborted` marks it cancelled instead.
+   */
   fail: (error: unknown) => Promise<void>;
   /**
    * Optional. Copy token usage from a `generateText` / `streamText` result
@@ -322,6 +347,10 @@ type StoredToolExecution = {
 
 type TraceSource = "explicit" | "managed";
 
+type EndableTrace = {
+  end: (options: TraceEndOptions) => MaybePromise<void>;
+};
+
 type ResolvedTrace = {
   trace: TraceContext;
   source: TraceSource;
@@ -367,6 +396,35 @@ function generationOutcome(event: OutcomeEvent) {
       kept === undefined ? undefined : [{ role: "assistant", content: kept }],
     error: event.error ?? finishReasonError(event),
   };
+}
+
+/**
+ * Trace metadata key set to `true` on a run the caller stopped. A stopped run
+ * keeps its status unset so it doesn't count as an agent failure.
+ */
+export const CANCELLED_METADATA_KEY = "cancelled";
+
+function errorName(value: unknown): unknown {
+  return typeof value === "object" && value !== null
+    ? (value as { name?: unknown }).name
+    : undefined;
+}
+
+/**
+ * Whether an error a call threw means the caller stopped it: fetch and the AI
+ * SDK raise `AbortError`, and Next.js aborts a disconnected request with
+ * `ResponseAborted`. A `TimeoutError` is a failure.
+ */
+function isCallerStop(error: unknown): boolean {
+  const name = errorName(error);
+  return name === "AbortError" || name === "ResponseAborted";
+}
+
+/** AI SDK 7 calls onError with `{ callId, error }`. */
+function reportedError(event: unknown): unknown {
+  return typeof event === "object" && event !== null && "error" in event
+    ? (event as { error: unknown }).error
+    : event;
 }
 
 const CONCURRENT_REUSE_ERROR =
@@ -689,12 +747,20 @@ export function vercelAI(
   let sawV7StepZero = false;
   let runStartedAt: Date | undefined;
   let runError: string | undefined;
-  let endingTrace:
-    | {
-        fail: (error: unknown) => void;
-        output: (value: unknown) => void;
-      }
-    | undefined;
+  /** The managed trace's metadata object; the cancelled marker goes here. */
+  let runMetadata: Record<string, unknown> | undefined;
+  /** The latest finished step: a stopped run's partial output. */
+  let lastStep: TerminalEvent | undefined;
+  /** A stopped run ignores later failures: they echo the abort. */
+  let runCancelled = false;
+  /** The value a failure was recorded with, to recognize a later stop. */
+  let runFailure: unknown;
+  /** The last stop's reason; a fail() with it after delivery echoes it. */
+  let lastStopReason: unknown;
+  let runSignal: AbortSignal | undefined;
+  let stopWatchingAbort: (() => void) | undefined;
+  /** Root of a run whose delivery is pending; fail() still writes to it. */
+  let endingTrace: TraceContext | undefined;
   let deliverOwnedTrace: (() => Promise<void>) | undefined;
 
   function resetRunState() {
@@ -713,6 +779,13 @@ export function vercelAI(
     sawV7StepZero = false;
     runStartedAt = undefined;
     runError = undefined;
+    runMetadata = undefined;
+    lastStep = undefined;
+    runCancelled = false;
+    runFailure = undefined;
+    runSignal = undefined;
+    stopWatchingAbort?.();
+    stopWatchingAbort = undefined;
     endingTrace = undefined;
     deliverOwnedTrace = undefined;
   }
@@ -751,9 +824,16 @@ export function vercelAI(
   }
 
   function beginNewRun() {
-    if (phase === "active" || phase === "ending") {
+    // AI SDK 6 sends no terminal event for a run whose signal was already
+    // aborted; stop it before deciding whether this start overlaps it.
+    if (phase === "active" && runSignal?.aborted) abortRun(runSignal.reason);
+    if (phase === "active") {
       throw new Error(CONCURRENT_REUSE_ERROR);
     }
+    lastStopReason = undefined;
+    // The previous run ended and only waits for its delivery macrotask; send
+    // it now so this run can't merge into it.
+    if (phase === "ending") void deliverOwnedTrace?.();
     resetRunState();
     phase = "active";
     runStartedAt = new Date();
@@ -822,10 +902,11 @@ export function vercelAI(
   /** Start the run's managed trace; undefined when there is no client. */
   function startManagedTrace(event: RunEvent | undefined, input?: unknown) {
     const metadata = eventMetadata(event);
+    runMetadata = mergedMetadata(metadata);
     managedTrace = getLemma()?.trace({
       name: traceName(options, event),
       input,
-      metadata: mergedMetadata(metadata),
+      metadata: runMetadata,
       threadId: resolveThreadId(metadata),
       userId: resolveUserId(metadata),
       startedAt: runStartedAt,
@@ -833,88 +914,58 @@ export function vercelAI(
     return managedTrace;
   }
 
-  async function endOwnedTrace(event: TerminalEvent) {
-    if (phase === "idle") return;
-    if (phase === "ending") return;
+  function endOwnedTrace(event: TerminalEvent) {
+    if (phase !== "active") return;
     phase = "ending";
 
-    const trace = options.trace as
-      | (TraceContext & {
-          end?: (outputOrOptions?: unknown) => MaybePromise<void>;
-        })
-      | undefined;
-    let ownedTrace:
-      | {
-          end: (outputOrOptions?: unknown) => MaybePromise<void>;
-          fail: (error: unknown) => void;
-          output: (value: unknown) => void;
-        }
-      | undefined;
-    let explicit = false;
-    if (trace && typeof trace.end === "function") {
-      explicit = true;
-      ownedTrace = {
-        end: trace.end.bind(trace),
-        fail: trace.fail.bind(trace),
-        output: trace.output.bind(trace),
-      };
-    } else if (!options.trace) {
-      ownedTrace = managedTrace ?? startManagedTrace(event);
-    }
-
-    const identityTrace = (options.trace ?? managedTrace) as
-      | TraceContext
-      | undefined;
-    if (identityTrace) {
-      applyIdentity(identityTrace, eventMetadata(event));
-    }
+    // A handle passed in is ended here; a callback-form context is ended by
+    // its own lemma.trace() callback.
+    const endable = hasExplicitEndableTrace()
+      ? (options.trace as TraceContext & EndableTrace)
+      : undefined;
+    const ownedTrace: EndableTrace | undefined = options.trace
+      ? endable
+      : (managedTrace ?? startManagedTrace(event));
+    const rootTrace = options.trace ?? managedTrace;
 
     if (event.error != null && !runError) {
       runError = describeError(event.error);
     }
-    // Applied now rather than at delivery: a callback-form trace closes
-    // itself when its callback returns, and a failed stream never throws there.
-    const finishError = finishReasonError(event);
-    if (finishError) (ownedTrace ?? options.trace)?.fail(finishError);
+    // Written now rather than at delivery: a callback-form context is sent
+    // when its callback returns, and a failed stream never throws there.
+    if (rootTrace) {
+      applyIdentity(rootTrace, eventMetadata(event));
+      const failure = runError ?? finishReasonError(event);
+      if (failure) rootTrace.fail(failure);
+      if (runError) rootTrace.output(undefined);
+    }
+    endingTrace = rootTrace;
 
     const endedAt = new Date();
     const startedAt = runStartedAt ?? endedAt;
     const durationMs = Math.max(0, endedAt.getTime() - startedAt.getTime());
     const runOutput = eventOutput(event);
 
-    endingTrace = ownedTrace;
+    // Explicit handles already own startedAt from construction; only pass
+    // durationMs for managed traces we started with runStartedAt.
+    const timing = endable ? { endedAt } : { durationMs, endedAt };
 
     // Delay the HTTP send until after generateText returns so optional
     // recordResult can stamp usage onto the same generation spans. A
     // macrotask fallback still delivers if the caller never waits for ingest.
-    let delivered = false;
-    const deliver = async () => {
-      if (delivered) return;
-      delivered = true;
-      try {
-        if (!ownedTrace) return;
-        const terminalError = runError;
-        // Explicit handles already own startedAt from construction; only pass
-        // durationMs for managed traces we started with runStartedAt.
-        const timing = explicit ? { endedAt } : { durationMs, endedAt };
-        if (terminalError) {
-          ownedTrace.fail(terminalError);
-          ownedTrace.output(undefined);
-          await ownedTrace.end(timing);
-          return;
-        }
-        if (runOutput === undefined) {
-          await ownedTrace.end(timing);
-        } else {
-          await ownedTrace.end({
-            output: runOutput,
-            ...timing,
-          });
-        }
-      } finally {
-        // Fully reset so the same integration object can be reused sequentially.
+    let sending: Promise<void> | undefined;
+    const deliver = () => {
+      if (!sending) {
+        // A failure recorded while delivery was pending still drops the
+        // output.
+        const endOptions =
+          runError || runOutput === undefined
+            ? timing
+            : { output: runOutput, ...timing };
         resetRunState();
+        sending = Promise.resolve(ownedTrace?.end(endOptions));
       }
+      return sending;
     };
     deliverOwnedTrace = deliver;
     trackPending(
@@ -924,6 +975,107 @@ export function vercelAI(
         });
       }),
     );
+  }
+
+  /** End spans still open when a run stops early, so none is sent open. */
+  function closeOpenSpans(error?: string) {
+    const generations = [
+      ...[...v7Steps.values()].map((step) => step.handle),
+      ...[...v6Steps.values()].map((step) => step.handle),
+      ...[...modelCalls.values()].map((call) => call.handle),
+    ];
+    for (const handle of generations) handle?.end({ error });
+    for (const tool of toolExecutions.values()) tool.handle.end();
+  }
+
+  /**
+   * End a run the caller stopped: a normal trace with the last finished
+   * step's output and the cancelled marker.
+   */
+  function cancelRun(reason?: unknown) {
+    // A trace handle passed in still ends when the stop is the only event.
+    if (phase === "idle" && hasExplicitEndableTrace()) beginActivity();
+    if (phase !== "active") return;
+    runCancelled = true;
+    lastStopReason = reason;
+    closeOpenSpans();
+    endOwnedTrace(lastStep ?? {});
+    if (runMetadata) runMetadata[CANCELLED_METADATA_KEY] = true;
+  }
+
+  /**
+   * AI SDK 7 streamText reports a stop before its first chunk to onError and
+   * then to onAbort, with the same reason; the stop wins while delivery is
+   * still pending.
+   */
+  function cancelFailedRun(reason: unknown) {
+    runError = undefined;
+    runCancelled = true;
+    lastStopReason = reason;
+    endingTrace?.fail(undefined);
+    endingTrace?.output(eventOutput(lastStep ?? {}));
+    if (runMetadata) runMetadata[CANCELLED_METADATA_KEY] = true;
+  }
+
+  function failRun(error: unknown) {
+    if (runCancelled) return;
+    // fail() from a catch block can run after the stopped run was sent.
+    if (phase === "idle" && error !== undefined && error === lastStopReason) {
+      return;
+    }
+    runFailure = error;
+    const message = describeError(error);
+    runError = message;
+    if (phase === "ending") {
+      // Delivery is still pending, so the failure reaches the trace.
+      endingTrace?.fail(message);
+      endingTrace?.output(undefined);
+      return;
+    }
+    beginActivity();
+    closeOpenSpans(message);
+    endOwnedTrace({ error });
+  }
+
+  /** A failure, or a stop when the error is the caller's abort. */
+  function stopRun(error: unknown) {
+    if (isCallerStop(error)) cancelRun(error);
+    else failRun(error);
+  }
+
+  /**
+   * The call's abort signal fired: a timeout fails the run, any other reason
+   * is the caller's stop.
+   */
+  function abortRun(reason: unknown) {
+    if (errorName(reason) === "TimeoutError") {
+      failRun(reason);
+    } else if (phase === "ending" && runError && reason === runFailure) {
+      cancelFailedRun(reason);
+    } else {
+      cancelRun(reason);
+    }
+  }
+
+  /** AI SDK 6 sends no abort callback, so the run listens to the signal. */
+  function watchAbort(signal: AbortSignal | undefined) {
+    if (!signal) return;
+    runSignal = signal;
+    if (signal.aborted) {
+      // AI SDK 6 still sends this run's start events and then no terminal
+      // one; stop it once they are in.
+      let live = true;
+      scheduleMacrotask(() => {
+        if (live) abortRun(signal.reason);
+      });
+      stopWatchingAbort = () => {
+        live = false;
+      };
+      return;
+    }
+    const onAbort = () => abortRun(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    stopWatchingAbort = () => signal.removeEventListener("abort", onAbort);
   }
 
   function recordResult(result: unknown): number {
@@ -1097,6 +1249,7 @@ export function vercelAI(
 
   function endStep(event: VercelAIStepEndEvent | VercelAIV6StepFinishEvent) {
     if (phase !== "active" && phase !== "ending") return;
+    lastStep = event;
     if (isV7StepEnd(event)) {
       endV7Generation(event);
       return;
@@ -1233,6 +1386,8 @@ export function vercelAI(
     },
 
     onToolExecutionEnd(event) {
+      // A tool end with no run in flight trails a run already sent.
+      if (phase === "idle") return;
       const resolved = resolveTrace();
       if (!resolved) return;
       const { trace } = resolved;
@@ -1297,6 +1452,7 @@ export function vercelAI(
 
     onStart(event) {
       beginNewRun();
+      watchAbort(event.abortSignal);
       recordedV6Step = false;
       const key = `start:${v6Starts.length}:${Date.now()}`;
       v6Starts.push({ event, startedAt: new Date(), key });
@@ -1323,7 +1479,7 @@ export function vercelAI(
     onStepEnd: endStep,
     onStepFinish: endStep,
 
-    async onFinish(event) {
+    onFinish(event) {
       if (phase === "idle") {
         // Terminal-only path for an explicit trace handle with no prior events.
         if (!hasExplicitEndableTrace()) return;
@@ -1337,18 +1493,30 @@ export function vercelAI(
           recordV6Generation(event, v6Starts.shift());
         }
       }
-      await endOwnedTrace(event);
+      endOwnedTrace(event);
     },
 
-    async onEnd(event) {
+    onEnd(event) {
       if (phase === "idle") {
         if (!hasExplicitEndableTrace()) return;
         beginActivity();
       }
-      await endOwnedTrace(event);
+      endOwnedTrace(event);
+    },
+
+    // Neither handler awaits delivery: the AI SDK awaits them before it
+    // closes the stream or rethrows to the caller.
+    onAbort(event) {
+      abortRun(event.reason);
+    },
+
+    onError(event) {
+      stopRun(reportedError(event));
     },
 
     onToolCallFinish(event) {
+      // A tool end with no run in flight trails a run already sent.
+      if (phase === "idle") return;
       const resolved = resolveTrace();
       if (!resolved) return;
       const { trace } = resolved;
@@ -1409,18 +1577,7 @@ export function vercelAI(
     },
 
     async fail(error) {
-      const message = describeError(error);
-      runError = message;
-      if (phase === "ending") {
-        // Best-effort: apply before the in-flight terminal send reads error state.
-        endingTrace?.fail(message);
-        endingTrace?.output(undefined);
-        return;
-      }
-      if (phase === "idle") {
-        beginActivity();
-      }
-      await endOwnedTrace({ error });
+      stopRun(error);
       // Failures have no operation result to wait for — deliver now.
       if (deliverOwnedTrace) await deliverOwnedTrace();
     },
@@ -1434,7 +1591,8 @@ export function vercelAI(
 
     async shutdown() {
       if (phase === "active") {
-        await endOwnedTrace({});
+        closeOpenSpans();
+        endOwnedTrace({});
       }
       await integration.flush();
       resetRunState();

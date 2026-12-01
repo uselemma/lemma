@@ -3,7 +3,7 @@ import { captureWarnings, jsonBody, withFakeTimers } from "../test-helpers";
 import { Lemma } from "./client";
 import { INGEST_MAX_ATTEMPTS } from "./delivery";
 import { resetIntegrationClientErrors } from "./integration-client";
-import { vercelAI } from "./vercel-ai";
+import { CANCELLED_METADATA_KEY, vercelAI } from "./vercel-ai";
 
 describe("vercelAI", () => {
   it("creates and ends an AI SDK v7 trace without lemma.trace", async () => {
@@ -1882,6 +1882,226 @@ describe("vercelAI", () => {
       const trace = jsonBody(fetchMock.mock.calls[0]).trace;
       expect(trace).toMatchObject({ status: "ERROR", error: "app gave up" });
       expect(trace.output).toBeUndefined();
+    });
+  });
+
+  describe("stopped and failed runs", () => {
+    const model = { provider: "openai", modelId: "gpt-4o" };
+
+    function integrationWithIngest() {
+      const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+      const integration = vercelAI({
+        apiKey: "key",
+        projectId: "10000000-0000-0000-0000-000000000001",
+        fetch: fetchMock as typeof fetch,
+      });
+      const traces = () =>
+        fetchMock.mock.calls.map((call) => jsonBody(call as unknown[]).trace);
+      return { integration, traces };
+    }
+
+    function step(
+      integration: ReturnType<typeof vercelAI>,
+      stepNumber: number,
+      text?: string,
+    ) {
+      integration.onStepStart?.({
+        callId: "call-1",
+        ...model,
+        stepNumber,
+        messages: [{ role: "user", content: "q" }],
+      } as never);
+      if (text === undefined) return;
+      integration.onStepEnd?.({
+        callId: "call-1",
+        stepNumber,
+        model,
+        text,
+      } as never);
+    }
+
+    it("keeps the last finished step as a stopped run's output", async () => {
+      const { integration, traces } = integrationWithIngest();
+
+      integration.onStart?.({ callId: "call-1", ...model, prompt: "q" } as never);
+      step(integration, 0, "first part");
+      step(integration, 1);
+      integration.onAbort?.({ callId: "call-1", steps: [] });
+      await integration.flush();
+
+      const [trace] = traces();
+      expect(trace.output).toBe("first part");
+      expect(trace.metadata).toEqual({ [CANCELLED_METADATA_KEY]: true });
+      expect(trace.spans.map((span: { output?: unknown }) => span.output)).toEqual([
+        "first part",
+        undefined,
+      ]);
+    });
+
+    it("treats fail() with an AbortError as a stop, not a failure", async () => {
+      const { integration, traces } = integrationWithIngest();
+
+      integration.onStart?.({ model, prompt: "q" } as never);
+      await integration.fail(new DOMException("aborted", "AbortError"));
+
+      const [trace] = traces();
+      expect(trace.status).toBeUndefined();
+      expect(trace.metadata).toEqual({ [CANCELLED_METADATA_KEY]: true });
+    });
+
+    it("cancels an AI SDK 6 run when its abort signal fires, and only that run", async () => {
+      const { integration, traces } = integrationWithIngest();
+      const controller = new AbortController();
+
+      integration.onStart?.({
+        model,
+        prompt: "q",
+        abortSignal: controller.signal,
+      } as never);
+      controller.abort();
+      await integration.flush();
+      integration.onStart?.({
+        model,
+        prompt: "next",
+        abortSignal: controller.signal,
+      } as never);
+      integration.onFinish?.({ model, text: "done" } as never);
+      await integration.flush();
+
+      const [stopped, finished] = traces();
+      expect(stopped.metadata).toEqual({ [CANCELLED_METADATA_KEY]: true });
+      expect(finished).toMatchObject({ input: "next", output: "done" });
+      expect(finished.metadata).toEqual({});
+    });
+
+    it("keeps a stopped run cancelled when fail() echoes a custom abort reason", async () => {
+      const { integration, traces } = integrationWithIngest();
+      const controller = new AbortController();
+      const reason = new Error("user pressed Stop");
+
+      integration.onStart?.({
+        model,
+        prompt: "q",
+        abortSignal: controller.signal,
+      } as never);
+      controller.abort(reason);
+      await integration.fail(reason);
+
+      const [trace] = traces();
+      expect(trace.status).toBeUndefined();
+      expect(trace.metadata).toEqual({ [CANCELLED_METADATA_KEY]: true });
+    });
+
+    it("ignores a fail() that echoes a stop after the stopped run was sent", async () => {
+      const { integration, traces } = integrationWithIngest();
+      const controller = new AbortController();
+      const reason = "user pressed Stop";
+
+      integration.onStart?.({
+        model,
+        prompt: "q",
+        abortSignal: controller.signal,
+      } as never);
+      controller.abort(reason);
+      await integration.flush();
+      await new Promise((resolve) => setImmediate(resolve));
+      await integration.fail(reason);
+      await integration.flush();
+
+      expect(traces()).toHaveLength(1);
+      expect(traces()[0].metadata).toEqual({ [CANCELLED_METADATA_KEY]: true });
+    });
+
+    it("stops an AI SDK 6 run that started already aborted when the next run starts", async () => {
+      const { integration, traces } = integrationWithIngest();
+      const stopped = new AbortController();
+      stopped.abort();
+
+      integration.onStart?.({
+        model,
+        prompt: "first",
+        abortSignal: stopped.signal,
+      } as never);
+      integration.onStart?.({ model, prompt: "second" } as never);
+      integration.onFinish?.({ model, text: "second answer" } as never);
+      await integration.flush();
+
+      const [first, second] = traces();
+      expect(first).toMatchObject({
+        input: "first",
+        metadata: { [CANCELLED_METADATA_KEY]: true },
+      });
+      expect(second).toMatchObject({ input: "second", output: "second answer" });
+    });
+
+    it("ends a trace handle passed in when fail() reports a stop before any event", async () => {
+      const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+      const lemma = new Lemma({
+        apiKey: "key",
+        projectId: "10000000-0000-0000-0000-000000000001",
+        fetch: fetchMock as typeof fetch,
+      });
+      const handle = lemma.trace("agent");
+      const integration = vercelAI({ trace: handle });
+
+      await integration.fail(new DOMException("aborted", "AbortError"));
+
+      expect(handle.isEnded).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(lemma.traces.size).toBe(0);
+    });
+
+    it("sends each sequential run as its own trace without a flush in between", async () => {
+      const { integration, traces } = integrationWithIngest();
+
+      for (const question of ["first", "second"]) {
+        integration.onStart?.({ model, prompt: question } as never);
+        integration.onFinish?.({ model, text: `${question} answer` } as never);
+      }
+      await integration.flush();
+
+      expect(
+        traces().map((trace: { input: unknown; output: unknown }) => [
+          trace.input,
+          trace.output,
+        ]),
+      ).toEqual([
+        ["first", "first answer"],
+        ["second", "second answer"],
+      ]);
+    });
+
+    it("fails the root of a callback-form lemma.trace() from onError", async () => {
+      const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+      const lemma = new Lemma({
+        apiKey: "key",
+        projectId: "10000000-0000-0000-0000-000000000001",
+        fetch: fetchMock as typeof fetch,
+      });
+
+      await lemma.trace("agent", async (trace) => {
+        const integration = vercelAI({ trace });
+        integration.onStart?.({ model, prompt: "q" } as never);
+        integration.onError?.({ callId: "call-1", error: new Error("boom") });
+      });
+
+      expect(jsonBody(fetchMock.mock.calls[0] as unknown[]).trace).toMatchObject({
+        status: "ERROR",
+        error: "boom",
+      });
+    });
+
+    it("records an onError failure on the open generation and the root", async () => {
+      const { integration, traces } = integrationWithIngest();
+
+      step(integration, 0);
+      integration.onError?.({ callId: "call-1", error: new Error("boom") });
+      await integration.flush();
+
+      const [trace] = traces();
+      expect(trace).toMatchObject({ status: "ERROR", error: "boom" });
+      expect(trace.spans[0]).toMatchObject({ status: "ERROR", error: "boom" });
+      expect(trace.spans[0].ended_at).toBeDefined();
     });
   });
 

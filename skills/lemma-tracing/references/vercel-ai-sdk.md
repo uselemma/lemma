@@ -9,7 +9,7 @@ Use this reference when the app uses Vercel AI SDK v7 or v6.
 3. Create a **new** `vercelAI()` integration per AI SDK operation. Do not share one instance across concurrent runs.
 4. Provide a stable agent name through the AI SDK `functionId` or `vercelAI({ agentName })`.
 5. Pass `threadId` and `userId` so Lemma promotes them onto the root trace: `vercelAI({ metadata })` on v7, `experimental_telemetry.metadata` on v6. AI SDK v7 has no `telemetry.metadata`.
-6. Call `flush()` after the operation (especially streaming / serverless). Use `fail(error)` when the call throws before a terminal callback.
+6. Call `flush()` after the operation (especially streaming / serverless). On AI SDK v6, call `fail(error)` when the call throws; AI SDK v7 reports failures and stopped runs to the integration itself.
 7. Only pass an explicit trace handle for advanced externally coordinated work.
 8. Verify with debug mode and a real AI SDK call.
 
@@ -65,17 +65,17 @@ try {
       integrations: [lemmaTelemetry],
     },
   });
-  await lemmaTelemetry.flush();
   const answer = result.text;
-} catch (error) {
-  await lemmaTelemetry.fail(error);
-  throw error;
+} finally {
+  await lemmaTelemetry.flush();
 }
 ```
 
+AI SDK v7 calls the integration's `onError` when the call fails, so the trace is sent as `ERROR` without a `catch`. Flush in `finally` so serverless runtimes send failed and stopped runs too.
+
 ## AI SDK v6
 
-Use `experimental_telemetry.integrations`.
+Use `experimental_telemetry.integrations`. AI SDK v6 doesn't report errors to telemetry integrations, so call `fail(error)` when the call throws.
 
 ```typescript
 import { generateText, tool } from "ai";
@@ -142,6 +142,8 @@ await lemmaTelemetry.flush();
 ```
 
 If the app uses AI SDK v6 streaming syntax, keep its existing stream handling but put `vercelAI()` under `experimental_telemetry.integrations`.
+
+A run the caller stops through `abortSignal` (Stop button, disconnect) needs no extra code. The integration sends it as a normal trace with the output of its last finished step and `cancelled: true` in the trace metadata, not as `ERROR`. AI SDK v7 reports the stop through `onAbort` for `streamText`; for `generateText` it reports the thrown error to `onError`, which counts as a stop only when it is an `AbortError` (abort without a reason) or `ResponseAborted`, so a v7 `generateText` aborted with another reason is sent as `ERROR`. On AI SDK v6 the integration listens to the call's `abortSignal`. `fail()` with an `AbortError` or `ResponseAborted` is treated as a stop too. A `TimeoutError` (the AI SDK `timeout` option) is a failure and is sent as `ERROR`.
 
 For advanced externally coordinated work, you may pass a trace handle to `vercelAI({ trace })`. In that case, do not also wrap the run in callback-form `lemma.trace(...)`.
 
