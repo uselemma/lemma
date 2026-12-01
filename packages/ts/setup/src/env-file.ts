@@ -168,7 +168,7 @@ export function addPlaceholders(
   };
 }
 
-/** The key `.env` already holds, read once when setup plans. */
+/** The key the env file already holds, read once when setup plans. */
 export type ExistingIngestKey =
   | { kind: "none" }
   /** A key without a usable `LEMMA_PROJECT_ID` to check it against. */
@@ -186,17 +186,18 @@ function existingIngestKey(
     : { kind: "unusable" };
 }
 
-/** Why setup does not write `.env`; each reads after the path. */
+/** Why setup does not write the env file; each reads after the path. */
 type NotWrittenWhy = NotEditableWhy | "is tracked by git";
 
-/** `.env` as setup sees it: a file it may write (or create), or not. */
+/** The env file as setup sees it: a file it may write (or create), or not. */
 type EnvFile =
   | { kind: "not-editable"; why: NotWrittenWhy }
   | { kind: "editable"; contents: string | null; mode: number | null };
 
 /**
- * The one reader of `.env`, for planning and for writing. A file git tracks
- * is not editable: whatever `.gitignore` says, it stays in every commit.
+ * The one reader of the env file, for planning and for writing. A file git
+ * tracks is not editable: whatever `.gitignore` says, it stays in every
+ * commit.
  */
 async function readEnvFile(path: string, run: RunCommand): Promise<EnvFile> {
   const state = await inspectFile(path);
@@ -214,7 +215,7 @@ function notWrittenReason(path: string, why: NotWrittenWhy): string {
 }
 
 /**
- * What to do before a key goes into `.env`, said with each line about the
+ * What to do before a key goes into the env file, said with each line about the
  * private file: `git rm --cached` untracks a file, `.gitignore` alone never
  * does.
  */
@@ -235,7 +236,7 @@ type EnvTargetBase = {
   existing: ExistingIngestKey;
   fallbackPath: string;
   /**
-   * What `.env` assigned when setup planned, so a removal that cannot be
+   * What the env file assigned when setup planned, so a removal that cannot be
    * written later is still reported. Empty for a private target.
    */
   assignments: ReadonlyMap<string, readonly string[]>;
@@ -257,7 +258,7 @@ type PrivateTarget = {
 
 /**
  * Where the app's ingest key goes, decided before the handshake starts.
- * `.env` is never written through a symlink, over something that is not
+ * The env file is never written through a symlink, over something that is not
  * a file, or while git tracks it; then the key goes to its private file,
  * announced up front.
  */
@@ -278,7 +279,7 @@ export async function planEnvTarget(
 ): Promise<EnvTarget> {
   const file = await readEnvFile(path, run);
   if (file.kind === "not-editable") {
-    // Setup doesn't use this `.env`: it reuses no key and writes nothing.
+    // Setup doesn't use this env file: it reuses no key and writes nothing.
     return {
       kind: "private",
       path,
@@ -328,7 +329,7 @@ async function gitIgnoreWarning(
     : [];
 }
 
-/** The outcome of setting variables in `.env`. */
+/** The outcome of setting variables in the env file. */
 type EnvWrite =
   | {
       written: true;
@@ -340,8 +341,9 @@ type EnvWrite =
   | { written: false; reason: string; advice: string | null };
 
 /**
- * The one writer of `.env`: sets and removes `values` in place, owner-only
- * when it creates the file. A file that already matches is left as it is.
+ * The one writer of the env file: sets and removes `values` in place,
+ * owner-only when it creates the file. A file that already matches is left
+ * as it is.
  */
 async function upsertEnvFile(
   path: string,
@@ -400,9 +402,9 @@ export type IngestPlacement =
   | { placed: false; reason: string; advice: string | null };
 
 /**
- * Writes the new ingest key, its project, and the app's API values to `.env`
- * in one write, with a warning when others can read the file or git does
- * not ignore it.
+ * Writes the new ingest key, its project, and the app's API values to the
+ * env file in one write, with a warning when others can read the file or
+ * git does not ignore it.
  */
 export async function placeIngestKey(input: {
   target: PlaceableEnvTarget;
@@ -449,7 +451,7 @@ function removedLines(file: string, removed: readonly string[]): string[] {
 /**
  * Writes the app's API values beside a kept key. Incomplete when a value the
  * app needs, or the removal of a leftover one, could not be written; the
- * line then says what to change by hand. What `.env` holds is read when
+ * line then says what to change by hand. What the env file holds is read when
  * setup plans, and a private target records nothing to remove.
  */
 async function writeKeptApiValues(
@@ -457,6 +459,7 @@ async function writeKeptApiValues(
   appEnv: AppEnv,
   run: RunCommand,
 ): Promise<{ complete: boolean; lines: string[] }> {
+  const file = envFileName(target);
   const needed = setEntries(appEnv.apiValues);
   const write: EnvWrite =
     target.kind === "private"
@@ -470,7 +473,7 @@ async function writeKeptApiValues(
         ? [`Add ${listed(add)} where the app loads its environment`]
         : []),
       ...(remove.length > 0
-        ? [`Remove ${listed(remove)} from ${envFileName(target)}`]
+        ? [`Remove ${listed(remove)} from ${file}`]
         : []),
     ];
     return {
@@ -479,7 +482,7 @@ async function writeKeptApiValues(
         changes.length === 0
           ? []
           : [
-              `${envFileName(target)}: ${write.reason}. ${changes.join("; ")}, so the kept key reaches the API it belongs to.`,
+              `${file}: ${write.reason}. ${changes.join("; ")}, so the kept key reaches the API it belongs to.`,
             ],
     };
   }
@@ -487,18 +490,16 @@ async function writeKeptApiValues(
     complete: true,
     lines: [
       ...(write.result !== "unchanged" && needed.length > 0
-        ? [
-            `${envFileName(target)}: set ${listed(needed.map(([name]) => name))}.`,
-          ]
+        ? [`${file}: set ${listed(needed.map(([name]) => name))}.`]
         : []),
-      ...removedLines(envFileName(target), write.removed),
+      ...removedLines(file, write.removed),
     ],
   };
 }
 
 /**
- * Keeps the key `.env` holds and sets the app's API values beside it, since
- * that key belongs to the API setup ran against.
+ * Keeps the key the env file holds and sets the app's API values beside it,
+ * since that key belongs to the API setup ran against.
  */
 export async function keepIngestKey(input: {
   target: EnvTarget;
@@ -529,7 +530,7 @@ export type PrivateSave = { saved: boolean; lines: string[] };
 
 /** Where the ingest key ended up after the one-time exchange, with the lines that say so. */
 export type IngestOutcome =
-  /** In `.env`. */
+  /** In the env file. */
   | { kind: "written"; lines: string[] }
   /** The client's existing key stays, with what the app needs beside it. */
   | { kind: "kept"; lines: string[] }

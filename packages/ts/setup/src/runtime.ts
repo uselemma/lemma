@@ -17,7 +17,7 @@ export type Runtime = {
   /** How secrets reach the deployment through wrangler, or null. */
   secretCommand: SecretCommand | null;
   /** Lines that say, before approval, what setup does about the runtime. */
-  notes: string[];
+  notes: readonly string[];
 };
 
 /** Next.js, Vite, dotenv, `node --env-file`, and python-dotenv. */
@@ -27,22 +27,17 @@ const DOTENV: Runtime = { envFile: ".env", secretCommand: null, notes: [] };
 const WRANGLER_CONFIGS = ["wrangler.json", "wrangler.jsonc", "wrangler.toml"];
 
 /**
- * Frameworks whose dev server runs server code in Node and loads `.env`
- * itself, even beside a Wrangler config; `.dev.vars` reaches only the
- * Worker's bindings there. Astro and React Router on Cloudflare run their
- * dev server in workerd through the Cloudflare Vite plugin, so they are
- * Workers here.
+ * Config files of frameworks whose dev server runs server code in Node and
+ * loads `.env` itself, even beside a Wrangler config; `.dev.vars` reaches
+ * only the Worker's bindings there. Astro and React Router on Cloudflare run
+ * their dev server in workerd through the Cloudflare Vite plugin, so they
+ * are Workers here. Every script extension counts: a false match leaves the
+ * app on `.env`, which wrangler also loads while `.dev.vars` doesn't exist.
  */
-const OWN_DEV_SERVER = [
-  "next.config.js",
-  "next.config.mjs",
-  "next.config.ts",
-  "svelte.config.js",
-  "svelte.config.ts",
-  "nuxt.config.js",
-  "nuxt.config.mjs",
-  "nuxt.config.ts",
-];
+const OWN_DEV_SERVER = ["next.config", "svelte.config", "nuxt.config"].flatMap(
+  (stem) =>
+    ["js", "cjs", "mjs", "ts", "cts", "mts"].map((ext) => `${stem}.${ext}`),
+);
 
 /**
  * Keys in a Wrangler config, matched where a key can start, at a line's
@@ -81,7 +76,7 @@ function workerNotes(names: ReadonlySet<string>, config: string | null) {
     const loaded = [".env", ".env.local"].filter((name) => names.has(name));
     if (loaded.length > 0) {
       notes.push(
-        `Once setup creates .dev.vars, ${listed(loaded)} stop${loaded.length === 1 ? "s" : ""} reaching the Worker: move the Worker's other variables from there to .dev.vars, leaving out the Lemma variables setup writes.`,
+        `Once setup creates .dev.vars, ${listed(loaded)} stop${loaded.length === 1 ? "s" : ""} reaching the Worker: copy the variables the Worker reads from there to .dev.vars, leaving out the Lemma variables setup writes.`,
       );
     }
   }

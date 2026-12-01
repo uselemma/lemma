@@ -12,7 +12,7 @@ export function setupPaths(homeDir: string, appDir: string) {
   return {
     /** The started handshake `wait` polls. */
     pending: join(root, "pending", `${app}.json`),
-    /** The app's ingest key when its `.env` cannot take it. */
+    /** The app's ingest key when its env file cannot take it. */
     savedKeys: join(root, `${app}.env`),
   };
 }

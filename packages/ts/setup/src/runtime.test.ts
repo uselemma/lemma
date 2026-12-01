@@ -61,7 +61,7 @@ describe("the app's runtime", () => {
     );
     expect(creating.notes).toEqual([
       WORKER_NOTE,
-      "Once setup creates .dev.vars, .env and .env.local stop reaching the Worker: move the Worker's other variables from there to .dev.vars, leaving out the Lemma variables setup writes.",
+      "Once setup creates .dev.vars, .env and .env.local stop reaching the Worker: copy the variables the Worker reads from there to .dev.vars, leaving out the Lemma variables setup writes.",
     ]);
     const existing = await detectRuntime(
       await appWith({
@@ -124,7 +124,12 @@ describe("the app's runtime", () => {
     expect(runtime.secretCommand).toBe("wrangler secret put");
   });
 
-  it.each(["next.config.mjs", "svelte.config.js", "nuxt.config.mjs"])(
+  it.each([
+    "next.config.mjs",
+    "next.config.mts",
+    "svelte.config.js",
+    "nuxt.config.cts",
+  ])(
     "keeps .env, with the wrangler deploy step, when %s runs its own dev server beside a Wrangler config",
     async (framework) => {
       const runtime = await detectRuntime(

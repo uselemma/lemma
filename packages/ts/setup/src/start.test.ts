@@ -184,7 +184,7 @@ describe("start", () => {
     expect(run.lines.indexOf(note)).toBeLessThan(
       run.lines.findIndex((line) => line.startsWith("Approve connecting")),
     );
-    run.lines.length = 0;
+    const startLines = run.lines.splice(0);
     await expect(run.wait()).resolves.toEqual({ status: "approved" });
     expect(await readFile(join(run.app, ".dev.vars"), "utf8")).toBe(
       `LEMMA_API_KEY=${INGEST_KEY}\nLEMMA_PROJECT_ID=${PROJECT_ID}\n`,
@@ -193,16 +193,23 @@ describe("start", () => {
     expect(run.lines).toEqual(
       expect.arrayContaining([
         note,
-        "Once setup creates .dev.vars, .env and .env.local stop reaching the Worker: move the Worker's other variables from there to .dev.vars, leaving out the Lemma variables setup writes.",
+        "Once setup creates .dev.vars, .env and .env.local stop reaching the Worker: copy the variables the Worker reads from there to .dev.vars, leaving out the Lemma variables setup writes.",
         ".dev.vars: created with LEMMA_API_KEY and LEMMA_PROJECT_ID, readable only by you.",
         "Warning: git does not ignore .dev.vars. Add .dev.vars to .gitignore before you commit, so the key stays out of the repository.",
         "To give the deployed Worker these values, run `npx wrangler secret put LEMMA_API_KEY` and `npx wrangler secret put LEMMA_PROJECT_ID` in this directory, and enter each value when wrangler prompts for it. Each command deploys the change at once; with gradual deployments, use `npx wrangler versions secret put`. For a named Wrangler environment, add `--env <name>` to each.",
       ]),
     );
     expect(printed(run)).not.toContain("deployment's environment variables");
-    // The Worker loads neither .env.local nor the shell's environment.
-    expect(printed(run)).not.toContain("Warning: .env.local");
-    expect(printed(run)).not.toContain("Warning: the environment");
+    // The Worker loads neither .env.local nor the shell's environment, so
+    // neither LEMMA_API_KEY there gets a shadow warning.
+    const warnings = [...startLines, ...run.lines].filter((line) =>
+      line.startsWith("Warning:"),
+    );
+    expect(new Set(warnings)).toEqual(
+      new Set([
+        "Warning: git does not ignore .dev.vars. Add .dev.vars to .gitignore before you commit, so the key stays out of the repository.",
+      ]),
+    );
   });
 
   it("skips an .env.example that is not a file, saying so at start and wait, and never fails for it", async () => {
