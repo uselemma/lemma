@@ -54,6 +54,14 @@ function gitAnswering(code: number | null): RunCommand {
 }
 
 /** Git answering every question with `code`; 0 means `.env` is tracked. */
+/** The advice for a `.env` git tracks in `directory`. */
+function untrackAdvice(directory: string): string {
+  return `Add .env to .gitignore and run \`(cd ${shellWord(directory)} && git rm --cached .env)\` so git stops tracking it, before the new key goes into it.`;
+}
+
+const REVOKE =
+  "Revoke the LEMMA_API_KEY it holds under Developer → API keys in your organization settings, in case it was pushed.";
+
 function gitAlways(code: number | null): RunCommand {
   return async () => ({ code, stdout: "", stderr: "" });
 }
@@ -208,7 +216,7 @@ describe("planning the ingest key", () => {
       gitAlways(0),
     );
     const reason = `${env} is tracked by git, so setup does not write it`;
-    const advice = `Add .env to .gitignore and run \`(cd ${shellWord(directory)} && git rm --cached .env)\` so git stops tracking it, before a key goes into it. Revoke the LEMMA_API_KEY it holds under Developer → API keys in your organization settings, in case it was pushed.`;
+    const advice = `${untrackAdvice(directory)} ${REVOKE}`;
     expect(target).toEqual({
       kind: "private",
       reason,
@@ -222,7 +230,7 @@ describe("planning the ingest key", () => {
     );
     // An empty key is no key to revoke.
     await writeFile(env, "VITE_TITLE=Support\nLEMMA_API_KEY=\n");
-    const untrackOnly = advice.slice(0, advice.indexOf(" Revoke"));
+    const untrackOnly = untrackAdvice(directory);
     await expect(
       planEnvTarget(env, fallbackPath(directory), gitAlways(0)),
     ).resolves.toMatchObject({ kind: "private", advice: untrackOnly });
@@ -336,7 +344,7 @@ describe("placing the ingest key", () => {
       appEnv: PRODUCTION,
       run: gitAlways(0),
     });
-    const advice = `Add .env to .gitignore and run \`(cd ${shellWord(directory)} && git rm --cached .env)\` so git stops tracking it, before a key goes into it.`;
+    const advice = untrackAdvice(directory);
     expect(placement).toEqual({
       placed: false,
       reason: `${env} is tracked by git, so setup does not write it`,
@@ -353,6 +361,18 @@ describe("placing the ingest key", () => {
       advice: placement.advice,
     });
     expect(saved.lines[0]?.endsWith(advice)).toBe(true);
+    // Written meanwhile with a key, the file gets the revoke line too.
+    await writeFile(env, "LEMMA_API_KEY=lemma_sk_old\n");
+    await expect(
+      placeIngestKey({
+        target,
+        projectId: PROJECT_ID,
+        apiKey: KEY,
+        appEnv: PRODUCTION,
+        run: gitAlways(0),
+      }),
+    ).resolves.toMatchObject({ placed: false, advice: `${advice} ${REVOKE}` });
+    expect(await readFile(env, "utf8")).toBe("LEMMA_API_KEY=lemma_sk_old\n");
   });
 
   it("keeps a key in production without writing .env, adding the git warning only for .env itself", async () => {
