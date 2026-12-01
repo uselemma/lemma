@@ -20,11 +20,12 @@ import {
   cursorEntry,
   INGEST_KEY,
   printed,
-  REVOKE_ADVICE,
   PROJECT_ID,
   rejection,
+  REVOKE_ADVICE,
   runsAsRoot,
   setupRuns,
+  untrackAdvice,
 } from "./testing/setup-run.js";
 import { posix } from "./testing/temp.js";
 
@@ -111,7 +112,7 @@ describe("start", () => {
     await run.start();
     const saved = setupPaths(run.home, run.app).savedKeys;
     const reason = `${join(run.app, ".env")} is tracked by git, so setup does not write it`;
-    const advice = `Add .env to .gitignore and run \`(cd ${shellWord(run.app)} && git rm --cached .env)\` so git stops tracking it, before the new key goes into it.`;
+    const advice = untrackAdvice(run.app);
     expect(printed(run)).toContain(
       `.env: ${reason}. After approval, setup saves LEMMA_API_KEY and LEMMA_PROJECT_ID to ${saved} (readable only by you) instead. ${advice}`,
     );
@@ -167,6 +168,172 @@ describe("start", () => {
       expect(run.lines.indexOf(warning)).toBeLessThan(waiting);
     }
     expect(printed(run)).not.toContain("lemma_sk_old");
+  });
+
+  describe("a Cloudflare Worker", () => {
+    const DEV_VARS_NOTE =
+      ".dev.vars: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .dev.vars and ignores .env files once .dev.vars exists, so setup uses .dev.vars in place of .env.";
+    const DEPLOY =
+      "To give the deployed Worker these values, run `npx wrangler secret put LEMMA_API_KEY` and `npx wrangler secret put LEMMA_PROJECT_ID` in this directory, and enter each value when wrangler prompts for it. Each command deploys the change at once; with gradual deployments, use `npx wrangler versions secret put`, then deploy the newest version with `npx wrangler versions deploy`. For a named Wrangler environment, add `--env <name>` to every command.";
+    const KEY_LINES = `LEMMA_API_KEY=${INGEST_KEY}\nLEMMA_PROJECT_ID=${PROJECT_ID}\n`;
+
+    /**
+     * Runs start and wait in a Worker app with `files` beside its Wrangler
+     * config, a stale key in the shell, and git that
+     * ignores nothing.
+     */
+    async function workerRun(
+      files: Record<string, string>,
+      envInGit: "not-ignored" | "tracked" = "not-ignored",
+    ) {
+      const run = await setUp({
+        api: { polls: [approvedWithKey] },
+        envInGit,
+        prepare: async (app) => {
+          await writeFile(join(app, "wrangler.toml"), 'name = "support"\n');
+          for (const [name, contents] of Object.entries(files)) {
+            await writeFile(join(app, name), contents);
+          }
+        },
+        env: { LEMMA_API_KEY: "lemma_sk_shell" },
+      });
+      await run.start();
+      const approve = run.lines.findIndex((line) =>
+        line.startsWith("Approve connecting"),
+      );
+      const beforeApproval = run.lines.slice(0, approve);
+      const startLines = run.lines.splice(0);
+      await expect(run.wait()).resolves.toEqual({ status: "approved" });
+      // A file's mode reads differently on Windows, so the warning about
+      // who can read the env file is left to its own tests.
+      const warnings = new Set(
+        [...startLines, ...run.lines].filter(
+          (line) =>
+            line.startsWith("Warning:") &&
+            !line.startsWith("Warning: other users on this machine can read"),
+        ),
+      );
+      return { run, beforeApproval, warnings };
+    }
+
+    it("writes .dev.vars when it exists, leaves .env alone, and gives the wrangler secret steps", async () => {
+      const { run, beforeApproval, warnings } = await workerRun({
+        ".dev.vars": "OTHER=1\n",
+        ".env.local": "LEMMA_API_KEY=old\n",
+        ".env": "OTHER=2\n",
+      });
+      expect(beforeApproval).toContain(DEV_VARS_NOTE);
+      expect(await readFile(join(run.app, ".dev.vars"), "utf8")).toBe(
+        `OTHER=1\n${KEY_LINES}`,
+      );
+      expect(await readFile(join(run.app, ".env"), "utf8")).toBe("OTHER=2\n");
+      expect(run.lines).toContain(DEPLOY);
+      expect(printed(run)).not.toContain("deployment's environment variables");
+      // With .dev.vars, wrangler reads neither .env.local nor the shell.
+      expect(warnings).toEqual(
+        new Set([
+          "Warning: git does not ignore .dev.vars. Add .dev.vars to .gitignore before you commit, so the key stays out of the repository.",
+        ]),
+      );
+    });
+
+    it("writes .env when only .env exists, so its other variables keep reaching the Worker, and warns about .env.local but not the shell", async () => {
+      const { run, beforeApproval, warnings } = await workerRun({
+        ".env": "OTHER=1\n",
+        ".env.local": "LEMMA_API_KEY=old\n",
+      });
+      expect(beforeApproval).toContain(
+        ".env: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .env files while there's no .dev.vars, so setup uses .env, which keeps the app's .env files reaching the Worker.",
+      );
+      expect(await readFile(join(run.app, ".env"), "utf8")).toBe(
+        `OTHER=1\n${KEY_LINES}`,
+      );
+      await expect(readFile(join(run.app, ".dev.vars"))).rejects.toThrow();
+      expect(run.lines).toContain(DEPLOY);
+      // Wrangler merges .env.local over .env, and never reads the shell.
+      expect(warnings).toEqual(
+        new Set([
+          "Warning: .env.local also sets LEMMA_API_KEY. The app's dev server loads it ahead of .env, so the app would keep those values. Remove LEMMA_API_KEY from .env.local.",
+          "Warning: git does not ignore .env. Add .env to .gitignore before you commit, so the key stays out of the repository.",
+        ]),
+      );
+    });
+
+    it("warns about the shell for a Worker on .env when the config declares secrets, since wrangler then reads it", async () => {
+      const { run, warnings } = await workerRun({
+        "wrangler.toml": '[secrets]\nrequired = ["LEMMA_API_KEY"]\n',
+        ".env.local": "LEMMA_API_KEY=old\n",
+        ".env": "OTHER=1\n",
+      });
+      expect(await readFile(join(run.app, ".env"), "utf8")).toBe(
+        `OTHER=1\n${KEY_LINES}`,
+      );
+      expect(warnings).toEqual(
+        new Set([
+          "Warning: the Wrangler config declares secrets, so wrangler loads LEMMA_API_KEY and LEMMA_PROJECT_ID from .env only when `secrets.required` lists them. Add them to it.",
+          "Warning: .env.local also sets LEMMA_API_KEY. The app's dev server loads it ahead of .env, so the app would keep those values. Remove LEMMA_API_KEY from .env.local.",
+          "Warning: LEMMA_API_KEY is already set in the environment setup runs in. With secrets declared in the Wrangler config, wrangler keeps what the environment sets over .env, so an app started from this shell would keep those values. Run the app without it, and remove the export where it is set.",
+          "Warning: git does not ignore .env. Add .env to .gitignore before you commit, so the key stays out of the repository.",
+        ]),
+      );
+    });
+
+    it("saves the key privately for a Worker whose .env git tracks, creating no .dev.vars", async () => {
+      const { run } = await workerRun({ ".env": "OTHER=1\n" }, "tracked");
+      expect(await readFile(join(run.app, ".env"), "utf8")).toBe("OTHER=1\n");
+      await expect(readFile(join(run.app, ".dev.vars"))).rejects.toThrow();
+      expect(
+        await readFile(setupPaths(run.home, run.app).savedKeys, "utf8"),
+      ).toBe(KEY_LINES);
+      expect(printed(run)).toContain("git rm --cached .env");
+    });
+
+    it("writes .env for a Worker with only .env.local, so it keeps reaching the Worker, and warns about the key there", async () => {
+      const { run, warnings } = await workerRun({
+        ".env.local": "OTHER=1\nLEMMA_API_KEY=old\n",
+      });
+      expect(await readFile(join(run.app, ".env"), "utf8")).toBe(KEY_LINES);
+      expect(await readFile(join(run.app, ".env.local"), "utf8")).toBe(
+        "OTHER=1\nLEMMA_API_KEY=old\n",
+      );
+      await expect(readFile(join(run.app, ".dev.vars"))).rejects.toThrow();
+      expect(warnings).toContain(
+        "Warning: .env.local also sets LEMMA_API_KEY. The app's dev server loads it ahead of .env, so the app would keep those values. Remove LEMMA_API_KEY from .env.local.",
+      );
+    });
+
+    it("creates .dev.vars when the app has no .env file", async () => {
+      const { run, beforeApproval, warnings } = await workerRun({});
+      expect(beforeApproval).toContain(
+        ".dev.vars: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .dev.vars, and the app has no .env file for it to keep reading, so setup creates .dev.vars.",
+      );
+      expect(await readFile(join(run.app, ".dev.vars"), "utf8")).toBe(
+        KEY_LINES,
+      );
+      await expect(readFile(join(run.app, ".env"))).rejects.toThrow();
+      expect(run.lines).toEqual(
+        expect.arrayContaining([
+          ".dev.vars: created with LEMMA_API_KEY and LEMMA_PROJECT_ID, readable only by you.",
+          DEPLOY,
+        ]),
+      );
+      expect(warnings).toEqual(
+        new Set([
+          "Warning: git does not ignore .dev.vars. Add .dev.vars to .gitignore before you commit, so the key stays out of the repository.",
+        ]),
+      );
+    });
+
+    it("warns about a named environment's .env file that sets a Lemma variable", async () => {
+      const { warnings } = await workerRun({
+        "wrangler.toml": '[env.staging]\nname = "support-staging"\n',
+        ".env": "OTHER=1\n",
+        ".env.staging": "LEMMA_PROJECT_ID=old\n",
+      });
+      expect(warnings).toContain(
+        "Warning: .env.staging also sets LEMMA_PROJECT_ID. For environment staging (`wrangler dev --env staging`, or `CLOUDFLARE_ENV=staging` with the Cloudflare Vite plugin), wrangler loads it ahead of .env, so the Worker would keep those values. Remove LEMMA_PROJECT_ID from .env.staging.",
+      );
+    });
   });
 
   it("skips an .env.example that is not a file, saying so at start and wait, and never fails for it", async () => {

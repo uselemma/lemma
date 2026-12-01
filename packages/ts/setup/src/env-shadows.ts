@@ -2,23 +2,15 @@ import { join } from "node:path";
 
 import { leftovers, parseEnvAssignments, type AppEnv } from "./env-file.js";
 import { readFileFollowingSymlinks } from "./files.js";
+import {
+  selectedEnvironment,
+  type OverridingSource,
+  type Runtime,
+} from "./runtime.js";
 import { listed } from "./shared.js";
 
-/**
- * Files Next.js and Vite-based frameworks load ahead of `.env` in
- * development, in Next.js's order, so a variable in one of them wins over
- * the one setup writes.
- */
-const OVERRIDING_ENV_FILES = [
-  ".env.development.local",
-  ".env.local",
-  ".env.development",
-] as const;
-
 /** Lemma variables from another source the app would load in place of setup's. */
-export type Shadow =
-  | { kind: "file"; file: string; variables: readonly string[] }
-  | { kind: "environment"; variables: readonly string[] };
+export type Shadow = OverridingSource & { variables: readonly string[] };
 
 /**
  * The Lemma variables in `assignments` that would win over setup's values.
@@ -37,47 +29,56 @@ function shadowed(
   ];
 }
 
-async function fileShadow(
-  appDir: string,
-  file: string,
+/** The Lemma variables `env` sets, looked up by name. */
+function environmentAssignments(
+  env: NodeJS.ProcessEnv,
   appEnv: AppEnv,
-): Promise<Shadow | null> {
-  const contents = await readFileFollowingSymlinks(join(appDir, file));
-  if (contents === null) return null;
-  const variables = shadowed(parseEnvAssignments(contents), appEnv);
-  return variables.length === 0 ? null : { kind: "file", file, variables };
-}
-
-/** Every source whose Lemma variables would win over the new ones. */
-export async function findShadows(input: {
-  appDir: string;
-  env: NodeJS.ProcessEnv;
-  appEnv: AppEnv;
-}): Promise<Shadow[]> {
-  const { appDir, env, appEnv } = input;
-  const files = await Promise.all(
-    OVERRIDING_ENV_FILES.map((file) => fileShadow(appDir, file, appEnv)),
-  );
+): Map<string, string[]> {
   // Looked up by name: on Windows only a lookup is case-insensitive.
   const names = new Set([
     ...appEnv.variables,
     ...Object.keys(appEnv.apiValues),
   ]);
-  const exported = shadowed(
-    new Map(
-      [...names].flatMap((name) => {
-        const value = env[name];
-        return value === undefined ? [] : [[name, [value]] as const];
-      }),
-    ),
-    appEnv,
+  return new Map(
+    [...names].flatMap((name) => {
+      const value = env[name];
+      return value === undefined ? [] : [[name, [value]] as const];
+    }),
   );
-  return [
-    ...files.filter((shadow): shadow is Shadow => shadow !== null),
-    ...(exported.length > 0
-      ? [{ kind: "environment" as const, variables: exported }]
-      : []),
-  ];
+}
+
+async function shadowOf(
+  source: OverridingSource,
+  input: { appDir: string; env: NodeJS.ProcessEnv; appEnv: AppEnv },
+): Promise<Shadow | null> {
+  let assignments: ReadonlyMap<string, readonly string[]>;
+  if (source.kind !== "environment") {
+    const contents = await readFileFollowingSymlinks(
+      join(input.appDir, source.file),
+    );
+    if (contents === null) return null;
+    assignments = parseEnvAssignments(contents);
+  } else {
+    assignments = environmentAssignments(input.env, input.appEnv);
+  }
+  const variables = shadowed(assignments, input.appEnv);
+  return variables.length === 0 ? null : { ...source, variables };
+}
+
+/**
+ * Every source in `overriding`, the runtime's sources ahead of the env file,
+ * whose Lemma variables would win over the new ones.
+ */
+export async function findShadows(input: {
+  appDir: string;
+  env: NodeJS.ProcessEnv;
+  appEnv: AppEnv;
+  overriding: Runtime["overriding"];
+}): Promise<Shadow[]> {
+  const shadows = await Promise.all(
+    input.overriding.map((source) => shadowOf(source, input)),
+  );
+  return shadows.filter((shadow): shadow is Shadow => shadow !== null);
 }
 
 /**
@@ -90,8 +91,10 @@ export function shadowNote(shadow: Shadow): string {
   const one = shadow.variables.length === 1;
   switch (shadow.kind) {
     case "environment":
-      return `Warning: ${variables} ${one ? "is" : "are"} already set in the environment setup runs in. dotenv, \`node --env-file\`, python-dotenv, Next.js, and Vite keep what the environment sets over .env, so an app started from this shell would keep those values. Run the app without ${one ? "it" : "them"}, and remove the ${one ? "export where it is" : "exports where they are"} set.`;
+      return `Warning: ${variables} ${one ? "is" : "are"} already set in the environment setup runs in. ${shadow.keeps}, so an app started from this shell would keep those values. Run the app without ${one ? "it" : "them"}, and remove the ${one ? "export where it is" : "exports where they are"} set.`;
     case "file":
-      return `Warning: ${shadow.file} also sets ${variables}. In development Next.js and Vite-based frameworks load it ahead of .env, so the app would keep those values. Remove ${variables} from ${shadow.file}.`;
+      return `Warning: ${shadow.file} also sets ${variables}. The app's dev server loads it ahead of .env, so the app would keep those values. Remove ${variables} from ${shadow.file}.`;
+    case "environment-file":
+      return `Warning: ${shadow.file} also sets ${variables}. For ${selectedEnvironment(shadow.environment)}, wrangler loads it ahead of .env, so the Worker would keep those values. Remove ${variables} from ${shadow.file}.`;
   }
 }

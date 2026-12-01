@@ -8,6 +8,7 @@ import {
   SETUP_COMMAND,
   type SetupEnvironment,
 } from "./context.js";
+import { envFileName } from "./env-file.js";
 import type { HarnessId } from "./harness.js";
 import { checkIngestKey } from "./keys.js";
 import { newPendingSetup, writePendingSetup } from "./pending.js";
@@ -33,7 +34,7 @@ export type StartOptions = {
   projectId?: string;
 };
 
-/** `verifiedIngestProjectId` is the project Lemma confirmed the `.env` key for. */
+/** `verifiedIngestProjectId` is the project Lemma confirmed the env file's key for. */
 export function startRequest(
   options: StartOptions,
   verifiedIngestProjectId: string | null,
@@ -66,6 +67,7 @@ export async function runStart(
   const setupPlan = await plan({ environment, appDir, harness, paths, apiUrl });
 
   const ingest = await checkIngestKey({
+    file: envFileName(setupPlan.env),
     existing: setupPlan.env.existing,
     apiUrl,
     fetch: environment.fetch,

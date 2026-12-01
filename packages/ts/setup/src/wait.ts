@@ -28,7 +28,7 @@ export type WaitOptions = {
 
 /**
  * Polls the handshake `start` began in this directory for up to
- * `WAIT_BUDGET_SECONDS`. On approval it writes `.env`, `.env.example`, and
+ * `WAIT_BUDGET_SECONDS`. On approval it writes the env file, `.env.example`, and
  * the MCP config, then signs the coding agent in to Lemma's MCP server. The
  * plan is made again, since files can change between `start` and `wait`,
  * and its notes are printed before polling, so every private file, kept

@@ -8,6 +8,7 @@ import type { SetupEnvironment } from "../context.js";
 import { SetupError } from "../errors.js";
 import { cursorConfigPath } from "../mcp/paths.js";
 import { setupPaths } from "../setup-paths.js";
+import { shellWord } from "../shell.js";
 import { runStart, type StartOptions } from "../start.js";
 import { runWait, type WaitOptions } from "../wait.js";
 import { approved, MockApi, type MockApiOptions } from "./mock-api.js";
@@ -52,7 +53,7 @@ export type SetupRun = {
 export type SetupRunInput = {
   api?: MockApiOptions;
   prepare?: (app: string, home: string) => Promise<void>;
-  /** What git does with `.env`; ignored by default. */
+  /** What git does with the env file; ignored by default. */
   envInGit?: "ignored" | "not-ignored" | "tracked";
   /** The environment setup runs in; empty by default. */
   env?: NodeJS.ProcessEnv;
@@ -185,9 +186,17 @@ export async function rejection(
   return error as SetupError;
 }
 
-/** The line setup adds when a `.env` git tracks already holds a key. */
-export const REVOKE_ADVICE =
-  "In your organization settings, under Developer → API keys, revoke the LEMMA_API_KEY already in .env, in case it was pushed.";
+/** The advice for an env file git tracks in `directory`. */
+export function untrackAdvice(directory: string, file = ".env"): string {
+  return `Add ${file} to .gitignore and run \`(cd ${shellWord(directory)} && git rm --cached ${file})\` so git stops tracking it, before the new key goes into it.`;
+}
+
+/** The line setup adds when an env file git tracks already holds a key. */
+export function revokeAdvice(file = ".env"): string {
+  return `In your organization settings, under Developer → API keys, revoke the LEMMA_API_KEY already in ${file}, in case it was pushed.`;
+}
+
+export const REVOKE_ADVICE = revokeAdvice();
 
 export function printed(run: SetupRun): string {
   return run.lines.join("\n");

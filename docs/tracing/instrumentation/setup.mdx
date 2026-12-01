@@ -66,7 +66,7 @@ The prompt contains no key: Lemma creates the app’s ingest key when you approv
     The **Project** list appears only when your organization has projects already. The code expires 10 minutes after the agent starts the approval.
   </Step>
   <Step title="Let the agent finish">
-    After you approve, the setup command saves the ingest key to `.env` and adds the Lemma Model Context Protocol (MCP) server to your coding agent’s MCP config, with no key. The ingest key goes to a private file under `~/.lemma/setup/` instead when `.env` can’t take it. The agent gives you that file’s path: copy `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` wherever your app loads its environment, then delete the file.
+    After you approve, the setup command saves the ingest key to `.env`, or to `.dev.vars` in a Cloudflare Workers app that has a `.dev.vars` file or no `.env` file, and adds the Lemma Model Context Protocol (MCP) server to your coding agent’s MCP config, with no key. When setup doesn’t write the new key to `.env` or `.dev.vars`, for example because git tracks the file, setup saves the key to a private file under `~/.lemma/setup/`, and the agent gives you that file’s path: copy `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` wherever your app loads its environment, then delete the private file.
 
     When the setup command can’t edit your coding agent’s MCP config, or your coding agent isn’t one that setup configures, it prints the `lemma` server for you to add. For Claude Code, add it the way the message says, either with its command or in `~/.claude.json`; both keep it in the project’s local scope. Never paste it into the committed `.mcp.json`. [Setup command and skill](/reference/setup-command) lists each file and step.
 
@@ -96,7 +96,7 @@ Manual setup takes two steps: a project and its key, then the integration.
 
     An ingest key can only send traces. Keep it server-side: never commit it, and never put it in browser code.
 
-    The process that runs your agent must load `.env`: Next.js loads it, a Node.js script needs `node --env-file=.env`, and Python needs `python-dotenv`.
+    The process that runs your agent must load `.env`: Next.js loads it, a Node.js script needs `node --env-file=.env`, and Python needs `python-dotenv`. Under `wrangler dev`, a Cloudflare Worker reads `.dev.vars`, or `.env` when there’s no `.dev.vars`; see [Pass credentials from bindings](/tracing/instrumentation/serverless-and-edge#pass-credentials-from-bindings).
   </Step>
   <Step title="Add the integration">
     The setup modal shows tabs under the key with the install, client setup, and instrumentation steps for each framework and language. The project’s **Get started with Lemma** screen shows the same tabs under **Install manually instead**. Each integration page has the full setup: [Vercel AI SDK](/integrations/vercel-ai), [OpenAI Agents](/integrations/openai-agents), [LangChain](/integrations/langchain), [LangGraph](/integrations/langgraph), and [Mastra](/integrations/mastra). Without a framework, [Instrument an agent](/tracing/instrumentation/instrument-an-agent) adds the direct SDK one piece at a time. For a Go service, follow [Instrument a Go agent](/tracing/instrumentation/go).
@@ -119,7 +119,7 @@ If no trace arrives, set `LEMMA_DEBUG=1` and run the agent again; [Debug mode](/
 
 Your deployed app reads the same settings from its own environment:
 
-- **Ingest key and project ID**: add `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` to your deployment’s environment variables or secrets
+- **Ingest key and project ID**: add `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` to your deployment’s environment variables or secrets. For a Cloudflare Worker, run `npx wrangler secret put` for each, or `npx wrangler pages secret put` and a redeploy for a Pages project
 - **Release**: set `LEMMA_RELEASE` to the deployed version, such as the commit SHA, so each trace records it. To read it from a variable your host sets, see [Set the release](/tracing/instrumentation/instrument-an-agent#set-the-release)
 
 ## Next steps

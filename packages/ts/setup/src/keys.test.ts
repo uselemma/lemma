@@ -99,6 +99,34 @@ describe("existing keys", () => {
     expect(printed(run)).not.toContain(EXISTING_KEY);
   });
 
+  it("checks and keeps a key in a Worker's .dev.vars, naming .dev.vars in each line", async () => {
+    const run = await setUp({
+      api: {
+        keys: {
+          [EXISTING_KEY]: keyDescription(TENANT_ID, PROJECT_ID, "ingest"),
+        },
+        polls: [approved({ project_id: PROJECT_ID, agent_name: "support-bot" })],
+      },
+      prepare: async (app) => {
+        await writeFile(join(app, "wrangler.toml"), 'name = "support"\n');
+        await writeFile(join(app, ".dev.vars"), envWithKey);
+      },
+    });
+    await run.start();
+    expect(run.api.startBody()).toMatchObject({
+      existing_ingest_key_project_id: PROJECT_ID,
+    });
+    expect(run.lines).toContain(
+      `.dev.vars: LEMMA_API_KEY is an ingest key limited to project ${PROJECT_ID}. Setup keeps it if you approve that project.`,
+    );
+    await expect(run.wait()).resolves.toEqual({ status: "approved" });
+    expect(await readFile(join(run.app, ".dev.vars"), "utf8")).toBe(envWithKey);
+    expect(run.lines).toContain(
+      ".dev.vars: kept LEMMA_API_KEY and LEMMA_PROJECT_ID; the key is already limited to this project.",
+    );
+    expect(printed(run)).not.toContain(EXISTING_KEY);
+  });
+
   it("sets LEMMA_BASE_URL beside a kept ingest key when the API isn't production", async () => {
     const run = await withEnv(envWithKey, {
       keys: { [EXISTING_KEY]: keyDescription(TENANT_ID, PROJECT_ID, "ingest") },
