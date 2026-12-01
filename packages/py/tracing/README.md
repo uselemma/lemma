@@ -402,6 +402,9 @@ Inputs, outputs, metadata, and attributes are sent as JSON:
   UTF-8
 - `NaN`, `inf`, and `-inf` are sent as `null`, as `JSON.stringify` does
 - any other object JSON can't represent is sent as `str(value)`
+- a string longer than 65,536 characters, at any depth, keeps its first 65,536
+  and ends with `…[truncated N chars]`, where `N` is how many were cut, so one
+  huge field can't push a trace past ingest's size limit
 - a value that can't be encoded at all, such as a reference cycle, an object
   whose `str()` raises, or a pydantic model whose field serializer raises, is
   sent as `"[unserializable: <type>]"`, and the rest of the trace is kept

@@ -16,7 +16,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from pydantic import v1 as pydantic_v1
 
 from helpers import parse_like_ingest
-from uselemma_tracing.serialize import dumps_json
+from uselemma_tracing.serialize import MAX_STRING_FIELD_CHARS, dumps_json
 
 
 class _Score(float):
@@ -411,3 +411,48 @@ def test_langchain_document_is_sent_as_content_and_metadata():
     assert json.loads(dumps_json([value])) == [
         {"page_content": "Orders ship in 3 days.", "metadata": {"src": "faq.md"}}
     ]
+
+
+# Long strings are cut at MAX_STRING_FIELD_CHARS.
+
+
+def test_strings_at_and_under_the_cap_are_sent_whole():
+    at_cap = "a" * MAX_STRING_FIELD_CHARS
+    under = "b" * (MAX_STRING_FIELD_CHARS - 1)
+
+    assert json.loads(dumps_json({"at": at_cap, "under": under})) == {
+        "at": at_cap,
+        "under": under,
+    }
+
+
+def test_a_string_over_the_cap_is_cut_and_says_how_much():
+    over = "a" * MAX_STRING_FIELD_CHARS + "bc"
+
+    decoded = json.loads(dumps_json({"doc": over, "kept": "short"}))
+
+    assert decoded == {
+        "doc": "a" * MAX_STRING_FIELD_CHARS + "…[truncated 2 chars]",
+        "kept": "short",
+    }
+
+
+def test_the_cap_counts_characters_not_encoded_length():
+    # Escaped as é, the text is six times longer than the string.
+    accented = "é" * (MAX_STRING_FIELD_CHARS // 2)
+
+    assert json.loads(dumps_json([accented])) == [accented]
+
+
+def test_the_cap_applies_at_any_depth_and_to_encoded_objects():
+    class Huge:
+        def __str__(self):
+            return "x" * (MAX_STRING_FIELD_CHARS + 10)
+
+    cut = "x" * MAX_STRING_FIELD_CHARS + "…[truncated 10 chars]"
+
+    decoded = json.loads(
+        dumps_json({"rows": [{"text": "x" * (MAX_STRING_FIELD_CHARS + 10)}], "obj": Huge()})
+    )
+
+    assert decoded == {"rows": [{"text": cut}], "obj": cut}
