@@ -15,6 +15,8 @@ import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { rejectedCredentialNotice } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+
 const run = promisify(execFile);
 const directories: string[] = [];
 const pluginRoot = resolve("hermes-plugin/lemma");
@@ -256,6 +258,59 @@ os.environ["NODE"] = sys.executable`,
       15_000,
     );
   });
+
+  it(
+    "logs once at the next turn that Lemma rejected the stored key",
+    async () => {
+      const dataDir = await mkdtemp(join(tmpdir(), "lemma-hermes-rejected-"));
+      directories.push(dataDir);
+      await writeFile(
+        join(dataDir, "credentials.json"),
+        JSON.stringify({
+          version: 1,
+          apiUrl: "https://dev.api.uselemma.ai",
+          projectId: "project-1",
+          credentialId: "credential-1",
+          accessToken: "secret-token",
+        }),
+      );
+      await writeFile(
+        join(dataDir, "last-error.json"),
+        JSON.stringify({
+          version: 1,
+          credentialId: "credential-1",
+          status: 401,
+          rejectedAt: "2026-08-21T01:00:00.000Z",
+          dropped: 3,
+        }),
+      );
+      const script = String.raw`
+import importlib.util, logging, pathlib, sys
+logging.basicConfig(stream=sys.stdout, format="%(name)s|%(levelname)s|%(message)s")
+plugin_path = pathlib.Path(sys.argv[1]) / "__init__.py"
+spec = importlib.util.spec_from_file_location("lemma_plugin", plugin_path)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module._spawn_flush = lambda: None
+for index in range(2):
+    module.on_pre_llm_call(session_id="session-1", turn_id=f"turn-{index}", user_message="Fix it")
+`;
+      const result = await run("python3", ["-c", script, pluginRoot], {
+        env: { ...process.env, LEMMA_HERMES_DATA_DIR: dataDir },
+      });
+      const notice = await rejectedCredentialNotice(
+        dataDir,
+        "credential-1",
+        "Hermes",
+        "pnpm dlx @uselemma/hermes setup",
+      );
+      expect(result.stdout.trim().split(/\r?\n/)).toEqual([
+        `lemma|WARNING|${notice?.message}`,
+      ]);
+      expect(notice?.message).toContain("3 older traces were dropped");
+    },
+    15_000,
+  );
 
   it("ships no MCP, skill, or OTLP configuration", async () => {
     const contents = await Promise.all(

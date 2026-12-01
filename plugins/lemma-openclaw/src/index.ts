@@ -7,7 +7,9 @@ export default definePluginEntry({
   name: "Lemma",
   description: "Project-scoped Lemma SDK tracing for OpenClaw agent sessions.",
   register(api) {
-    const adapter = createOpenClawAdapter();
+    const adapter = createOpenClawAdapter({
+      warn: (message) => api.logger.warn(message),
+    });
     api.on("before_agent_run", adapter.beforeAgentRun);
     api.on("before_tool_call", adapter.beforeToolCall);
     api.on("after_tool_call", adapter.afterToolCall);

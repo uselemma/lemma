@@ -14,7 +14,7 @@ import type {
 
 import { writePendingTurn } from "./pending.js";
 import { lastAssistantText, sanitizeText, sanitizeValue } from "./sanitize.js";
-import type { StorageOptions } from "./storage.js";
+import { rejectedCredentialNotice, type StorageOptions } from "./storage.js";
 import type { OpenClawTurn } from "./types.js";
 
 type OpenTurn = Omit<OpenClawTurn, "endedAt">;
@@ -22,6 +22,8 @@ type OpenTurn = Omit<OpenClawTurn, "endedAt">;
 type AdapterDependencies = StorageOptions & {
   now?: () => string;
   spawnFlush?: () => void;
+  /** Receives the rejected-key warning once per rejection. */
+  warn?: (message: string) => void;
 };
 
 function runtimePath(): string {
@@ -60,12 +62,25 @@ export function createOpenClawAdapter(dependencies: AdapterDependencies = {}) {
   const turns = new Map<string, OpenTurn>();
   const now = dependencies.now ?? (() => new Date().toISOString());
   const startFlush = dependencies.spawnFlush ?? spawnDetachedFlush;
+  // OpenClaw runs plugins in its long-lived process, so the first run after
+  // a rejection stands in for the next session start.
+  let warnedRejection: string | undefined;
 
   return {
     beforeAgentRun(
       event: PluginHookBeforeAgentRunEvent,
       context: PluginHookAgentContext,
     ): void {
+      const warn = dependencies.warn;
+      if (warn) {
+        void rejectedCredentialNotice(dependencies)
+          .then((notice) => {
+            if (!notice || notice.rejectedAt === warnedRejection) return;
+            warnedRejection = notice.rejectedAt;
+            warn(notice.message);
+          })
+          .catch(() => undefined);
+      }
       const key = correlationKey(context.runId, context) || randomUUID();
       turns.set(key, {
         version: 1,

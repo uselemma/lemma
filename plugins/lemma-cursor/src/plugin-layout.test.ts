@@ -20,6 +20,7 @@ describe("Cursor plugin layout", () => {
       "postToolUse",
       "postToolUseFailure",
       "sessionEnd",
+      "sessionStart",
       "stop",
     ]);
     expect(JSON.stringify(config)).toContain(

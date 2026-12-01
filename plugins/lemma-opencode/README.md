@@ -43,7 +43,7 @@ Use `--config-dir PATH` and `--data-dir PATH` for isolated verification. Use `--
 - Native tool inputs, outputs, errors, and timing.
 - One Lemma thread per OpenCode session.
 
-Sensitive keys, authorization values, common provider tokens, credential-bearing URLs, and PEM material are removed before a turn is queued. Failed deliveries remain in a private pending directory and retry on the next plugin startup or completed turn. A turn keeps the API and project scope active when capture started. Rotating credentials for the same project preserves delivery, while switching projects leaves the older trace queued instead of misrouting it.
+Sensitive keys, authorization values, common provider tokens, credential-bearing URLs, and PEM material are removed before a turn is queued. Failed deliveries remain in a private pending directory and retry on the next plugin startup or completed turn, and the retry warning names the cause. When Lemma rejects the key (HTTP 401 or 403: it was revoked, or the person who approved it left the organization), delivery stops, and OpenCode warns at startup to rerun setup; setup stores a new key, and delivery resumes with the queued traces. At most 200 traces wait in the pending directory; older ones are dropped, and the warning counts them. A turn keeps the API and project scope active when capture started. Rotating credentials for the same project preserves delivery, while switching projects leaves the older trace queued instead of misrouting it.
 
 ## Verification
 

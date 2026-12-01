@@ -10,6 +10,12 @@ import {
   startCodingAgentTurn,
   type CodingAgentTurn,
 } from "../../../packages/ts/tracing/src/index.js";
+import {
+  deliverTrace,
+  prepareFlush,
+  rejectedCredentialNotice,
+  stopOnRejectedCredential,
+} from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 
 import {
   codingAgentTurnRevision,
@@ -297,17 +303,42 @@ async function defaultSendTrace(input: {
   accessToken: string;
   turn: Parameters<typeof codingAgentTurnTrace>[0];
 }): Promise<void> {
-  const lemma = new Lemma({
-    apiKey: input.accessToken,
-    projectId: input.projectId,
-    baseUrl: input.apiUrl,
-    userAgent: PLUGIN_USER_AGENT,
-  });
   const trace = codingAgentTurnTrace(input.turn);
-  await lemma.ingest(trace.context, {
-    startedAt: new Date(trace.startedAt),
-    endedAt: new Date(trace.endedAt),
-  });
+  await deliverTrace(fetch, (deliveryFetch) =>
+    new Lemma({
+      apiKey: input.accessToken,
+      projectId: input.projectId,
+      baseUrl: input.apiUrl,
+      fetch: deliveryFetch,
+      userAgent: PLUGIN_USER_AGENT,
+    }).ingest(trace.context, {
+      startedAt: new Date(trace.startedAt),
+      endedAt: new Date(trace.endedAt),
+    }),
+  );
+}
+
+const SETUP_COMMAND = "node plugins/lemma-codex/scripts/setup.mjs";
+
+/**
+ * The hook's JSON output. A SessionStart while Lemma rejects the stored
+ * credential carries a systemMessage, which Codex shows as a warning.
+ */
+export async function hookResponse(
+  input: CodexHookInput,
+  dependencies: Pick<HookHandlerDependencies, "dataDir"> = {},
+): Promise<{ systemMessage?: string }> {
+  if (input.hook_event_name !== "SessionStart") return {};
+  const dataDir = resolveDataDir({ dataDir: dependencies.dataDir });
+  const credentials = await readCredentials(dataDir);
+  if (!credentials) return {};
+  const notice = await rejectedCredentialNotice(
+    dataDir,
+    credentials.credentialId,
+    "Codex",
+    SETUP_COMMAND,
+  );
+  return notice ? { systemMessage: notice.message } : {};
 }
 
 export async function flushPendingTurns(
@@ -329,6 +360,9 @@ export async function flushPendingTurns(
   return withSessionLock(dataDir, "lemma-codex-delivery", async () => {
     const credentials = await readCredentials(dataDir);
     if (!credentials) return 0;
+    if ((await prepareFlush(dataDir, credentials.credentialId)) === "rejected") {
+      return 0;
+    }
     const sendTrace = dependencies.sendTrace ?? defaultSendTrace;
     let sent = 0;
     for (const listed of await listPendingTurns(dataDir)) {
@@ -414,6 +448,11 @@ export async function flushPendingTurns(
         dependencies.warn?.(
           `Lemma Codex retained a trace for retry (${pending.turn.traceId}): ${error instanceof Error ? error.message : String(error)}`,
         );
+        if (
+          await stopOnRejectedCredential(dataDir, credentials.credentialId, error)
+        ) {
+          break;
+        }
       }
     }
     return sent;

@@ -3,10 +3,14 @@ import { codingAgentTurnTrace, Lemma } from "@uselemma/tracing";
 import {
   DEFAULT_FLUSH_TIMEOUT_MS,
   createDeliveryFetch,
+  deliverTrace,
   flushPendingTurns as flushQueuedTurns,
+  rejectedCredentialNotice as noticeFor,
+  retainedReason,
 } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 import {
   LEMMA_OPENCODE_CREDENTIALS_HELP,
+  LEMMA_OPENCODE_SETUP_COMMAND,
   readCredentials,
   resolveDataDir,
   type StorageOptions,
@@ -14,6 +18,22 @@ import {
 import { PLUGIN_USER_AGENT } from "./user-agent.js";
 
 export { DEFAULT_FLUSH_TIMEOUT_MS };
+
+/** The warning for a key Lemma rejected, while it is still the stored one. */
+export async function rejectedCredentialNotice(
+  options: StorageOptions = {},
+): Promise<string | null> {
+  const dataDir = resolveDataDir(options);
+  const credentials = await readCredentials({ ...options, dataDir });
+  if (!credentials) return null;
+  const notice = await noticeFor(
+    dataDir,
+    credentials.credentialId,
+    "OpenCode",
+    LEMMA_OPENCODE_SETUP_COMMAND,
+  );
+  return notice?.message ?? null;
+}
 
 export type FlushOptions = StorageOptions & {
   deadline?: number;
@@ -42,19 +62,25 @@ export async function flushPendingTurns(
     },
     send: async (turn, credentials, remainingMilliseconds) => {
       const trace = codingAgentTurnTrace(turn);
-      await new Lemma({
-        apiKey: credentials.accessToken,
-        projectId: credentials.projectId,
-        baseUrl: credentials.apiUrl,
-        fetch: createDeliveryFetch(options.fetch ?? fetch, remainingMilliseconds),
-        userAgent: PLUGIN_USER_AGENT,
-      }).ingest(trace.context, {
-        startedAt: new Date(trace.startedAt),
-        endedAt: new Date(trace.endedAt),
-      });
+      await deliverTrace(
+        createDeliveryFetch(options.fetch ?? fetch, remainingMilliseconds),
+        (deliveryFetch) =>
+          new Lemma({
+            apiKey: credentials.accessToken,
+            projectId: credentials.projectId,
+            baseUrl: credentials.apiUrl,
+            fetch: deliveryFetch,
+            userAgent: PLUGIN_USER_AGENT,
+          }).ingest(trace.context, {
+            startedAt: new Date(trace.startedAt),
+            endedAt: new Date(trace.endedAt),
+          }),
+      );
     },
-    retained: (name) => {
-      options.warn?.(`Lemma OpenCode retained a trace for retry (${name}).`);
+    retained: (name, error) => {
+      options.warn?.(
+        `Lemma OpenCode retained a trace for retry (${name}): ${retainedReason(error)}.`,
+      );
     },
   });
 }

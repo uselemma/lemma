@@ -321,6 +321,18 @@ export async function removeTurn(
   });
 }
 
+/** Remove the state of a turn whose queued trace the backlog cap dropped. */
+export async function removeDroppedTurn(
+  dataDir: string,
+  pending: unknown,
+): Promise<void> {
+  if (!isPendingTurn(pending)) return;
+  const { turn } = pending;
+  await withSessionLock(dataDir, turn.sessionId, async () => {
+    await removeTurn(dataDir, turn.sessionId, turn.turnId);
+  });
+}
+
 export async function queueCompletedTurn(
   dataDir: string,
   turn: CompletedCodingAgentTurn,

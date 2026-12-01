@@ -9,7 +9,12 @@ import {
 } from "../../../packages/ts/tracing/src/index.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { flushPendingTurns, handleCodexHook } from "./hook-handler.js";
+import { TraceDeliveryError } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+import {
+  flushPendingTurns,
+  handleCodexHook,
+  hookResponse,
+} from "./hook-handler.js";
 import {
   listPendingTurns,
   queueCompletedTurn,
@@ -919,5 +924,43 @@ describe("Codex hook turn assembly", () => {
       ),
     ).resolves.toEqual({ status: "ignored" });
     expect(await readTurn(dataDir, "sub-session", "turn-1")).toBeNull();
+  });
+});
+
+describe("Codex rejected key", () => {
+  it("stops sending at a rejected key and warns when a session starts", async () => {
+    const dataDir = await temporaryDataDir();
+    for (const turnId of ["turn-1", "turn-2"]) {
+      await queueCompletedTurn(
+        dataDir,
+        completeCodingAgentTurn(
+          startCodingAgentTurn({
+            harness: "codex",
+            sessionId: "session-1",
+            turnId,
+            prompt: "Hello",
+            startedAt: "2026-11-18T10:00:00.000Z",
+          }),
+          { response: "Hi", endedAt: "2026-11-18T10:00:01.000Z" },
+        ),
+        {
+          apiUrl: "https://api.example.test",
+          projectId: "10000000-0000-0000-0000-000000000001",
+        },
+      );
+    }
+    const sessionStart = { hook_event_name: "SessionStart", session_id: "session-2" };
+    const rejected = vi.fn(async () => {
+      throw new TraceDeliveryError(403, new Error("forbidden"));
+    });
+
+    expect(await hookResponse(sessionStart, { dataDir })).toEqual({});
+    expect(await flushPendingTurns({ dataDir, sendTrace: rejected })).toBe(0);
+    expect(await flushPendingTurns({ dataDir, sendTrace: rejected })).toBe(0);
+    expect(rejected).toHaveBeenCalledOnce();
+    expect(await listPendingTurns(dataDir)).toHaveLength(2);
+    expect((await hookResponse(sessionStart, { dataDir })).systemMessage).toMatch(
+      /^Lemma stopped sending Codex traces: it rejected this plugin's key \(HTTP 403\).*scripts\/setup\.mjs/,
+    );
   });
 });

@@ -15,7 +15,7 @@ The setup command opens Lemma's scoped coding-harness authorization page, lets y
 
 The installed extension records Pi's prompt, model, and tool lifecycle events and sends one complete trace after the agent is fully settled, including automatic retries, compaction retries, and queued continuations. Current Pi CLI releases do not expose an `@earendil-works/pi-telemetry` context to extensions, so the package uses Pi's native extension events as a compatibility bridge for CLI sessions.
 
-Each completed turn is written to `~/.pi/agent/lemma/pending` before it is sent. A turn whose delivery fails stays there and is sent after the next completed turn or when the next Pi session starts, so a network error or a Lemma outage delays a trace instead of losing it. Each send spends at most ten seconds on the backlog. A warning names the cause; only a credential Lemma rejects asks you to run setup again.
+Each completed turn is written to `~/.pi/agent/lemma/pending` before it is sent. A turn whose delivery fails stays there and is sent after the next completed turn or when the next Pi session starts, so a network error or a Lemma outage delays a trace instead of losing it. Each send spends at most ten seconds on the backlog. A warning names the cause; only a key Lemma rejects asks you to run setup again. When Lemma rejects the key (HTTP 401 or 403: it was revoked, or the person who approved it left the organization), delivery stops, and each new Pi session starts with a warning to rerun setup; setup stores a new key, and delivery resumes with the queued traces. At most 200 traces wait in `pending`; older ones are dropped, and the warning counts them.
 
 ## Pi AgentHarness sessions
 

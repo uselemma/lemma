@@ -11,6 +11,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
+import {
+  rejectedCredentialNotice as noticeFor,
+  type RejectedCredentialNotice,
+} from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+
 export type LemmaOpenClawCredentials = {
   version: 1;
   apiUrl: string;
@@ -151,4 +156,19 @@ export async function writeDataDirLocation(
     return;
   }
   await writeSecureJson(locationPath, { version: 1, dataDir: absolute });
+}
+
+/** The warning for a key Lemma rejected, while it is still the stored one. */
+export async function rejectedCredentialNotice(
+  options: StorageOptions = {},
+): Promise<RejectedCredentialNotice | null> {
+  const dataDir = resolveDataDir(options);
+  const credentials = await readCredentials({ ...options, dataDir });
+  if (!credentials) return null;
+  return noticeFor(
+    dataDir,
+    credentials.credentialId,
+    "OpenClaw",
+    "pnpm dlx @uselemma/openclaw setup",
+  );
 }

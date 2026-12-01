@@ -187,11 +187,18 @@ export class TraceDeliveryError extends Error {
     this.name = "TraceDeliveryError";
     this.status = status;
   }
+}
 
-  /** Lemma refused the credential: it was revoked or its creator left. */
-  get credentialRejected(): boolean {
-    return this.status === 401 || this.status === 403;
-  }
+/**
+ * The status of a delivery Lemma refused because of the credential: it was
+ * revoked, or the person who approved it left the organization.
+ */
+export function rejectedCredentialStatus(
+  error: unknown,
+): 401 | 403 | undefined {
+  if (!(error instanceof TraceDeliveryError)) return undefined;
+  const { status } = error;
+  return status === 401 || status === 403 ? status : undefined;
 }
 
 /**
@@ -212,6 +219,218 @@ export async function deliverTrace(
   } catch (error) {
     throw new TraceDeliveryError(status, error);
   }
+}
+
+/**
+ * Pending traces a plugin keeps. Nothing is sent while Lemma rejects the
+ * credential, so without a cap every new turn would grow the backlog. Two
+ * hundred covers several days of prompts, so a key fixed within that time
+ * loses none.
+ */
+export const MAX_PENDING_TRACES = 200;
+
+const REJECTED_CREDENTIAL_FILE = "last-error.json";
+
+/** Lemma refused this credential; delivery waits for setup to store another. */
+type RejectedCredential = {
+  version: 1;
+  credentialId: string;
+  status: 401 | 403;
+  rejectedAt: string;
+  /** Pending traces dropped past MAX_PENDING_TRACES since the rejection. */
+  dropped: number;
+};
+
+function isRejectedCredential(value: unknown): value is RejectedCredential {
+  return (
+    isRecord(value) &&
+    value.version === 1 &&
+    typeof value.credentialId === "string" &&
+    (value.status === 401 || value.status === 403) &&
+    typeof value.rejectedAt === "string" &&
+    typeof value.dropped === "number"
+  );
+}
+
+async function writeRejectedCredential(
+  dataDir: string,
+  rejection: RejectedCredential,
+): Promise<void> {
+  await mkdir(dataDir, { recursive: true, mode: 0o700 });
+  const path = join(dataDir, REJECTED_CREDENTIAL_FILE);
+  const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  await writeFile(temporaryPath, `${JSON.stringify(rejection)}\n`, {
+    encoding: "utf8",
+    mode: 0o600,
+    flag: "wx",
+  });
+  await rename(temporaryPath, path);
+}
+
+async function readRejectedCredential(
+  dataDir: string,
+): Promise<RejectedCredential | null> {
+  try {
+    const value = JSON.parse(
+      await readFile(join(dataDir, REJECTED_CREDENTIAL_FILE), "utf8"),
+    ) as unknown;
+    return isRejectedCredential(value) ? value : null;
+  } catch (error) {
+    if (
+      (error as NodeJS.ErrnoException).code === "ENOENT" ||
+      error instanceof SyntaxError
+    ) {
+      return null;
+    }
+    throw error;
+  }
+}
+
+/**
+ * After a failed send: when Lemma refused the credential, record it so
+ * delivery stops until setup stores another, and return true. Every later
+ * send with the same credential would fail the same way.
+ */
+export async function stopOnRejectedCredential(
+  dataDir: string,
+  credentialId: string,
+  error: unknown,
+): Promise<boolean> {
+  const status = rejectedCredentialStatus(error);
+  if (!status) return false;
+  await writeRejectedCredential(dataDir, {
+    version: 1,
+    credentialId,
+    status,
+    rejectedAt: new Date().toISOString(),
+    dropped: 0,
+  });
+  return true;
+}
+
+/**
+ * Remove the oldest pending files beyond `limit`. Each parsed file goes to
+ * `onDrop` first, so a plugin can remove its state for that turn; a file
+ * whose `onDrop` fails stays for the next flush. `counted` receives each
+ * removal as it happens, so a later failure loses no count.
+ */
+export async function dropOldestPendingEntries(
+  dataDir: string,
+  limit: number,
+  options: {
+    onDrop?: (pending: unknown) => Promise<void>;
+    counted?: () => void;
+  } = {},
+): Promise<void> {
+  const pendingDir = join(dataDir, "pending");
+  const names = await pendingEntryNames(dataDir);
+  if (names.length <= limit) return;
+  const entries = await Promise.all(
+    names.map(async (name) => ({
+      name,
+      modified: await stat(join(pendingDir, name)).then(
+        (entry) => entry.mtimeMs,
+        () => Number.POSITIVE_INFINITY,
+      ),
+    })),
+  );
+  entries.sort(
+    (a, b) => a.modified - b.modified || a.name.localeCompare(b.name),
+  );
+  for (const { name } of entries.slice(0, entries.length - limit)) {
+    const path = join(pendingDir, name);
+    if (options.onDrop) {
+      const value = await readFile(path, "utf8")
+        .then((text) => JSON.parse(text) as unknown)
+        .catch(() => null);
+      const handled =
+        value === null ||
+        (await options.onDrop(value).then(
+          () => true,
+          () => false,
+        ));
+      if (!handled) continue;
+    }
+    const removed = await unlink(path).then(
+      () => true,
+      (error: unknown) => {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+        throw error;
+      },
+    );
+    if (removed) options.counted?.();
+  }
+}
+
+/**
+ * Prepare a flush with the stored credential. A rejection of an earlier
+ * credential is forgotten, since setup has stored a new one, and the backlog
+ * is capped. While Lemma rejects this credential the flush sends nothing.
+ */
+export async function prepareFlush(
+  dataDir: string,
+  credentialId: string,
+  options: { onDrop?: (pending: unknown) => Promise<void> } = {},
+): Promise<"ready" | "rejected"> {
+  const recorded = await readRejectedCredential(dataDir);
+  const rejected = recorded?.credentialId === credentialId;
+  if (recorded && !rejected) {
+    await rm(join(dataDir, REJECTED_CREDENTIAL_FILE), { force: true });
+  }
+  let dropped = 0;
+  try {
+    await dropOldestPendingEntries(dataDir, MAX_PENDING_TRACES, {
+      onDrop: options.onDrop,
+      counted: () => {
+        dropped += 1;
+      },
+    });
+  } finally {
+    if (recorded && rejected && dropped > 0) {
+      await writeRejectedCredential(dataDir, {
+        ...recorded,
+        dropped: recorded.dropped + dropped,
+      });
+    }
+  }
+  return rejected ? "rejected" : "ready";
+}
+
+/**
+ * Why a queued trace was kept, for a retry warning. A file that fails to
+ * parse is not quoted, since the parser's message can echo its content.
+ */
+export function retainedReason(error: unknown): string {
+  if (error instanceof SyntaxError) return "the queued trace is not valid JSON";
+  return error instanceof Error ? error.message : String(error);
+}
+
+export type RejectedCredentialNotice = {
+  /** Identifies one rejection, for showing its notice once. */
+  rejectedAt: string;
+  message: string;
+};
+
+/**
+ * The one-line warning a plugin shows when a session starts, while Lemma
+ * rejects the stored credential.
+ */
+export async function rejectedCredentialNotice(
+  dataDir: string,
+  credentialId: string,
+  harness: string,
+  setupCommand: string,
+): Promise<RejectedCredentialNotice | null> {
+  const rejection = await readRejectedCredential(dataDir);
+  if (rejection?.credentialId !== credentialId) return null;
+  const dropped =
+    rejection.dropped > 0
+      ? ` ${rejection.dropped} older ${rejection.dropped === 1 ? "trace was" : "traces were"} dropped past the ${MAX_PENDING_TRACES}-trace backlog limit.`
+      : "";
+  return {
+    rejectedAt: rejection.rejectedAt,
+    message: `Lemma stopped sending ${harness} traces: it rejected this plugin's key (HTTP ${rejection.status}), which happens when the key is revoked or the person who approved it leaves the organization. Run \`${setupCommand}\` to create a new key; traces queued until then are sent with it.${dropped}`,
+  };
 }
 
 /** The API, project and credential a turn was captured under. */
@@ -320,6 +539,12 @@ export async function flushPendingTurns<Credentials extends CredentialScope>(
     try {
       const credentials = await options.credentials();
       if (!credentials) return sent;
+      if (
+        (await prepareFlush(options.dataDir, credentials.credentialId)) ===
+        "rejected"
+      ) {
+        return sent;
+      }
       for (const name of (await pendingEntryNames(options.dataDir)).filter(
         (entry) => !attempted.has(entry),
       )) {
@@ -343,6 +568,15 @@ export async function flushPendingTurns<Credentials extends CredentialScope>(
           sent += 1;
         } catch (error) {
           options.retained(name, error);
+          if (
+            await stopOnRejectedCredential(
+              options.dataDir,
+              credentials.credentialId,
+              error,
+            )
+          ) {
+            return sent;
+          }
         }
       }
     } finally {

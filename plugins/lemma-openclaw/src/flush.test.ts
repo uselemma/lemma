@@ -14,6 +14,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { codingAgentTurnTrace } from "../../../packages/ts/tracing/src/index.js";
 
+import { createOpenClawAdapter } from "./adapter.js";
 import { flushPendingTurns, mapOpenClawTurn } from "./flush.js";
 import { writeCredentials } from "./storage.js";
 import type { PendingOpenClawTurn } from "./types.js";
@@ -193,11 +194,44 @@ describe("OpenClaw turn mapping", () => {
     ).toBe(0);
 
     expect(warnings).toEqual([
-      "Lemma OpenClaw retained a trace for retry (turn.json).",
+      "Lemma OpenClaw retained a trace for retry (turn.json): Lemma answered HTTP 401.",
     ]);
     expect(warnings.join("\n")).not.toContain("lemma_ci_scoped-secret");
     expect(warnings.join("\n")).not.toContain("private-body");
     expect(await readFile(join(dataDir, "pending", "turn.json"), "utf8"))
       .toContain("turn-1");
+  });
+
+  it("stops sending at a rejected key and warns at the next run", async () => {
+    const dataDir = await temporaryDataDir();
+    const warnings: string[] = [];
+    const adapter = createOpenClawAdapter({
+      dataDir,
+      spawnFlush: () => undefined,
+      warn: (message) => warnings.push(message),
+    });
+    const run = async (runId: string) => {
+      adapter.beforeAgentRun(
+        { prompt: "Hello", messages: [] },
+        { runId, sessionId: "session-1" },
+      );
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    };
+    await run("run-1");
+    expect(warnings).toEqual([]);
+
+    const fetchMock = vi.fn<typeof fetch>(
+      async () => new Response("{}", { status: 401 }),
+    );
+    await flushPendingTurns({ dataDir, fetch: fetchMock });
+    await flushPendingTurns({ dataDir, fetch: fetchMock });
+    expect(fetchMock).toHaveBeenCalledOnce();
+
+    await run("run-2");
+    await run("run-3");
+    await vi.waitFor(() => expect(warnings).toHaveLength(1));
+    expect(warnings[0]).toMatch(
+      /^Lemma stopped sending OpenClaw traces: it rejected this plugin's key \(HTTP 401\).*pnpm dlx @uselemma\/openclaw setup/,
+    );
   });
 });

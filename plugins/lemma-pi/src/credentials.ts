@@ -18,8 +18,9 @@ export type CredentialOptions = {
   homeDir?: string;
 };
 
-export const LEMMA_PI_CREDENTIALS_HELP =
-  "Lemma Pi credentials are missing or invalid. Run `pnpm dlx @uselemma/pi setup` to connect or rotate the scoped credential.";
+export const LEMMA_PI_SETUP_COMMAND = "pnpm dlx @uselemma/pi setup";
+
+export const LEMMA_PI_CREDENTIALS_HELP = `Lemma Pi credentials are missing or invalid. Run \`${LEMMA_PI_SETUP_COMMAND}\` to connect or rotate the scoped credential.`;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);

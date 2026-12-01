@@ -18,11 +18,17 @@ import {
   type CompletedCodingAgentTurn,
 } from "./coding-agent";
 import {
+  MAX_PENDING_TRACES,
   TraceDeliveryError,
   acquireFlushLock,
   createDeliveryFetch,
   deliverTrace,
   flushPendingTurns,
+  prepareFlush,
+  rejectedCredentialNotice,
+  rejectedCredentialStatus,
+  retainedReason,
+  stopOnRejectedCredential,
   writePendingTurn,
 } from "./coding-agent-queue";
 
@@ -110,7 +116,10 @@ describe("coding-agent pending queue", () => {
       ).catch((error: unknown) => error);
 
       expect(failure).toBeInstanceOf(TraceDeliveryError);
-      expect(failure).toMatchObject({ status, message, credentialRejected });
+      expect(failure).toMatchObject({ status, message });
+      expect(rejectedCredentialStatus(failure)).toBe(
+        credentialRejected ? status : undefined,
+      );
       expect(String(failure)).not.toContain("lemma_ci_secret");
     },
   );
@@ -128,8 +137,8 @@ describe("coding-agent pending queue", () => {
     expect(unreachable).toMatchObject({
       status: undefined,
       message: "Lemma could not be reached",
-      credentialRejected: false,
     });
+    expect(rejectedCredentialStatus(unreachable)).toBeUndefined();
     expect(timedOut).toMatchObject({
       message: "the request to Lemma timed out",
     });
@@ -221,6 +230,163 @@ describe("coding-agent pending queue", () => {
         "Error: it belongs to another Lemma project",
       ]);
       expect(await readdir(join(directory, "pending"))).toHaveLength(2);
+    });
+
+    const notice = (directory: string, credentialId: string) =>
+      rejectedCredentialNotice(
+        directory,
+        credentialId,
+        "Pi",
+        "pnpm dlx @uselemma/pi setup",
+      );
+
+    it("stops at a rejected credential until setup stores another", async () => {
+      const directory = await dataDir();
+      for (const second of [1, 2, 3]) {
+        await writePendingTurn(directory, turn(`turn-${second}`, second), scope);
+      }
+      const send = vi.fn(async () => {
+        throw new TraceDeliveryError(401, new Error("unauthorized"));
+      });
+      const flush = (credentialId: string) =>
+        flushPendingTurns({
+          dataDir: directory,
+          harness: "pi",
+          deadline: Number.POSITIVE_INFINITY,
+          credentials: async () => ({ ...scope, credentialId }),
+          send,
+          retained: () => undefined,
+        });
+
+      expect(await notice(directory, "credential-a")).toBeNull();
+      expect(await flush("credential-a")).toBe(0);
+      expect(send).toHaveBeenCalledOnce();
+      expect((await notice(directory, "credential-a"))?.message).toBe(
+        "Lemma stopped sending Pi traces: it rejected this plugin's key (HTTP 401), which happens when the key is revoked or the person who approved it leaves the organization. Run `pnpm dlx @uselemma/pi setup` to create a new key; traces queued until then are sent with it.",
+      );
+
+      expect(await flush("credential-a")).toBe(0);
+      expect(send).toHaveBeenCalledOnce();
+
+      send.mockResolvedValue(undefined);
+      expect(await notice(directory, "credential-b")).toBeNull();
+      expect(await flush("credential-b")).toBe(3);
+      expect(await notice(directory, "credential-a")).toBeNull();
+    });
+
+    it("drops the oldest turns past the cap and counts them while rejected", async () => {
+      const directory = await dataDir();
+      const pendingDir = join(directory, "pending");
+      for (let index = 0; index < MAX_PENDING_TRACES + 2; index += 1) {
+        await writePendingTurn(directory, turn(`turn-${index}`, 1), scope);
+      }
+      const names = (await readdir(pendingDir)).sort();
+      const oldest = new Date(Date.now() - 60_000);
+      await utimes(join(pendingDir, names[5]), oldest, oldest);
+      await utimes(join(pendingDir, names[9]), oldest, oldest);
+      await stopOnRejectedCredential(
+        directory,
+        "credential-a",
+        new TraceDeliveryError(403, new Error("forbidden")),
+      );
+      const dropped: unknown[] = [];
+
+      expect(
+        await prepareFlush(directory, "credential-a", {
+          onDrop: async (pending) => {
+            dropped.push(pending);
+          },
+        }),
+      ).toBe("rejected");
+
+      const remaining = await readdir(pendingDir);
+      expect(remaining).toHaveLength(MAX_PENDING_TRACES);
+      expect(remaining).not.toContain(names[5]);
+      expect(remaining).not.toContain(names[9]);
+      expect(dropped).toHaveLength(2);
+      expect(dropped[0]).toMatchObject({ turn: { harness: "pi" } });
+      expect((await notice(directory, "credential-a"))?.message).toMatch(
+        new RegExp(
+          `\\(HTTP 403\\).* 2 older traces were dropped past the ${MAX_PENDING_TRACES}-trace backlog limit\\.$`,
+        ),
+      );
+    });
+
+    it("keeps a file whose drop handler fails and still counts the rest", async () => {
+      const directory = await dataDir();
+      for (let index = 0; index < MAX_PENDING_TRACES + 2; index += 1) {
+        await writePendingTurn(directory, turn(`turn-${index}`, 1), scope);
+      }
+      await stopOnRejectedCredential(
+        directory,
+        "credential-a",
+        new TraceDeliveryError(401, new Error("unauthorized")),
+      );
+      let calls = 0;
+      await prepareFlush(directory, "credential-a", {
+        onDrop: async () => {
+          calls += 1;
+          if (calls === 1) throw new Error("lock timed out");
+        },
+      });
+      expect(await readdir(join(directory, "pending"))).toHaveLength(
+        MAX_PENDING_TRACES + 1,
+      );
+      expect((await notice(directory, "credential-a"))?.message).toContain(
+        "1 older trace was dropped",
+      );
+    });
+
+    it("drops a corrupt file past the cap like any other", async () => {
+      const directory = await dataDir();
+      const pendingDir = join(directory, "pending");
+      const oldest = new Date(Date.now() - 60_000);
+      for (let index = 0; index < MAX_PENDING_TRACES; index += 1) {
+        await writePendingTurn(directory, turn(`turn-${index}`, 1), scope);
+      }
+      const dropped: unknown[] = [];
+
+      for (const onDrop of [
+        undefined,
+        async (pending: unknown) => {
+          dropped.push(pending);
+        },
+      ]) {
+        await writeFile(join(pendingDir, "0-corrupt.json"), '{"prompt":"secret');
+        await utimes(join(pendingDir, "0-corrupt.json"), oldest, oldest);
+        expect(await prepareFlush(directory, "credential-a", { onDrop })).toBe(
+          "ready",
+        );
+        expect(await readdir(pendingDir)).not.toContain("0-corrupt.json");
+      }
+      expect(dropped).toEqual([]);
+    });
+
+    it("does not quote a queued file that fails to parse", () => {
+      let parseError: unknown;
+      try {
+        JSON.parse('{"prompt":"secret prompt text"');
+      } catch (error) {
+        parseError = error;
+      }
+      expect(retainedReason(parseError)).toBe(
+        "the queued trace is not valid JSON",
+      );
+      expect(
+        retainedReason(new TraceDeliveryError(503, new Error("unavailable"))),
+      ).toBe("Lemma answered HTTP 503");
+    });
+
+    it("does not stop for a failure that is not a rejected credential", async () => {
+      const directory = await dataDir();
+      expect(
+        await stopOnRejectedCredential(
+          directory,
+          "credential-a",
+          new TraceDeliveryError(503, new Error("unavailable")),
+        ),
+      ).toBe(false);
+      expect(await notice(directory, "credential-a")).toBeNull();
     });
 
     it("sends nothing without a stored credential", async () => {

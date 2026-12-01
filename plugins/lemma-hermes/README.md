@@ -42,6 +42,12 @@ the plugin logs one warning through the `lemma` logger that names the fix, and
 completed turns wait in `pending`. Without stored credentials it logs one
 warning and drops completed turns until setup runs.
 
+When Lemma rejects the key (HTTP 401 or 403: it was revoked, or the person
+who approved it left the organization), delivery stops, and the next turn
+logs one warning to rerun setup. Setup stores a new key, and delivery resumes
+with the queued traces. At most 200 traces wait in `pending`; older ones are
+dropped, and the warning counts them.
+
 Generated `scripts/` and `hermes-plugin/lemma/runtime/` are not committed.
 Build them with `pnpm --filter @uselemma/hermes build` before tests or pack.
 

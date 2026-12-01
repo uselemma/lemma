@@ -21,17 +21,22 @@ import {
 
 import {
   LEMMA_PI_CREDENTIALS_HELP,
+  LEMMA_PI_SETUP_COMMAND,
   readCredentialsSync,
+  resolveDataDir,
   type LemmaPiCredentials,
 } from "./credentials.js";
-import { TraceDeliveryError } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+import {
+  TraceDeliveryError,
+  rejectedCredentialNotice,
+  rejectedCredentialStatus,
+} from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 import {
   flushPendingTurns,
   writePendingTurn,
   type SendPiTrace,
 } from "./pending.js";
 import { sanitizeValue } from "./sanitize.js";
-import { credentialRejectedWarning } from "./warnings.js";
 
 type ExtensionDependencies = {
   now?: () => Date;
@@ -69,17 +74,16 @@ function assistantResponse(event: AgentEndEvent): string {
 
 /**
  * Only a failed send is worth a notice; a turn queued for another project
- * waits silently until setup points back at it.
+ * waits silently until setup points back at it, and a rejected key has its
+ * own notice.
  */
-function retainedWarning(retained: unknown[]): string | undefined {
+function retryWarning(retained: unknown[]): string | undefined {
   const failures = retained.filter(
-    (error): error is TraceDeliveryError => error instanceof TraceDeliveryError,
+    (error): error is TraceDeliveryError =>
+      error instanceof TraceDeliveryError && !rejectedCredentialStatus(error),
   );
   const latest = failures.at(-1);
   if (!latest) return undefined;
-  if (latest.credentialRejected && latest.status !== undefined) {
-    return credentialRejectedWarning(latest.status);
-  }
   const count = failures.length === 1 ? "1 trace" : `${failures.length} traces`;
   return `Lemma Pi will retry ${count} after the next turn: ${latest.message}.`;
 }
@@ -105,6 +109,18 @@ export function createLemmaPiExtension(
   let activeTurn: OpenCodingAgentTurn | undefined;
   let latestAssistantResponse = "";
 
+  async function warnIfRejected(ctx: ExtensionContext): Promise<void> {
+    const credentials = readCredentials();
+    if (!credentials) return;
+    const notice = await rejectedCredentialNotice(
+      resolveDataDir(storage),
+      credentials.credentialId,
+      "Pi",
+      LEMMA_PI_SETUP_COMMAND,
+    );
+    if (notice) warn(ctx, notice.message);
+  }
+
   async function flush(ctx: ExtensionContext): Promise<void> {
     try {
       const { retained } = await flushPendingTurns({
@@ -112,8 +128,11 @@ export function createLemmaPiExtension(
         readCredentials,
         sendTrace: dependencies.sendTrace,
       });
-      const message = retainedWarning(retained);
+      const message = retryWarning(retained);
       if (message) warn(ctx, message);
+      if (retained.some((error) => rejectedCredentialStatus(error))) {
+        await warnIfRejected(ctx);
+      }
     } catch (error) {
       warn(
         ctx,
@@ -126,7 +145,9 @@ export function createLemmaPiExtension(
     // Pi waits for session_start handlers before it finishes starting, so
     // the backlog is sent in the background.
     pi.on("session_start", (_event: SessionStartEvent, ctx: ExtensionContext) => {
-      void flush(ctx);
+      void warnIfRejected(ctx)
+        .catch(() => undefined)
+        .then(() => flush(ctx));
     });
 
     pi.on(

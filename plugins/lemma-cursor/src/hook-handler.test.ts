@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -10,9 +10,14 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  MAX_PENDING_TRACES,
+  TraceDeliveryError,
+} from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+import {
   cursorHookResponse,
   flushPendingTurns,
   handleCursorHook,
+  sessionStartWarning,
   sanitizeCapturedValue,
 } from "./hook-handler.js";
 import {
@@ -570,6 +575,91 @@ describe("Cursor hook turn assembly", () => {
     expect(await handleCursorHook(preToolUse, { dataDir })).toEqual({
       status: "ignored",
     });
+  });
+
+  it("stops sending at a rejected key and warns when a session starts", async () => {
+    const dataDir = await temporaryDataDir();
+    for (const generation of ["generation-1", "generation-2"]) {
+      await handleCursorHook(
+        {
+          hook_event_name: "beforeSubmitPrompt",
+          conversation_id: "conversation-1",
+          generation_id: generation,
+          prompt: "Hello",
+        },
+        { dataDir },
+      );
+      await handleCursorHook(
+        {
+          hook_event_name: "stop",
+          conversation_id: "conversation-1",
+          generation_id: generation,
+        },
+        { dataDir },
+      );
+    }
+    const rejected = vi.fn(async () => {
+      throw new TraceDeliveryError(401, new Error("unauthorized"));
+    });
+
+    const sessionStart = {
+      hook_event_name: "sessionStart",
+      conversation_id: "conversation-2",
+    };
+    expect(await sessionStartWarning(sessionStart, { dataDir })).toBeNull();
+    expect(await flushPendingTurns({ dataDir, sendTrace: rejected })).toBe(0);
+    expect(await flushPendingTurns({ dataDir, sendTrace: rejected })).toBe(0);
+    expect(rejected).toHaveBeenCalledOnce();
+    expect(await listPendingTurns(dataDir)).toHaveLength(2);
+    expect(
+      await sessionStartWarning({ hook_event_name: "stop" }, { dataDir }),
+    ).toBeNull();
+    expect(await sessionStartWarning(sessionStart, { dataDir })).toMatch(
+      /^Lemma stopped sending Cursor traces: it rejected this plugin's key \(HTTP 401\)/,
+    );
+  });
+
+  it("removes a dropped trace's turn state when the backlog is capped", async () => {
+    const dataDir = await temporaryDataDir();
+    for (const event of [
+      { hook_event_name: "beforeSubmitPrompt", prompt: "Oldest" },
+      { hook_event_name: "afterAgentResponse", text: "Done" },
+      { hook_event_name: "stop" },
+    ]) {
+      await handleCursorHook(
+        { conversation_id: "conversation-1", generation_id: "oldest", ...event },
+        { dataDir },
+      );
+    }
+    const [oldest] = await listPendingTurns(dataDir);
+    const past = new Date(Date.now() - 60_000);
+    await utimes(oldest.path, past, past);
+    for (let index = 0; index < MAX_PENDING_TRACES; index += 1) {
+      await queueCompletedTurn(
+        dataDir,
+        completeCodingAgentTurn(
+          startCodingAgentTurn({
+            harness: "cursor",
+            sessionId: "conversation-2",
+            turnId: `generation-${index}`,
+            prompt: "Later",
+            startedAt: "2026-11-18T10:00:00.000Z",
+          }),
+          { response: "Done", endedAt: "2026-11-18T10:00:01.000Z" },
+        ),
+        {
+          apiUrl: "https://api.example.test",
+          projectId: "10000000-0000-0000-0000-000000000001",
+        },
+      );
+    }
+    const sendTrace = vi.fn(async () => undefined);
+
+    expect(await flushPendingTurns({ dataDir, sendTrace })).toBe(
+      MAX_PENDING_TRACES,
+    );
+    expect(await readdir(join(dataDir, "turns"))).toEqual([]);
+    expect(await readdir(join(dataDir, "responses"))).toEqual([]);
   });
 
   it("redacts nested sensitive values", () => {
