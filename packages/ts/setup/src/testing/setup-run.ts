@@ -52,7 +52,7 @@ export type SetupRun = {
 export type SetupRunInput = {
   api?: MockApiOptions;
   prepare?: (app: string, home: string) => Promise<void>;
-  /** What git does with `.env`; ignored by default. */
+  /** What git does with the env file; ignored by default. */
   envInGit?: "ignored" | "not-ignored" | "tracked";
   /** The environment setup runs in; empty by default. */
   env?: NodeJS.ProcessEnv;

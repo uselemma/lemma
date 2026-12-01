@@ -11,7 +11,11 @@ const VARIABLES = ["LEMMA_API_KEY", "LEMMA_PROJECT_ID"];
 const WORKER_NOTE =
   ".dev.vars: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .dev.vars and ignores .env files once .dev.vars exists, so setup uses .dev.vars in place of .env.";
 const SECRETS_NOTE =
-  "If the Wrangler config lists `secrets.required`, add the names setup writes to it; wrangler drops undeclared keys from .dev.vars.";
+  "Warning: the Wrangler config declares secrets, so wrangler loads from .dev.vars only the keys `secrets.required` lists. Add LEMMA_API_KEY and LEMMA_PROJECT_ID to it.";
+
+function runtimeOf(appDir: string) {
+  return detectRuntime(appDir, VARIABLES);
+}
 
 async function appWith(files: Record<string, string>): Promise<string> {
   const appDir = await tempDir();
@@ -23,7 +27,7 @@ async function appWith(files: Record<string, string>): Promise<string> {
 
 describe("the app's runtime", () => {
   it("loads .env when no Wrangler config is in the app directory", async () => {
-    const runtime = await detectRuntime(await tempDir());
+    const runtime = await runtimeOf(await tempDir());
     expect(runtime).toEqual({
       envFile: ".env",
       secretCommand: null,
@@ -37,7 +41,7 @@ describe("the app's runtime", () => {
   it.each(["wrangler.json", "wrangler.jsonc", "wrangler.toml"])(
     "is a Worker with %s, which loads .dev.vars and takes secrets from wrangler",
     async (config) => {
-      const runtime = await detectRuntime(await appWith({ [config]: "" }));
+      const runtime = await runtimeOf(await appWith({ [config]: "" }));
       expect(runtime).toEqual({
         envFile: ".dev.vars",
         secretCommand: "wrangler secret put",
@@ -50,7 +54,7 @@ describe("the app's runtime", () => {
   );
 
   it("names .env and .env.local, which wrangler loads by default, only when setup is about to create .dev.vars", async () => {
-    const creating = await detectRuntime(
+    const creating = await runtimeOf(
       await appWith({
         "wrangler.toml": "",
         ".env": "OTHER=1\n",
@@ -63,7 +67,7 @@ describe("the app's runtime", () => {
       WORKER_NOTE,
       "Once setup creates .dev.vars, .env and .env.local stop reaching the Worker: copy the variables the Worker reads from there to .dev.vars, leaving out the Lemma variables setup writes.",
     ]);
-    const existing = await detectRuntime(
+    const existing = await runtimeOf(
       await appWith({
         "wrangler.toml": "",
         ".env": "OTHER=1\n",
@@ -79,7 +83,7 @@ describe("the app's runtime", () => {
   ])(
     "uses the Pages command and redeploy step for a Pages %s",
     async (config, contents) => {
-      const runtime = await detectRuntime(
+      const runtime = await runtimeOf(
         await appWith({ [config]: contents }),
       );
       expect(runtime.secretCommand).toBe("wrangler pages secret put");
@@ -96,7 +100,7 @@ describe("the app's runtime", () => {
   ])(
     "names secrets.required when %s declares secrets",
     async (config, contents) => {
-      const runtime = await detectRuntime(
+      const runtime = await runtimeOf(
         await appWith({ [config]: contents }),
       );
       expect(runtime.notes).toEqual([WORKER_NOTE, SECRETS_NOTE]);
@@ -107,7 +111,7 @@ describe("the app's runtime", () => {
     ["wrangler.toml", '# pages_build_output_dir = "dist"\n# secrets are required\n'],
     ["wrangler.jsonc", '{\n  // "pages_build_output_dir": "dist",\n  // "secrets": {}\n}\n'],
   ])("ignores keys commented out in %s", async (config, contents) => {
-    const runtime = await detectRuntime(
+    const runtime = await runtimeOf(
       await appWith({ [config]: contents }),
     );
     expect(runtime.notes).toEqual([WORKER_NOTE]);
@@ -115,7 +119,7 @@ describe("the app's runtime", () => {
   });
 
   it("reads the config wrangler itself would use when there are several", async () => {
-    const runtime = await detectRuntime(
+    const runtime = await runtimeOf(
       await appWith({
         "wrangler.toml": 'pages_build_output_dir = "dist"\n',
         "wrangler.json": "{}\n",
@@ -132,7 +136,7 @@ describe("the app's runtime", () => {
   ])(
     "keeps .env, with the wrangler deploy step, when %s runs its own dev server beside a Wrangler config",
     async (framework) => {
-      const runtime = await detectRuntime(
+      const runtime = await runtimeOf(
         await appWith({ "wrangler.jsonc": "{}\n", [framework]: "" }),
       );
       expect(runtime).toEqual({
@@ -144,7 +148,7 @@ describe("the app's runtime", () => {
   );
 
   it("keeps .env with the Pages command for a framework beside a Pages config", async () => {
-    const runtime = await detectRuntime(
+    const runtime = await runtimeOf(
       await appWith({
         "wrangler.toml": 'pages_build_output_dir = ".svelte-kit/cloudflare"\n',
         "svelte.config.js": "",
@@ -159,7 +163,7 @@ describe("the app's runtime", () => {
   it.each(["react-router.config.ts", "astro.config.mjs"])(
     "treats %s on Workers as a Worker, since its dev server runs in workerd",
     async (framework) => {
-      const runtime = await detectRuntime(
+      const runtime = await runtimeOf(
         await appWith({ "wrangler.jsonc": "{}\n", [framework]: "" }),
       );
       expect(runtime.envFile).toBe(".dev.vars");
@@ -167,7 +171,7 @@ describe("the app's runtime", () => {
   );
 
   it("warns about each .dev.vars.<environment>, never an example, a backup, or a dotted name", async () => {
-    const runtime = await detectRuntime(
+    const runtime = await runtimeOf(
       await appWith({
         "wrangler.toml": "",
         ".dev.vars.staging": "",
@@ -180,7 +184,7 @@ describe("the app's runtime", () => {
     );
     expect(runtime.notes).toEqual([
       WORKER_NOTE,
-      "Warning: for environment staging (`--env staging` or `CLOUDFLARE_ENV=staging`), wrangler loads .dev.vars.staging in place of .dev.vars, so the Worker would not see the new values there. Add them to .dev.vars.staging too.",
+      "Warning: for environment staging (`--env staging` or `CLOUDFLARE_ENV=staging`), wrangler loads .dev.vars.staging in place of .dev.vars, so the Worker would not see the new values there. Add LEMMA_API_KEY and LEMMA_PROJECT_ID to .dev.vars.staging too.",
     ]);
   });
 
@@ -188,7 +192,7 @@ describe("the app's runtime", () => {
     const appDir = await tempDir();
     await mkdir(join(appDir, "worker"));
     await writeFile(join(appDir, "worker", "wrangler.toml"), "");
-    await expect(detectRuntime(appDir)).resolves.toMatchObject({
+    await expect(runtimeOf(appDir)).resolves.toMatchObject({
       envFile: ".env",
     });
   });

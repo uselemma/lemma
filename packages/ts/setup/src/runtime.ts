@@ -66,8 +66,15 @@ function devVarsEnvironments(names: ReadonlySet<string>) {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** What setup says, before approval, about a Worker's local files. */
-function workerNotes(names: ReadonlySet<string>, config: string | null) {
+/**
+ * What setup says, before approval, about a Worker's local files and the
+ * `variables` it writes there.
+ */
+function workerNotes(
+  names: ReadonlySet<string>,
+  config: string | null,
+  variables: readonly string[],
+) {
   const notes = [
     ".dev.vars: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .dev.vars and ignores .env files once .dev.vars exists, so setup uses .dev.vars in place of .env.",
   ];
@@ -82,12 +89,12 @@ function workerNotes(names: ReadonlySet<string>, config: string | null) {
   }
   if (config !== null && DECLARES_SECRETS.test(config)) {
     notes.push(
-      "If the Wrangler config lists `secrets.required`, add the names setup writes to it; wrangler drops undeclared keys from .dev.vars.",
+      `Warning: the Wrangler config declares secrets, so wrangler loads from .dev.vars only the keys \`secrets.required\` lists. Add ${listed(variables)} to it.`,
     );
   }
   for (const { name, environment } of devVarsEnvironments(names)) {
     notes.push(
-      `Warning: for environment ${environment} (\`--env ${environment}\` or \`CLOUDFLARE_ENV=${environment}\`), wrangler loads ${name} in place of .dev.vars, so the Worker would not see the new values there. Add them to ${name} too.`,
+      `Warning: for environment ${environment} (\`--env ${environment}\` or \`CLOUDFLARE_ENV=${environment}\`), wrangler loads ${name} in place of .dev.vars, so the Worker would not see the new values there. Add ${listed(variables)} to ${name} too.`,
     );
   }
   return notes;
@@ -97,8 +104,12 @@ function workerNotes(names: ReadonlySet<string>, config: string | null) {
  * The app's runtime. Two decisions, each from its own files: a Wrangler
  * config means deploy secrets go through wrangler, and the local file is
  * `.dev.vars` unless a framework whose dev server runs in Node is there too.
+ * The notes name the `variables` setup writes.
  */
-export async function detectRuntime(appDir: string): Promise<Runtime> {
+export async function detectRuntime(
+  appDir: string,
+  variables: readonly string[],
+): Promise<Runtime> {
   const names = new Set(await readdir(appDir).catch(() => [] as string[]));
   const wranglerConfig = WRANGLER_CONFIGS.find((name) => names.has(name));
   if (wranglerConfig === undefined) return DOTENV;
@@ -113,7 +124,7 @@ export async function detectRuntime(appDir: string): Promise<Runtime> {
   return {
     envFile: ".dev.vars",
     secretCommand,
-    notes: workerNotes(names, config),
+    notes: workerNotes(names, config, variables),
   };
 }
 
