@@ -14,9 +14,9 @@ const testOrigin = new URL(TEST_LEMMA_BASE_URL).origin;
 const blocked: string[] = [];
 
 /**
- * Rejects every request to a host other than localhost, through `fetch` or
- * any socket (`node:http`, TLS, WebSocket), and every `fetch` to
- * {@link TEST_LEMMA_BASE_URL}. A rejected request also fails the test that
+ * Rejects every request to a host other than localhost or to
+ * {@link TEST_LEMMA_BASE_URL}, through `fetch` or any socket (`node:http`,
+ * TLS, WebSocket). A rejected request also fails the test that
  * made it, since SDK delivery swallows send errors.
  */
 export function installNetworkGuard(): void {
@@ -34,15 +34,11 @@ export function installNetworkGuard(): void {
     this: net.Socket,
     ...args: unknown[]
   ) {
-    const target = connectTarget(args);
-    if (!target || isLocalHost(target.host)) {
+    const message = connectBlockedMessage(connectTarget(args));
+    if (!message) {
       return (realConnect as (...a: unknown[]) => net.Socket).apply(this, args);
     }
-    const error = new Error(
-      record(
-        `Blocked a connection to ${target.host}:${String(target.port)} in test "${currentTest()}". ${ADVICE}`,
-      ),
-    );
+    const error = new Error(record(message));
     // Fails like a refused connection: callers listen for "error" after
     // connect() returns.
     process.nextTick(() => this.destroy(error));
@@ -81,6 +77,18 @@ function fetchBlockedMessage(url: URL | undefined): string | undefined {
   }
   if (isLocalHost(url.hostname)) return undefined;
   return `Blocked a network request to ${url.href} in test "${currentTest()}". ${ADVICE}`;
+}
+
+function connectBlockedMessage(
+  target: { host: string; port: unknown } | undefined,
+): string | undefined {
+  if (!target) return undefined;
+  const address = `${target.host}:${String(target.port)}`;
+  if (`http://${address}` === testOrigin) {
+    return `Blocked a connection to the test base URL ${TEST_LEMMA_BASE_URL} in test "${currentTest()}": a client sent it with neither a stubbed transport nor a baseUrl of its own.`;
+  }
+  if (isLocalHost(target.host)) return undefined;
+  return `Blocked a connection to ${address} in test "${currentTest()}". ${ADVICE}`;
 }
 
 function requestUrl(input: Parameters<typeof fetch>[0]): URL | undefined {

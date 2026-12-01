@@ -1,5 +1,1 @@
-import { defineConfig } from "vitest/config";
-
-export default defineConfig({
-  test: { setupFiles: ["../../test-support/vitest.setup.ts"] },
-});
+export { default } from "../../../test-support/vitest.config";

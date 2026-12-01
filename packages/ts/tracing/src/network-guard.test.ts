@@ -1,5 +1,7 @@
+import type { EventEmitter } from "node:events";
 import { createServer, get } from "node:http";
-import { AddressInfo } from "node:net";
+import net, { AddressInfo } from "node:net";
+import tls from "node:tls";
 import { afterEach, describe, expect, it } from "vitest";
 import {
   takeBlockedRequests,
@@ -23,14 +25,43 @@ describe("test network guard", () => {
     expect(takeBlockedRequests()).toHaveLength(1);
   });
 
-  it("blocks a socket to a non-local host opened outside fetch", async () => {
-    // 203.0.113.0/24 is reserved for documentation and never routed.
+  // 203.0.113.0/24 is reserved for documentation and never routed.
+  it.each<[string, () => EventEmitter]>([
+    ["http.get(url)", () => get("http://203.0.113.1:81/")],
+    ["net.connect(port, host)", () => net.connect(81, "203.0.113.1")],
+    [
+      "net.connect({ host, port })",
+      () => net.connect({ host: "203.0.113.1", port: 81 }),
+    ],
+    [
+      "new Socket().connect(port, host)",
+      () => new net.Socket().connect(81, "203.0.113.1"),
+    ],
+    [
+      "tls.connect({ host, port })",
+      () => tls.connect({ host: "203.0.113.1", port: 81 }),
+    ],
+  ])(
+    "blocks a socket to a non-local host opened by %s",
+    async (_shape, open) => {
+      const error = await new Promise<Error>((resolve) => {
+        open().on("error", resolve);
+      });
+
+      expect(error.message).toMatch(
+        /^Blocked a connection to 203\.0\.113\.1:81 in test "test network guard > blocks a socket to a non-local host opened by /,
+      );
+      expect(takeBlockedRequests()).toHaveLength(1);
+    },
+  );
+
+  it("blocks a socket to the test base URL opened outside fetch", async () => {
     const error = await new Promise<Error>((resolve) => {
-      get("http://203.0.113.1:81/").on("error", resolve);
+      get(`${TEST_LEMMA_BASE_URL}/traces/ingest`).on("error", resolve);
     });
 
-    expect(error.message).toBe(
-      'Blocked a connection to 203.0.113.1:81 in test "test network guard > blocks a socket to a non-local host opened outside fetch". Tests may only reach localhost: stub fetch, or give the client a local baseUrl.',
+    expect(error.message).toMatch(
+      `Blocked a connection to the test base URL ${TEST_LEMMA_BASE_URL} in test`,
     );
     expect(takeBlockedRequests()).toHaveLength(1);
   });
