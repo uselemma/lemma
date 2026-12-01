@@ -20,11 +20,13 @@ import {
   type CompletedCodingAgentTurn,
 } from "../../../packages/ts/tracing/src/index.js";
 import {
-  deliverTrace,
   prepareFlush,
-  retainedReason,
   stopOnRejectedCredential,
-} from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
+import {
+  deliverTrace,
+  retainedReason,
+} from "../../../packages/ts/tracing/src/coding-agent-delivery.js";
 
 import {
   LEMMA_OPENCLAW_CREDENTIALS_HELP,

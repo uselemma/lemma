@@ -15,7 +15,7 @@ import {
   claimSessionStartNotice,
   readSessionStartNotice,
   type SessionStartNotice,
-} from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
 
 export type LemmaOpenClawCredentials = {
   version: 1;

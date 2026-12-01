@@ -19,18 +19,22 @@ import {
 } from "./coding-agent";
 import {
   MAX_PENDING_TRACES,
-  TraceDeliveryError,
-  acquireFlushLock,
-  createDeliveryFetch,
-  deliverTrace,
-  flushPendingTurns,
   prepareFlush,
   claimSessionStartNotice,
   hookSessionStartNotice,
   readSessionStartNotice,
+  stopOnRejectedCredential,
+} from "./coding-agent-backlog";
+import {
+  TraceDeliveryError,
+  createDeliveryFetch,
+  deliverTrace,
   rejectedCredentialStatus,
   retainedReason,
-  stopOnRejectedCredential,
+} from "./coding-agent-delivery";
+import {
+  acquireFlushLock,
+  flushPendingTurns,
   writePendingTurn,
   type RetainedTurn,
 } from "./coding-agent-queue";

@@ -1,6 +1,8 @@
 import type { CompletedCodingAgentTurn } from "@uselemma/tracing";
 
-import { writePendingTurn as writeQueuedTurn } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+import {
+  writePendingTurn as writeQueuedTurn,
+} from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 import {
   resolveDataDir,
   type LemmaOpenCodeCredentialScope,

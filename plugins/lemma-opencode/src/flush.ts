@@ -1,12 +1,16 @@
 import { codingAgentTurnTrace, Lemma } from "@uselemma/tracing";
 
 import {
-  DEFAULT_FLUSH_TIMEOUT_MS,
-  createDeliveryFetch,
-  deliverTrace,
-  flushPendingTurns as flushQueuedTurns,
   claimSessionStartNotice,
   readSessionStartNotice,
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
+import {
+  createDeliveryFetch,
+  deliverTrace,
+} from "../../../packages/ts/tracing/src/coding-agent-delivery.js";
+import {
+  DEFAULT_FLUSH_TIMEOUT_MS,
+  flushPendingTurns as flushQueuedTurns,
   describeRetained,
 } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 import {
