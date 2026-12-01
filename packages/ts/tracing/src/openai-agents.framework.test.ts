@@ -14,35 +14,61 @@ import {
   type Model,
 } from "@openai/agents";
 import { afterEach, describe, expect, it } from "vitest";
-import { ingestFetchMock, jsonBody, LEMMA_PROJECT_ID } from "../test-helpers";
+import {
+  gate,
+  ingestFetchMock,
+  jsonBody,
+  LEMMA_PROJECT_ID,
+} from "../test-helpers";
 import { openAIAgents } from "./openai-agents";
 
-function scriptedModel(text: string): Model {
+function scriptedModel(text: string, hold?: Promise<void>): Model {
+  const response = () => ({
+    usage: new Usage({
+      requests: 1,
+      inputTokens: 1,
+      outputTokens: 1,
+      totalTokens: 2,
+    }),
+    output: [
+      {
+        type: "message" as const,
+        role: "assistant" as const,
+        status: "completed" as const,
+        content: [{ type: "output_text" as const, text }],
+      },
+    ],
+  });
   return {
     name: "scripted",
     async getResponse() {
+      await hold;
       // Custom models do not emit generation spans unless they open one.
-      return withGenerationSpan(
-        async () => ({
-          usage: new Usage({
-            requests: 1,
-            inputTokens: 1,
-            outputTokens: 1,
-            totalTokens: 2,
-          }),
-          output: [
-            {
-              type: "message",
-              role: "assistant",
-              status: "completed",
-              content: [{ type: "output_text", text }],
-            },
-          ],
-        }),
-        { data: { type: "generation", model: "scripted" } },
-      );
+      return withGenerationSpan(async () => response(), {
+        data: {
+          type: "generation",
+          model: "scripted",
+          output: [{ role: "assistant", content: text }],
+        },
+      });
     },
-    async *getStreamedResponse() {},
+    async *getStreamedResponse() {
+      await hold;
+      const { usage, output } = response();
+      yield {
+        type: "response_done" as const,
+        response: {
+          id: "resp_1",
+          usage: {
+            requests: usage.requests,
+            inputTokens: usage.inputTokens,
+            outputTokens: usage.outputTokens,
+            totalTokens: usage.totalTokens,
+          },
+          output,
+        },
+      };
+    },
   };
 }
 
@@ -92,4 +118,121 @@ describe("openAIAgents through real Agents SDK", () => {
       trace.spans.some((span: { type: string }) => span.type === "generation"),
     ).toBe(true);
   });
+
+  it("each request's forceFlush sends only its own trace when runs overlap", async () => {
+    const fetchMock = ingestFetchMock();
+    const processor = openAIAgents({
+      apiKey: "key",
+      projectId: LEMMA_PROJECT_ID,
+      fetch: fetchMock as typeof fetch,
+    });
+    setTracingDisabled(false);
+    setTraceProcessors([processor]);
+    const slowModel = gate();
+
+    async function callAgent(userMessage: string, hold?: Promise<void>) {
+      const agent = new Agent({
+        name: "support-agent",
+        instructions: "Be brief.",
+        model: scriptedModel(`answer to ${userMessage}`, hold),
+      });
+      const result = await run(agent, userMessage);
+      await processor.forceFlush();
+      return result.finalOutput;
+    }
+
+    const slow = callAgent("slow", slowModel.opened);
+    // The slow run is still waiting on its model when the fast one flushes.
+    await callAgent("fast");
+    slowModel.open();
+    await slow;
+
+    const traces: {
+      output: string;
+      spans: { type: string; ended_at?: string }[];
+    }[] = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+    expect(
+      traces.map((trace) => ({
+        output: trace.output,
+        spans: trace.spans.map(
+          (span) => `${span.type}:${Boolean(span.ended_at)}`,
+        ),
+      })),
+    ).toEqual([
+      { output: "answer to fast", spans: ["span:true", "generation:true"] },
+      { output: "answer to slow", spans: ["span:true", "generation:true"] },
+    ]);
+  });
+
+  // Why forceFlush() yields a macrotask: when a streamed run's
+  // `result.completed` resolves, no processor has seen the trace end yet, so
+  // there is nothing to latch or await at that point.
+  it("agents-core ends a streamed run's trace only after result.completed resolves", async () => {
+    const events: string[] = [];
+    const probe = {
+      onTraceStart: async () => {},
+      onTraceEnd: async () => {
+        events.push("onTraceEnd");
+      },
+      onSpanStart: async () => {},
+      onSpanEnd: async () => {},
+      shutdown: async () => {},
+      forceFlush: async () => {},
+    };
+    setTracingDisabled(false);
+    setTraceProcessors([probe]);
+    const agent = new Agent({
+      name: "support-agent",
+      instructions: "Be brief.",
+      model: scriptedModel("streamed answer"),
+    });
+
+    const result = await run(agent, "hi", { stream: true });
+    await result.completed;
+    events.push("completed");
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(events).toEqual(["completed", "onTraceEnd"]);
+  });
+
+  // The SDK's default processor, BatchTraceProcessor, has a no-op onTraceEnd;
+  // `earlier` stands in for one registered before Lemma's that settles on
+  // microtasks.
+  it.each([
+    ["alone", false],
+    ["behind an earlier processor", true],
+  ])(
+    "forceFlush after a streamed run completes sends its trace (%s)",
+    async (_label, withEarlier) => {
+      const fetchMock = ingestFetchMock();
+      const processor = openAIAgents({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+      const earlier = {
+        onTraceStart: async () => {},
+        onTraceEnd: async () => {
+          await Promise.resolve();
+        },
+        onSpanStart: async () => {},
+        onSpanEnd: async () => {},
+        shutdown: async () => {},
+        forceFlush: async () => {},
+      };
+      setTracingDisabled(false);
+      setTraceProcessors(withEarlier ? [earlier, processor] : [processor]);
+      const agent = new Agent({
+        name: "support-agent",
+        instructions: "Be brief.",
+        model: scriptedModel("streamed answer"),
+      });
+
+      const result = await run(agent, "hi", { stream: true });
+      await result.completed;
+      await processor.forceFlush();
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
 });

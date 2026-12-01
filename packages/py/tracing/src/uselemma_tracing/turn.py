@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from .client import Lemma, TraceContext, TraceHandle, _datetime_or_now, _iso, _now
+from .payload import id_string
 
 TURN_CONTEXT_VERSION = 1
 TURN_JOURNAL_VERSION = 1
@@ -313,8 +314,10 @@ class TurnHandle(TraceHandle):
                 "version": TURN_CONTEXT_VERSION,
                 "traceId": self.id,
                 "parentSpanId": parent_span_id,
-                "threadId": self.thread_id,
-                "userId": self.user_id,
+                # The token crosses into the TypeScript SDK, whose ingest
+                # payload sends these ids as they are.
+                "threadId": id_string(self.thread_id),
+                "userId": id_string(self.user_id),
                 "startedAt": _iso(self.started_at),
                 "name": self.name,
             }
