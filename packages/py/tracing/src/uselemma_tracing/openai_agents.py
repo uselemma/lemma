@@ -22,6 +22,7 @@ from .openai_agents_generation import (
     span_data_for_attribute,
 )
 from .reply_text import generation_output
+from .serialize import dumps_json
 from .tool_result import tool_result_error
 
 _LIVE_SPAN_DATA_KEYS = (
@@ -111,12 +112,7 @@ def _parse_maybe_json(value: Any) -> Any:
 
 
 def _json(value: Any) -> str | None:
-    if value is None:
-        return None
-    try:
-        return json.dumps(value, separators=(",", ":"), default=str)
-    except TypeError:
-        return str(value)
+    return None if value is None else dumps_json(value, separators=(",", ":"))
 
 
 def _lookup_string(

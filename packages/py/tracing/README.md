@@ -165,8 +165,10 @@ caller's application. The default transport times out a stalled socket after 10
 seconds. A network error, timeout, 408, 429, or 5xx is retried twice with
 backoff; when every attempt fails, or Lemma rejects the trace with another 4xx,
 the trace is dropped with a warning on the `uselemma_tracing` logger. The first
-drop names the trace ID and the reason; drops in the minute after a warning are
-counted, the next warning says how many, and `LEMMA_DEBUG=1` logs each one.
+drop names the trace ID and the reason, which for a 400 is what ingest
+rejected, such as `ingest returned 400 (project_id must be a UUID)`; drops in
+the minute after a warning are counted, the next warning says how many, and
+`LEMMA_DEBUG=1` logs each one.
 LangChain and OpenAI Agents flush through this path. `trace` and `async_trace`
 wait for delivery, retries included, before they return; `async_trace` waits on
 the SDK's own worker threads, so retries block neither the event loop nor its
@@ -375,6 +377,16 @@ Use native SDK keyword arguments for OpenInference-style fields:
   `reranker_output_documents`
 
 Use `attributes` for raw attributes that do not yet have a native SDK keyword.
+
+## How Values Are Sent
+
+Inputs, outputs, metadata, and attributes are sent as JSON:
+
+- `NaN`, `inf`, and `-inf` are sent as `null`, as `JSON.stringify` does
+- any other object JSON can't represent is sent as `str(value)`
+- a value that can't be encoded at all, such as a reference cycle or an object
+  whose `str()` raises, is sent as `"[unserializable: <type>]"`, and the rest
+  of the trace is kept
 
 ## Configuration
 
