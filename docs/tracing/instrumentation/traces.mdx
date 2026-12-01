@@ -205,7 +205,7 @@ When one user turn spans a host and a sandbox, use `startTurn` / `attachTurn` / 
 
 ## Override output or record errors
 
-Return values are captured automatically. Use `trace.output()` only when the recorded output should differ from the return value.
+Return values are captured automatically. Use `trace.output()` only when the recorded output should differ from the return value. The value you pass becomes the root output, whatever the callback returns.
 
 <Tabs>
   <Tab title="TypeScript">
