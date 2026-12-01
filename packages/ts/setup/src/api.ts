@@ -103,6 +103,11 @@ export function isLemmaApiUrl(value: string): value is LemmaApiUrl {
   return URL.canParse(value) && isAllowedApi(new URL(value));
 }
 
+/** Whether `value` is an approval page URL `start` would have accepted. */
+export function isApprovalPageUrl(value: string): boolean {
+  return URL.canParse(value) && isApprovalUrl(new URL(value));
+}
+
 /** The approval page's URL, which the browser opens, or a refusal. */
 function approvalUrl(value: string, label: string): string {
   return checkedUrl(

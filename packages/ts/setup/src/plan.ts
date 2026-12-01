@@ -19,6 +19,11 @@ import {
   plannedMcpNote,
   type McpTarget,
 } from "./mcp/targets.js";
+import {
+  detectRemoteEnvironment,
+  plannedRemoteNote,
+  type RemoteEnvironment,
+} from "./remote.js";
 import { detectRuntime, type Runtime } from "./runtime.js";
 import type { SetupPaths } from "./setup-paths.js";
 
@@ -28,6 +33,8 @@ import type { SetupPaths } from "./setup-paths.js";
  */
 export type SetupPlan = {
   runtime: Runtime;
+  /** The remote environment the saved key stays in; null on a machine. */
+  remote: RemoteEnvironment | null;
   env: EnvTarget;
   example: EnvExamplePlan;
   mcp: McpTarget;
@@ -71,7 +78,15 @@ export async function plan(input: {
       ? findShadows({ appDir, env: environment.env, appEnv })
       : [],
   ]);
-  return { runtime, env, example, mcp, appEnv, shadows };
+  return {
+    runtime,
+    remote: detectRemoteEnvironment(environment.env),
+    env,
+    example,
+    mcp,
+    appEnv,
+    shadows,
+  };
 }
 
 /**
@@ -80,6 +95,7 @@ export async function plan(input: {
  */
 export function plannedNotes(setupPlan: SetupPlan): string[] {
   return [
+    plannedRemoteNote(setupPlan.remote),
     ...setupPlan.runtime.notes,
     plannedEnvNote(setupPlan.env, setupPlan.appEnv),
     plannedExampleNote(setupPlan.example),

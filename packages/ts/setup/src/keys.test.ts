@@ -122,6 +122,27 @@ describe("existing keys", () => {
     expect(printed(run)).not.toContain(EXISTING_KEY);
   });
 
+  it("says nothing about a new key in a remote environment when Lemma keeps the key", async () => {
+    const run = await setUp({
+      api: {
+        keys: {
+          [EXISTING_KEY]: keyDescription(TENANT_ID, PROJECT_ID, "ingest"),
+        },
+        polls: [
+          approved({ project_id: PROJECT_ID, agent_name: "support-bot" }),
+        ],
+      },
+      env: { CODESPACES: "true" },
+      prepare: async (app) => {
+        await writeFile(join(app, ".env"), envWithKey);
+      },
+    });
+    await run.start();
+    await expect(run.wait()).resolves.toEqual({ status: "approved" });
+    expect(printed(run)).toContain("kept LEMMA_API_KEY");
+    expect(printed(run)).not.toContain("/dashboard/settings/developer");
+  });
+
   it("sets LEMMA_BASE_URL beside a kept ingest key when the API isn't production", async () => {
     const run = await withEnv(envWithKey, {
       keys: { [EXISTING_KEY]: keyDescription(TENANT_ID, PROJECT_ID, "ingest") },

@@ -1,6 +1,10 @@
 import { unlink } from "node:fs/promises";
 
-import { isLemmaApiUrl, type LemmaApiUrl } from "./api.js";
+import {
+  isApprovalPageUrl,
+  isLemmaApiUrl,
+  type LemmaApiUrl,
+} from "./api.js";
 import { failureReason, SetupError } from "./errors.js";
 import { readRegularFile, writePrivateFile } from "./files.js";
 import { isHarnessId, type HarnessId } from "./harness.js";
@@ -55,6 +59,7 @@ function isPendingSetup(value: unknown): value is PendingSetup {
     typeof value.deviceCode === "string" &&
     typeof value.userCode === "string" &&
     typeof value.verificationUriComplete === "string" &&
+    isApprovalPageUrl(value.verificationUriComplete) &&
     typeof value.expiresAt === "number" &&
     typeof value.interval === "number" &&
     typeof value.nextPollAt === "number" &&
