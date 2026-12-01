@@ -21,6 +21,7 @@ from .payload import (
     apply_payload_cap,
     apply_span_content_dedup,
     encode_payload,
+    id_string,
 )
 from .serialize import dumps_json
 from .debug_delivery import (
@@ -973,8 +974,8 @@ class TraceContext:
                 "input": self.input,
                 "output": self.output_value,
                 "metadata": self.metadata,
-                "thread_id": self.thread_id,
-                "user_id": self.user_id,
+                "thread_id": id_string(self.thread_id),
+                "user_id": id_string(self.user_id),
                 "started_at": _iso(started_at),
                 "ended_at": _iso(ended_at),
                 "duration_ms": self.duration_ms

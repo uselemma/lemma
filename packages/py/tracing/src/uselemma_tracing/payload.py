@@ -44,6 +44,27 @@ _CONTENT_KEYS = frozenset({"input", "output", "error"})
 _NESTED_CONTENT_MAPS = frozenset({"metadata", "attributes"})
 
 
+def id_string(value: Any) -> str | None:
+    """``thread_id`` / ``user_id`` as ingest keeps them: only a string is kept,
+    and an ORM primary key is an int."""
+    return value if value is None or isinstance(value, str) else str(value)
+
+
+def lookup_id(sources: list[dict[str, Any] | None], keys: list[str]) -> str | None:
+    """The first non-empty string or integer id under ``keys`` in ``sources``,
+    as a string."""
+    for source in sources:
+        if not source:
+            continue
+        for key in keys:
+            value = source.get(key)
+            if isinstance(value, str) and value:
+                return value
+            if isinstance(value, int) and not isinstance(value, bool):
+                return str(value)
+    return None
+
+
 def encode_payload(value: Any) -> bytes:
     """The ingest body encoding; ``encoded_size`` measures with it, so the
     payload cap counts exactly the bytes that are sent."""
