@@ -29,7 +29,11 @@ import {
 import {
   claimSessionStartNotice,
   readSessionStartNotice,
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
+import {
   rejectedCredentialStatus,
+} from "../../../packages/ts/tracing/src/coding-agent-delivery.js";
+import {
   type RetainedTurn,
 } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 import {

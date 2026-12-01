@@ -11,8 +11,10 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   MAX_PENDING_TRACES,
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
+import {
   TraceDeliveryError,
-} from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+} from "../../../packages/ts/tracing/src/coding-agent-delivery.js";
 import {
   cursorHookResponse,
   flushPendingTurns,

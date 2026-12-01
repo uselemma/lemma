@@ -16,7 +16,9 @@ import {
 } from "@uselemma/tracing";
 import type { LemmaPiCredentials } from "./credentials.js";
 import { createLemmaPiExtension } from "./extension.js";
-import { TraceDeliveryError } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+import {
+  TraceDeliveryError,
+} from "../../../packages/ts/tracing/src/coding-agent-delivery.js";
 import { writePendingTurn } from "./pending.js";
 
 type Handler = (event: never, context: ExtensionContext) => unknown;

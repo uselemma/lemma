@@ -11,12 +11,14 @@ import {
   type CompletedCodingAgentTurn,
 } from "../../../packages/ts/tracing/src/index.js";
 import {
-  deliverTrace,
   prepareFlush,
   readSessionStartNotice,
-  retainedReason,
   stopOnRejectedCredential,
-} from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
+import {
+  deliverTrace,
+  retainedReason,
+} from "../../../packages/ts/tracing/src/coding-agent-delivery.js";
 
 import {
   LEMMA_HERMES_CREDENTIALS_HELP,

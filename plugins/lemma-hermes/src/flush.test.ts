@@ -4,7 +4,9 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { readSessionStartNotice } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+import {
+  readSessionStartNotice,
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
 import { codingAgentTurnTrace } from "../../../packages/ts/tracing/src/index.js";
 
 import { writeCredentials } from "./credentials.js";

@@ -12,7 +12,9 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
-import type { SessionStartNotice } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+import type {
+  SessionStartNotice,
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
 
 export type LemmaHermesCredentials = {
   version: 1;

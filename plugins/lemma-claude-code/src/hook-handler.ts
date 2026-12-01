@@ -8,11 +8,13 @@ import {
   type CodingAgentTurn,
 } from "../../../packages/ts/tracing/src/index.js";
 import {
-  deliverTrace,
   prepareFlush,
   hookSessionStartNotice,
   stopOnRejectedCredential,
-} from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
+import {
+  deliverTrace,
+} from "../../../packages/ts/tracing/src/coding-agent-delivery.js";
 
 import {
   listPendingTurns,
