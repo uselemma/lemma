@@ -60,3 +60,9 @@ def test_failure_message_keeps_failures_without_a_readable_message():
     assert failure_message("   ") == "Error"
     assert failure_message({}) == "Error"
     assert failure_message(ValueError()) == "ValueError"
+
+
+def test_mapping_payload_with_a_non_finite_number_matches_json_stringify():
+    assert error_message({"code": 502, "ratio": float("nan")}) == (
+        '{"code":502,"ratio":null}'
+    )
