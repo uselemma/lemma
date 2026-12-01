@@ -3,7 +3,11 @@ import { dirname, resolve } from "node:path";
 import { stdin, stderr, stdout } from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { handleClaudeHook, type ClaudeHookInput } from "./hook-handler.js";
+import {
+  handleClaudeHook,
+  hookResponse,
+  type ClaudeHookInput,
+} from "./hook-handler.js";
 
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
@@ -27,10 +31,12 @@ function scheduleTraceDelivery(): void {
 }
 
 async function main(): Promise<void> {
+  let output: Record<string, unknown> = {};
   try {
     delete process.env.LEMMA_DEBUG;
     delete process.env.LEMMA_DEBUG_VERIFY;
     const input = JSON.parse(await readStdin()) as ClaudeHookInput;
+    output = await hookResponse(input);
     const result = await handleClaudeHook(input, {
       warn: (message) => stderr.write(`${message}\n`),
     });
@@ -45,7 +51,7 @@ async function main(): Promise<void> {
       `Lemma Claude Code hook failed open: ${error instanceof Error ? error.message : String(error)}\n`,
     );
   }
-  stdout.write("{}\n");
+  stdout.write(`${JSON.stringify(output)}\n`);
 }
 
 await main();

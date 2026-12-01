@@ -16,7 +16,9 @@ import {
 } from "@uselemma/tracing";
 import type { LemmaPiCredentials } from "./credentials.js";
 import { createLemmaPiExtension } from "./extension.js";
-import { TraceDeliveryError } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+import {
+  TraceDeliveryError,
+} from "../../../packages/ts/tracing/src/coding-agent-delivery.js";
 import { writePendingTurn } from "./pending.js";
 
 type Handler = (event: never, context: ExtensionContext) => unknown;
@@ -399,10 +401,38 @@ describe("Pi extension compatibility adapter", () => {
 
       await fixture.runTurn("first");
 
-      expect(fixture.warnings).toEqual([
-        "Lemma rejected the Pi credential (HTTP 401). Run `pnpm dlx @uselemma/pi setup` to reconnect or rotate it.",
-      ]);
+      expect(fixture.warnings).toHaveLength(1);
+      expect(fixture.warnings[0]).toMatch(
+        /^Lemma stopped sending Pi traces: it rejected this plugin's key \(HTTP 401\).*`pnpm dlx @uselemma\/pi setup`/,
+      );
     });
+  });
+
+  it("stops sending after Lemma rejects the key and says so at session start", async () => {
+    const fixture = extensionFixture();
+    const fetchMock = vi.fn<typeof fetch>(
+      async () => new Response("{}", { status: 401 }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    let turn = 0;
+    createLemmaPiExtension({
+      createId: () => `turn-${++turn}`,
+      readCredentials: () => credentials,
+    })(fixture.pi);
+
+    await fixture.runTurn("first");
+    await fixture.runTurn("second");
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(await pendingFiles()).toHaveLength(2);
+
+    await fixture.emit("session_start", { reason: "startup" });
+    await vi.waitFor(() => expect(fixture.warnings).toHaveLength(2));
+    expect(fixture.warnings[0]).toMatch(
+      /^Lemma stopped sending Pi traces: it rejected this plugin's key \(HTTP 401\)/,
+    );
+    expect(fixture.warnings[0]).toContain("pnpm dlx @uselemma/pi setup");
+    expect(fixture.warnings[1]).toBe(fixture.warnings[0]);
+    expect(fetchMock).toHaveBeenCalledOnce();
   });
 
   it("fails closed when setup has not stored credentials", async () => {

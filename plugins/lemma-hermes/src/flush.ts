@@ -10,11 +10,23 @@ import {
   startCodingAgentTurn,
   type CompletedCodingAgentTurn,
 } from "../../../packages/ts/tracing/src/index.js";
+import {
+  prepareFlush,
+  readSessionStartNotice,
+  stopOnRejectedCredential,
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
+import { retainedReason } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+import {
+  deliverTrace,
+} from "../../../packages/ts/tracing/src/coding-agent-delivery.js";
 
 import {
   LEMMA_HERMES_CREDENTIALS_HELP,
+  LEMMA_HERMES_SETUP_COMMAND,
   readCredentials,
   resolveDataDir,
+  writeSessionNotice,
+  type LemmaHermesCredentials,
   type StorageOptions,
 } from "./credentials.js";
 import type { HermesTurn, PendingHermesTurn } from "./types.js";
@@ -137,43 +149,73 @@ export async function flushPendingTurns(options: FlushOptions = {}): Promise<num
   try {
     const credentials = await readCredentials({ ...options, dataDir });
     if (!credentials) throw new Error(LEMMA_HERMES_CREDENTIALS_HELP);
-    const pendingDir = join(dataDir, "pending");
-    const entries = await readdir(pendingDir).catch((error: unknown) => {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw error;
-    });
-    let sent = 0;
-    for (const entry of entries.filter((name) => name.endsWith(".json")).sort()) {
-      const path = join(pendingDir, entry);
-      try {
-        const pending = JSON.parse(await readFile(path, "utf8")) as unknown;
-        if (!isPendingTurn(pending)) throw new Error("invalid pending turn");
-        if (
-          pending.apiUrl !== credentials.apiUrl ||
-          pending.projectId !== credentials.projectId
-        ) {
-          throw new Error("pending turn belongs to a different scoped credential");
-        }
-        const turn = mapHermesTurn(pending.turn);
-        const trace = codingAgentTurnTrace(turn);
-        await new Lemma({
+    try {
+      return await deliverPendingTurns(dataDir, credentials, options);
+    } finally {
+      await writeSessionNotice(
+        dataDir,
+        credentials.credentialId,
+        await readSessionStartNotice(dataDir, credentials.credentialId, {
+          harness: "Hermes",
+          setupCommand: LEMMA_HERMES_SETUP_COMMAND,
+        }),
+      );
+    }
+  } finally {
+    await releaseLock();
+  }
+}
+
+async function deliverPendingTurns(
+  dataDir: string,
+  credentials: LemmaHermesCredentials,
+  options: FlushOptions,
+): Promise<number> {
+  if ((await prepareFlush(dataDir, credentials.credentialId)) === "rejected") {
+    return 0;
+  }
+  const pendingDir = join(dataDir, "pending");
+  const entries = await readdir(pendingDir).catch((error: unknown) => {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  });
+  let sent = 0;
+  for (const entry of entries.filter((name) => name.endsWith(".json")).sort()) {
+    const path = join(pendingDir, entry);
+    try {
+      const pending = JSON.parse(await readFile(path, "utf8")) as unknown;
+      if (!isPendingTurn(pending)) throw new Error("invalid pending turn");
+      if (
+        pending.apiUrl !== credentials.apiUrl ||
+        pending.projectId !== credentials.projectId
+      ) {
+        throw new Error("pending turn belongs to a different scoped credential");
+      }
+      const trace = codingAgentTurnTrace(mapHermesTurn(pending.turn));
+      await deliverTrace(options.fetch ?? fetch, (deliveryFetch) =>
+        new Lemma({
           apiKey: credentials.accessToken,
           projectId: credentials.projectId,
           baseUrl: credentials.apiUrl,
-          fetch: options.fetch,
+          fetch: deliveryFetch,
           userAgent: PLUGIN_USER_AGENT,
         }).ingest(trace.context, {
           startedAt: new Date(trace.startedAt),
           endedAt: new Date(trace.endedAt),
-        });
-        await unlink(path);
-        sent += 1;
-      } catch {
-        options.warn?.(`Lemma Hermes retained a trace for retry (${entry}).`);
+        }),
+      );
+      await unlink(path);
+      sent += 1;
+    } catch (error) {
+      options.warn?.(
+        `Lemma Hermes retained a trace for retry (${entry}): ${retainedReason(error)}.`,
+      );
+      if (
+        await stopOnRejectedCredential(dataDir, credentials.credentialId, error)
+      ) {
+        break;
       }
     }
-    return sent;
-  } finally {
-    await releaseLock();
   }
+  return sent;
 }

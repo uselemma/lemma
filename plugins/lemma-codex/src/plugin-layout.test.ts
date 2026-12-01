@@ -18,6 +18,7 @@ describe("Codex plugin layout", () => {
     expect(Object.keys(hooks).sort()).toEqual([
       "PostToolUse",
       "PreToolUse",
+      "SessionStart",
       "UserPromptSubmit",
     ]);
     expect(hooks).not.toHaveProperty("Stop");

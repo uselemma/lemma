@@ -5,11 +5,16 @@ import {
   mkdir,
   readFile,
   rename,
+  rm,
   unlink,
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+
+import type {
+  SessionStartNotice,
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
 
 export type LemmaHermesCredentials = {
   version: 1;
@@ -35,8 +40,9 @@ type NodeLocation = {
   path: string;
 };
 
-export const LEMMA_HERMES_CREDENTIALS_HELP =
-  "Lemma Hermes credentials are missing or invalid. Run `pnpm dlx @uselemma/hermes setup` to connect or rotate the scoped credential.";
+export const LEMMA_HERMES_SETUP_COMMAND = "pnpm dlx @uselemma/hermes setup";
+
+export const LEMMA_HERMES_CREDENTIALS_HELP = `Lemma Hermes credentials are missing or invalid. Run \`${LEMMA_HERMES_SETUP_COMMAND}\` to connect or rotate the scoped credential.`;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -175,4 +181,21 @@ export async function writeDataDirLocation(
     version: 1,
     dataDir: absolute,
   } satisfies DataDirLocation);
+}
+
+/**
+ * The Python plugin logs this notice at the next turn; it cannot build it,
+ * so the delivery runtime writes it after each flush.
+ */
+export async function writeSessionNotice(
+  dataDir: string,
+  credentialId: string,
+  notice: SessionStartNotice | null,
+): Promise<void> {
+  const path = join(dataDir, "notice.json");
+  if (!notice) {
+    await rm(path, { force: true });
+    return;
+  }
+  await writeSecureJson(path, { version: 1, credentialId, ...notice });
 }

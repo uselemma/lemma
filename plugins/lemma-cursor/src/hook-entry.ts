@@ -6,6 +6,7 @@ import { fileURLToPath } from "node:url";
 import {
   cursorHookResponse,
   handleCursorHook,
+  sessionStartWarning,
   type CursorHookInput,
 } from "./hook-handler.js";
 
@@ -33,6 +34,8 @@ async function main(): Promise<void> {
     delete process.env.LEMMA_DEBUG;
     delete process.env.LEMMA_DEBUG_VERIFY;
     input = JSON.parse(await readStdin()) as CursorHookInput;
+    const warning = await sessionStartWarning(input);
+    if (warning) stderr.write(`${warning}\n`);
     const result = await handleCursorHook(input, {
       warn: (message) => stderr.write(`${message}\n`),
     });

@@ -46,6 +46,12 @@ available Cursor usage, or another model path supported by Cursor.
   transcript while preserving any tool hooks emitted during the run.
 - Network delivery runs outside the hook timeout.
 - Failed delivery remains on disk and retries on the next prompt or completion.
+- When Lemma rejects the key (HTTP 401 or 403: it was revoked, or the person
+  who approved it left the organization), delivery stops, and `sessionStart`
+  writes a warning to rerun setup to the hook's output. Setup stores a new
+  key, and delivery resumes with the queued traces. At most 200 traces wait on
+  disk; older ones are dropped, whatever kept them from being sent, and the
+  next `sessionStart` says how many.
 - Deterministic trace IDs make duplicate delivery safe.
 
 State and credentials use an OS-specific private application-data directory.

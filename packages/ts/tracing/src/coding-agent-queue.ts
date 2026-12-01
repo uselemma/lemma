@@ -3,7 +3,6 @@ import {
   chmod,
   mkdir,
   readFile,
-  readdir,
   rename,
   rm,
   stat,
@@ -16,12 +15,19 @@ import type {
   CodingAgentHarnessId,
   CompletedCodingAgentTurn,
 } from "./coding-agent";
+import {
+  isRecord,
+  pendingEntryNames,
+  prepareFlush,
+  stopOnRejectedCredential,
+} from "./coding-agent-backlog";
 
 /**
  * The pending-turn queue of the coding-agent plugins that run inside the
  * agent's process. Plugins import this module by path; it is not part of the
- * package's public API, and it imports nothing at runtime from the package,
- * so a plugin that loads the package itself bundles no second copy.
+ * package's public API, and it imports nothing at runtime from the package
+ * entry point, so a plugin that loads the package itself bundles no second
+ * copy of it.
  *
  * Each completed turn is one JSON file under `<dataDir>/pending/`, named so
  * that older turns sort first. A flush sends the files in name order under a
@@ -36,10 +42,6 @@ const FLUSH_LOCK_STALE_MS = 30_000;
 const FLUSH_LOCK_OWNER_FILE = "owner.json";
 
 type FlushLockOwner = { pid: number; id: string };
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
 
 async function readLockOwner(path: string): Promise<FlushLockOwner | null> {
   try {
@@ -127,93 +129,6 @@ export async function acquireFlushLock(
   return null;
 }
 
-/**
- * Bounds one delivery, including reading an error response's body, by the
- * time left before the flush deadline, which the SDK's per-attempt cap does
- * not know.
- */
-export function createDeliveryFetch(
-  fetchImplementation: typeof fetch,
-  remainingMilliseconds: number,
-): typeof fetch {
-  return async (request, init) => {
-    const controller = new AbortController();
-    const signal = init?.signal
-      ? AbortSignal.any([init.signal, controller.signal])
-      : controller.signal;
-    let timeout: NodeJS.Timeout | undefined;
-    const timedOut = new Promise<never>((_, reject) => {
-      timeout = setTimeout(() => {
-        controller.abort();
-        const error = new Error("Lemma trace delivery timed out");
-        error.name = "TimeoutError";
-        reject(error);
-      }, remainingMilliseconds);
-    });
-    const requestAndBody = (async () => {
-      const response = await fetchImplementation(request, { ...init, signal });
-      if (response.ok || !response.body) return response;
-      const body = await response.arrayBuffer();
-      return new Response(body, {
-        status: response.status,
-        statusText: response.statusText,
-        headers: response.headers,
-      });
-    })();
-    try {
-      return await Promise.race([requestAndBody, timedOut]);
-    } finally {
-      if (timeout) clearTimeout(timeout);
-    }
-  };
-}
-
-/**
- * A failed delivery, described without the response body, which can echo
- * request content.
- */
-export class TraceDeliveryError extends Error {
-  readonly status: number | undefined;
-
-  constructor(status: number | undefined, cause: unknown) {
-    super(
-      status !== undefined
-        ? `Lemma answered HTTP ${status}`
-        : cause instanceof Error && cause.name === "TimeoutError"
-          ? "the request to Lemma timed out"
-          : "Lemma could not be reached",
-      { cause },
-    );
-    this.name = "TraceDeliveryError";
-    this.status = status;
-  }
-
-  /** Lemma refused the credential: it was revoked or its creator left. */
-  get credentialRejected(): boolean {
-    return this.status === 401 || this.status === 403;
-  }
-}
-
-/**
- * Run one delivery through `send`, handing it a fetch that records the
- * response status, and rethrow a failure as a TraceDeliveryError.
- */
-export async function deliverTrace(
-  fetchImplementation: typeof fetch,
-  send: (deliveryFetch: typeof fetch) => Promise<void>,
-): Promise<void> {
-  let status: number | undefined;
-  try {
-    await send(async (request, init) => {
-      const response = await fetchImplementation(request, init);
-      status = response.status;
-      return response;
-    });
-  } catch (error) {
-    throw new TraceDeliveryError(status, error);
-  }
-}
-
 /** The API, project and credential a turn was captured under. */
 export type CredentialScope = {
   apiUrl: string;
@@ -272,15 +187,6 @@ export async function writePendingTurn(
   await rename(temporaryPath, path);
 }
 
-async function pendingEntryNames(dataDir: string): Promise<string[]> {
-  return readdir(join(dataDir, "pending"))
-    .then((entries) => entries.filter((name) => name.endsWith(".json")).sort())
-    .catch((error: unknown) => {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-      throw error;
-    });
-}
-
 /** Why a flush kept a queued turn for a later flush. */
 export type RetainedTurn =
   /** The file is unreadable, or not a completed turn of this harness. */
@@ -329,6 +235,12 @@ export async function flushPendingTurns<Credentials extends CredentialScope>(
     try {
       const credentials = await options.credentials();
       if (!credentials) return sent;
+      if (
+        (await prepareFlush(options.dataDir, credentials.credentialId)) ===
+        "rejected"
+      ) {
+        return sent;
+      }
       for (const name of (await pendingEntryNames(options.dataDir)).filter(
         (entry) => !attempted.has(entry),
       )) {
@@ -356,6 +268,15 @@ export async function flushPendingTurns<Credentials extends CredentialScope>(
           sent += 1;
         } catch (error) {
           options.retained(name, { kind: "failed", error });
+          if (
+            await stopOnRejectedCredential(
+              options.dataDir,
+              credentials.credentialId,
+              error,
+            )
+          ) {
+            return sent;
+          }
         }
       }
     } finally {
@@ -363,5 +284,26 @@ export async function flushPendingTurns<Credentials extends CredentialScope>(
     }
     const remaining = await pendingEntryNames(options.dataDir);
     if (!remaining.some((entry) => !attempted.has(entry))) return sent;
+  }
+}
+
+/**
+ * Why a queued trace was kept, for a retry warning. A file that fails to
+ * parse is not quoted, since the parser's message can echo its content.
+ */
+export function retainedReason(error: unknown): string {
+  if (error instanceof SyntaxError) return "the queued trace is not valid JSON";
+  return error instanceof Error ? error.message : String(error);
+}
+
+/** Why the shared flush kept a queued turn, for a retry warning. */
+export function describeRetained(reason: RetainedTurn): string {
+  switch (reason.kind) {
+    case "invalid":
+      return "it is not a valid queued trace";
+    case "otherProject":
+      return "it belongs to another Lemma project";
+    case "failed":
+      return retainedReason(reason.error);
   }
 }

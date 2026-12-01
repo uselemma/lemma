@@ -15,6 +15,7 @@ import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+
 const run = promisify(execFile);
 const directories: string[] = [];
 const pluginRoot = resolve("hermes-plugin/lemma");
@@ -256,6 +257,62 @@ os.environ["NODE"] = sys.executable`,
       15_000,
     );
   });
+
+  it(
+    "logs the runtime's notice once, and drops only after claiming them",
+    async () => {
+      const dataDir = await mkdtemp(join(tmpdir(), "lemma-hermes-notice-"));
+      directories.push(dataDir);
+      await writeFile(
+        join(dataDir, "credentials.json"),
+        JSON.stringify({
+          version: 1,
+          apiUrl: "https://dev.api.uselemma.ai",
+          projectId: "project-1",
+          credentialId: "credential-1",
+          accessToken: "secret-token",
+        }),
+      );
+      await mkdir(join(dataDir, "dropped"));
+      for (const name of ["1-aa.json", "2-bb.json"]) {
+        await writeFile(join(dataDir, "dropped", name), '{"version":1,"count":1}');
+      }
+      const script = String.raw`
+import importlib.util, json, logging, pathlib, sys
+logging.basicConfig(stream=sys.stdout, format="%(name)s|%(levelname)s|%(message)s")
+plugin_path = pathlib.Path(sys.argv[1]) / "__init__.py"
+spec = importlib.util.spec_from_file_location("lemma_plugin", plugin_path)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+data_dir = pathlib.Path(sys.argv[2])
+notices = [
+    ("rejected", "rejected:1", "credential-1", []),
+    ("rejected", "rejected:1", "credential-1", []),
+    ("dropped", "dropped:x", "credential-1", ["dropped/1-aa.json", "../credentials.json"]),
+    ("dropped", "dropped:y", "credential-1", ["dropped/1-aa.json"]),
+    ("rejected", "rejected:2", "credential-old", ["dropped/2-bb.json"]),
+]
+for kind, notice_id, credential_id, records in notices:
+    (data_dir / "notice.json").write_text(json.dumps({"version": 1, "kind": kind, "id": notice_id, "credentialId": credential_id, "message": f"notice {notice_id}", "dropRecords": records}))
+    module.on_pre_llm_call(session_id="session-1", turn_id=notice_id, user_message="Fix it")
+    print("FILES " + " ".join(sorted(path.relative_to(data_dir).as_posix() for path in data_dir.rglob("*.json"))))
+`;
+      const result = await run("python3", ["-c", script, pluginRoot, dataDir], {
+        env: { ...process.env, LEMMA_HERMES_DATA_DIR: dataDir },
+      });
+      const files = "credentials.json dropped/1-aa.json dropped/2-bb.json";
+      expect(result.stdout.trim().split(/\r?\n/)).toEqual([
+        "lemma|WARNING|notice rejected:1",
+        `FILES ${files} notice.json`,
+        `FILES ${files} notice.json`,
+        "lemma|WARNING|notice dropped:x",
+        "FILES credentials.json dropped/2-bb.json",
+        "FILES credentials.json dropped/2-bb.json",
+        "FILES credentials.json dropped/2-bb.json notice.json",
+      ]);
+    },
+    15_000,
+  );
 
   it("ships no MCP, skill, or OTLP configuration", async () => {
     const contents = await Promise.all(

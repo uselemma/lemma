@@ -36,6 +36,12 @@ issues or requests a general Lemma API key.
 - `Stop` closes the prompt with `last_assistant_message` and queues one trace.
 - Network delivery runs outside the hook timeout.
 - Failed delivery remains on disk and retries on the next prompt or completion.
+- When Lemma rejects the key (HTTP 401 or 403: it was revoked, or the person
+  who approved it left the organization), delivery stops, and each new session
+  starts with a warning to rerun setup. Setup stores a new key, and delivery
+  resumes with the queued traces. At most 200 traces wait on disk; older ones
+  are dropped, whatever kept them from being sent, and the next session start
+  says how many.
 - Deterministic trace IDs make duplicate delivery safe.
 
 State and credentials use an OS-specific private application-data directory.

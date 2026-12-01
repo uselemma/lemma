@@ -11,6 +11,12 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
+import {
+  claimSessionStartNotice,
+  readSessionStartNotice,
+  type SessionStartNotice,
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
+
 export type LemmaOpenClawCredentials = {
   version: 1;
   apiUrl: string;
@@ -151,4 +157,23 @@ export async function writeDataDirLocation(
     return;
   }
   await writeSecureJson(locationPath, { version: 1, dataDir: absolute });
+}
+
+/**
+ * The notice for the next agent run, with `claim`, which marks it shown and
+ * says whether this run should show it.
+ */
+export async function sessionStartNotice(
+  options: StorageOptions = {},
+): Promise<(SessionStartNotice & { claim: () => Promise<boolean> }) | null> {
+  const dataDir = resolveDataDir(options);
+  const credentials = await readCredentials({ ...options, dataDir });
+  if (!credentials) return null;
+  const notice = await readSessionStartNotice(dataDir, credentials.credentialId, {
+    harness: "OpenClaw",
+    setupCommand: "pnpm dlx @uselemma/openclaw setup",
+  });
+  return notice
+    ? { ...notice, claim: () => claimSessionStartNotice(dataDir, notice) }
+    : null;
 }

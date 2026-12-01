@@ -19,6 +19,7 @@ describe("Claude Code plugin layout", () => {
       "PostToolUse",
       "PostToolUseFailure",
       "PreToolUse",
+      "SessionStart",
       "Stop",
       "UserPromptSubmit",
     ]);

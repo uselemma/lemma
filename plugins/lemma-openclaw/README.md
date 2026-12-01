@@ -37,6 +37,13 @@ Trace delivery is bounded to ten seconds and runs in a detached process after
 the agent turn ends. Failed deliveries remain in the OpenClaw Lemma data
 directory for the next turn to retry and never interrupt the agent loop.
 
+When Lemma rejects the key (HTTP 401 or 403: it was revoked, or the person
+who approved it left the organization), delivery stops, and the next agent
+run logs a warning to rerun setup, once per rejection. Setup stores a new
+key, and delivery resumes with the queued traces. At most 200 traces wait on
+disk; older ones are dropped, whatever kept them from being sent, and the next
+agent run logs how many.
+
 Generated `runtime/` and `scripts/` are not committed. Build them with
 `pnpm --filter @uselemma/openclaw build` before tests or pack.
 

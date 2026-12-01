@@ -8,6 +8,14 @@ import {
   recordCodingAgentToolStart,
   startCodingAgentTurn,
 } from "../../../packages/ts/tracing/src/index.js";
+import {
+  prepareFlush,
+  hookSessionStartNotice,
+  stopOnRejectedCredential,
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
+import {
+  deliverTrace,
+} from "../../../packages/ts/tracing/src/coding-agent-delivery.js";
 
 import {
   listPendingTurns,
@@ -16,6 +24,7 @@ import {
   readPendingTurn,
   readResponse,
   readTurn,
+  removeDroppedTurn,
   removePending,
   removeResponse,
   removeTurn,
@@ -253,17 +262,40 @@ async function defaultSendTrace(input: {
   accessToken: string;
   turn: Parameters<typeof codingAgentTurnTrace>[0];
 }): Promise<void> {
-  const lemma = new Lemma({
-    apiKey: input.accessToken,
-    projectId: input.projectId,
-    baseUrl: input.apiUrl,
-    userAgent: PLUGIN_USER_AGENT,
-  });
   const trace = codingAgentTurnTrace(input.turn);
-  await lemma.ingest(trace.context, {
-    startedAt: new Date(trace.startedAt),
-    endedAt: new Date(trace.endedAt),
-  });
+  await deliverTrace(fetch, (deliveryFetch) =>
+    new Lemma({
+      apiKey: input.accessToken,
+      projectId: input.projectId,
+      baseUrl: input.apiUrl,
+      fetch: deliveryFetch,
+      userAgent: PLUGIN_USER_AGENT,
+    }).ingest(trace.context, {
+      startedAt: new Date(trace.startedAt),
+      endedAt: new Date(trace.endedAt),
+    }),
+  );
+}
+
+const SETUP_COMMAND = "node plugins/lemma-cursor/scripts/setup.mjs";
+
+/**
+ * The warning for a sessionStart while Lemma rejects the stored credential.
+ * Cursor's sessionStart output has no field shown to the user, so it goes to
+ * the hook's stderr.
+ */
+export async function sessionStartWarning(
+  input: CursorHookInput,
+  dependencies: Pick<HookHandlerDependencies, "dataDir"> = {},
+): Promise<string | null> {
+  const dataDir = resolveDataDir({ dataDir: dependencies.dataDir });
+  return hookSessionStartNotice(
+    input.hook_event_name,
+    ["sessionStart", "SessionStart"],
+    dataDir,
+    async () => (await readCredentials(dataDir))?.credentialId,
+    { harness: "Cursor", setupCommand: SETUP_COMMAND },
+  );
 }
 
 export async function flushPendingTurns(
@@ -273,6 +305,10 @@ export async function flushPendingTurns(
   return withSessionLock(dataDir, "lemma-cursor-delivery", async () => {
     const credentials = await readCredentials(dataDir);
     if (!credentials) return 0;
+    const capped = await prepareFlush(dataDir, credentials.credentialId, {
+      onDrop: (pending) => removeDroppedTurn(dataDir, pending),
+    });
+    if (capped === "rejected") return 0;
     const sendTrace = dependencies.sendTrace ?? defaultSendTrace;
     let sent = 0;
     for (const listed of await listPendingTurns(dataDir)) {
@@ -314,6 +350,11 @@ export async function flushPendingTurns(
         dependencies.warn?.(
           `Lemma Cursor retained a trace for retry (${pending.turn.traceId}): ${error instanceof Error ? error.message : String(error)}`,
         );
+        if (
+          await stopOnRejectedCredential(dataDir, credentials.credentialId, error)
+        ) {
+          break;
+        }
       }
     }
     return sent;

@@ -1,4 +1,4 @@
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm, utimes } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,7 +9,17 @@ import {
 } from "../../../packages/ts/tracing/src/index.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { flushPendingTurns, handleClaudeHook } from "./hook-handler.js";
+import {
+  MAX_PENDING_TRACES,
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
+import {
+  TraceDeliveryError,
+} from "../../../packages/ts/tracing/src/coding-agent-delivery.js";
+import {
+  flushPendingTurns,
+  handleClaudeHook,
+  hookResponse,
+} from "./hook-handler.js";
 import {
   listPendingTurns,
   queueCompletedTurn,
@@ -321,6 +331,107 @@ describe("Claude Code hook turn assembly", () => {
 
     expect(sendTrace).toHaveBeenCalledTimes(1);
     expect(await listPendingTurns(dataDir)).toEqual([]);
+  });
+
+  it("stops sending at a rejected key and warns when a session starts", async () => {
+    const dataDir = await temporaryDataDir();
+    for (const promptId of ["prompt-1", "prompt-2"]) {
+      await handleClaudeHook(
+        {
+          hook_event_name: "UserPromptSubmit",
+          session_id: "session-1",
+          prompt_id: promptId,
+          prompt: "Hello",
+        },
+        { dataDir },
+      );
+      await handleClaudeHook(
+        {
+          hook_event_name: "Stop",
+          session_id: "session-1",
+          prompt_id: promptId,
+          last_assistant_message: "Hi",
+        },
+        { dataDir },
+      );
+    }
+    const rejected = vi.fn(async () => {
+      throw new TraceDeliveryError(401, new Error("unauthorized"));
+    });
+
+    const sessionStart = { hook_event_name: "SessionStart", session_id: "session-2" };
+    expect(await hookResponse(sessionStart, { dataDir })).toEqual({});
+    expect(await flushPendingTurns({ dataDir, sendTrace: rejected })).toBe(0);
+    expect(await flushPendingTurns({ dataDir, sendTrace: rejected })).toBe(0);
+    expect(rejected).toHaveBeenCalledOnce();
+    expect((await hookResponse(sessionStart, { dataDir })).systemMessage).toMatch(
+      /^Lemma stopped sending Claude Code traces: it rejected this plugin's key \(HTTP 401\).*scripts\/setup\.mjs/,
+    );
+
+    await writeCredentials(dataDir, {
+      version: 1,
+      apiUrl: "https://api.example.test",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      credentialId: "credential-2",
+      accessToken: "lemma_ci_new",
+    });
+    const accepted = vi.fn(async () => undefined);
+    expect(await flushPendingTurns({ dataDir, sendTrace: accepted })).toBe(2);
+    expect(await hookResponse(sessionStart, { dataDir })).toEqual({});
+  });
+
+  it("removes a dropped trace's turn state when the backlog is capped", async () => {
+    const dataDir = await temporaryDataDir();
+    await handleClaudeHook(
+      {
+        hook_event_name: "UserPromptSubmit",
+        session_id: "session-1",
+        prompt_id: "prompt-oldest",
+        prompt: "Oldest",
+      },
+      { dataDir },
+    );
+    await handleClaudeHook(
+      {
+        hook_event_name: "Stop",
+        session_id: "session-1",
+        prompt_id: "prompt-oldest",
+        last_assistant_message: "Done",
+      },
+      { dataDir },
+    );
+    const [oldest] = await listPendingTurns(dataDir);
+    const past = new Date(Date.now() - 60_000);
+    await utimes(oldest.path, past, past);
+    for (let index = 0; index < MAX_PENDING_TRACES; index += 1) {
+      await queueCompletedTurn(
+        dataDir,
+        completeCodingAgentTurn(
+          startCodingAgentTurn({
+            harness: "claude-code",
+            sessionId: "session-2",
+            turnId: `prompt-${index}`,
+            prompt: "Later",
+            startedAt: "2026-11-18T10:00:00.000Z",
+          }),
+          { response: "Done", endedAt: "2026-11-18T10:00:01.000Z" },
+        ),
+        {
+          apiUrl: "https://api.example.test",
+          projectId: "10000000-0000-0000-0000-000000000001",
+        },
+      );
+    }
+    const prompts: string[] = [];
+    const sendTrace = vi.fn(async ({ turn }: { turn: CompletedCodingAgentTurn }) => {
+      prompts.push(turn.prompt);
+    });
+
+    expect(await flushPendingTurns({ dataDir, sendTrace })).toBe(
+      MAX_PENDING_TRACES,
+    );
+    expect(prompts).not.toContain("Oldest");
+    expect(await readdir(join(dataDir, "turns"))).toEqual([]);
   });
 
   it("fails open when setup has not stored credentials", async () => {
