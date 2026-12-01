@@ -195,7 +195,7 @@ describe("planning the ingest key", () => {
     ).resolves.toMatchObject({ kind: "private" });
   });
 
-  it("plans a .env that git tracks as its private file, ignoring its key, and says how to untrack it", async () => {
+  it("plans a .env that git tracks as its private file, ignoring its key, and says how to untrack it and to revoke that key", async () => {
     const directory = await tempDir();
     const env = join(directory, ".env");
     await writeFile(
@@ -208,7 +208,7 @@ describe("planning the ingest key", () => {
       gitAlways(0),
     );
     const reason = `${env} is tracked by git, so setup does not write it`;
-    const advice = `Add .env to .gitignore and run \`(cd ${shellWord(directory)} && git rm --cached .env)\` so git stops tracking it, before a key goes into it.`;
+    const advice = `Add .env to .gitignore and run \`(cd ${shellWord(directory)} && git rm --cached .env)\` so git stops tracking it, before a key goes into it. Revoke the LEMMA_API_KEY it holds under Developer → API keys in your organization settings, in case it was pushed.`;
     expect(target).toEqual({
       kind: "private",
       reason,
@@ -220,12 +220,18 @@ describe("planning the ingest key", () => {
     expect(plannedEnvNote(target, PRODUCTION)).toBe(
       `.env: ${reason}. After approval, setup saves LEMMA_API_KEY and LEMMA_PROJECT_ID to ${fallbackPath(directory)} (readable only by you) instead. ${advice}`,
     );
+    // An empty key is no key to revoke.
+    await writeFile(env, "VITE_TITLE=Support\nLEMMA_API_KEY=\n");
+    const untrackOnly = advice.slice(0, advice.indexOf(" Revoke"));
+    await expect(
+      planEnvTarget(env, fallbackPath(directory), gitAlways(0)),
+    ).resolves.toMatchObject({ kind: "private", advice: untrackOnly });
     // Deleted from the work tree but still in the index, it would come back
     // tracked on the next write.
     await rm(env);
     await expect(
       planEnvTarget(env, fallbackPath(directory), gitAlways(0)),
-    ).resolves.toMatchObject({ kind: "private", reason });
+    ).resolves.toMatchObject({ kind: "private", reason, advice: untrackOnly });
   });
 
   it("plans .env as the target outside a work tree, or without git", async () => {
