@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -10,8 +10,16 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
+  MAX_PENDING_TRACES,
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
+import {
+  TraceDeliveryError,
+} from "../../../packages/ts/tracing/src/coding-agent-delivery.js";
+import {
+  cursorHookResponse,
   flushPendingTurns,
   handleCursorHook,
+  sessionStartWarning,
   sanitizeCapturedValue,
 } from "./hook-handler.js";
 import {
@@ -105,7 +113,7 @@ describe("Cursor hook turn assembly", () => {
     );
     await handleCursorHook(
       {
-        hook_event_name: "preToolUse",
+        hook_event_name: "postToolUse",
         conversation_id: "conversation-1",
         generation_id: "generation-1",
         tool_use_id: "tool-1",
@@ -115,18 +123,6 @@ describe("Cursor hook turn assembly", () => {
           api_key: "private-api-key",
         },
         cwd: "/workspace",
-        timestamp: "2026-08-21T00:00:01.000Z",
-      },
-      { dataDir },
-    );
-    await handleCursorHook(
-      {
-        hook_event_name: "postToolUse",
-        conversation_id: "conversation-1",
-        generation_id: "generation-1",
-        tool_use_id: "tool-1",
-        tool_name: "Shell",
-        tool_input: { command: "curl example.test" },
         tool_output: JSON.stringify({
           exitCode: 0,
           stdout: "access_token=private-output-token",
@@ -191,6 +187,10 @@ describe("Cursor hook turn assembly", () => {
     expect(sent[0]?.tools[0]).toMatchObject({
       toolUseId: "tool-1",
       toolName: "Shell",
+      input: {
+        command: "curl -H 'Authorization: Bearer [REDACTED]' example.test",
+        api_key: "[REDACTED]",
+      },
       output: { exitCode: 0, stdout: "access_token=[REDACTED]" },
       startedAt: "2026-08-21T00:00:01.000Z",
       endedAt: "2026-08-21T00:00:02.000Z",
@@ -198,7 +198,7 @@ describe("Cursor hook turn assembly", () => {
     expect(await listPendingTurns(dataDir)).toEqual([]);
   });
 
-  it("derives a missing tool start from Cursor duration", async () => {
+  it("records a failed tool with its start from Cursor duration", async () => {
     const dataDir = await temporaryDataDir();
     const sent: CompletedCodingAgentTurn[] = [];
     await handleCursorHook(
@@ -256,6 +256,50 @@ describe("Cursor hook turn assembly", () => {
     });
   });
 
+  it("marks a tool start missing when Cursor omits duration", async () => {
+    const dataDir = await temporaryDataDir();
+    const sent: CompletedCodingAgentTurn[] = [];
+    for (const event of [
+      {
+        hook_event_name: "beforeSubmitPrompt",
+        prompt: "Read the README",
+        timestamp: "2026-08-21T00:00:00.000Z",
+      },
+      {
+        hook_event_name: "postToolUse",
+        tool_use_id: "tool-1",
+        tool_name: "ReadFile",
+        tool_input: { path: "README.md" },
+        tool_output: "contents",
+        timestamp: "2026-08-21T00:00:02.000Z",
+      },
+      { hook_event_name: "stop" },
+    ]) {
+      await handleCursorHook(
+        {
+          conversation_id: "conversation-1",
+          generation_id: "generation-1",
+          ...event,
+        },
+        { dataDir },
+      );
+    }
+    await flushPendingTurns({
+      dataDir,
+      sendTrace: async ({ turn }) => {
+        sent.push(turn);
+      },
+    });
+    expect(sent[0]?.tools[0]).toMatchObject({
+      toolUseId: "tool-1",
+      input: { path: "README.md" },
+      output: "contents",
+      endedAt: "2026-08-21T00:00:02.000Z",
+      startTimeMissing: true,
+    });
+    expect(sent[0]?.tools[0]?.startedAt).toBeUndefined();
+  });
+
   it("reconstructs a scripted CLI turn with tools at sessionEnd", async () => {
     const dataDir = await temporaryDataDir();
     const transcriptPath = await writeTranscript(dataDir, [
@@ -293,24 +337,14 @@ describe("Cursor hook turn assembly", () => {
 
     await handleCursorHook(
       {
-        hook_event_name: "preToolUse",
-        conversation_id: "scripted-1",
-        generation_id: "scripted-1",
-        tool_use_id: "tool-1",
-        tool_name: "ReadFile",
-        tool_input: { path: "README.md" },
-        timestamp: "2026-08-21T01:00:00.000Z",
-      },
-      { dataDir },
-    );
-    await handleCursorHook(
-      {
         hook_event_name: "postToolUse",
         conversation_id: "scripted-1",
         generation_id: "scripted-1",
         tool_use_id: "tool-1",
         tool_name: "ReadFile",
+        tool_input: { path: "README.md" },
         tool_output: "first sentence",
+        duration: 1000,
         timestamp: "2026-08-21T01:00:01.000Z",
       },
       { dataDir },
@@ -341,6 +375,7 @@ describe("Cursor hook turn assembly", () => {
     expect(sent[0]).toMatchObject({
       sessionId: "scripted-1",
       turnId: "scripted-1",
+      startedAt: "2026-08-21T01:00:00.000Z",
       prompt: "Inspect secret=[REDACTED]",
       response: "Finished with Bearer [REDACTED]",
       model: "claude-sonnet-4-6",
@@ -353,7 +388,10 @@ describe("Cursor hook turn assembly", () => {
     expect(sent[0]?.tools[0]).toMatchObject({
       toolUseId: "tool-1",
       toolName: "ReadFile",
+      input: { path: "README.md" },
       output: "first sentence",
+      startedAt: "2026-08-21T01:00:00.000Z",
+      endedAt: "2026-08-21T01:00:01.000Z",
     });
   });
 
@@ -506,6 +544,124 @@ describe("Cursor hook turn assembly", () => {
     );
     expect(result.status).toBe("ignored");
     expect(warnings.join("\n")).toContain("setup is incomplete");
+  });
+
+  it("never answers a tool-approval question", async () => {
+    const dataDir = await temporaryDataDir();
+    const preToolUse = {
+      hook_event_name: "preToolUse",
+      conversation_id: "conversation-1",
+      generation_id: "conversation-1",
+      tool_use_id: "tool-1",
+      tool_name: "Shell",
+      tool_input: { command: "rm -rf build" },
+    };
+    expect(
+      cursorHookResponse({ ...preToolUse, hook_event_name: "beforeSubmitPrompt" }),
+    ).toEqual({ continue: true });
+    for (const name of [
+      "preToolUse",
+      "PreToolUse",
+      "postToolUse",
+      "postToolUseFailure",
+      "afterAgentResponse",
+      "stop",
+      "sessionEnd",
+      "beforeShellExecution",
+      "beforeMCPExecution",
+    ]) {
+      expect(cursorHookResponse({ ...preToolUse, hook_event_name: name })).toEqual(
+        {},
+      );
+    }
+    expect(await handleCursorHook(preToolUse, { dataDir })).toEqual({
+      status: "ignored",
+    });
+  });
+
+  it("stops sending at a rejected key and warns when a session starts", async () => {
+    const dataDir = await temporaryDataDir();
+    for (const generation of ["generation-1", "generation-2"]) {
+      await handleCursorHook(
+        {
+          hook_event_name: "beforeSubmitPrompt",
+          conversation_id: "conversation-1",
+          generation_id: generation,
+          prompt: "Hello",
+        },
+        { dataDir },
+      );
+      await handleCursorHook(
+        {
+          hook_event_name: "stop",
+          conversation_id: "conversation-1",
+          generation_id: generation,
+        },
+        { dataDir },
+      );
+    }
+    const rejected = vi.fn(async () => {
+      throw new TraceDeliveryError(401, new Error("unauthorized"));
+    });
+
+    const sessionStart = {
+      hook_event_name: "sessionStart",
+      conversation_id: "conversation-2",
+    };
+    expect(await sessionStartWarning(sessionStart, { dataDir })).toBeNull();
+    expect(await flushPendingTurns({ dataDir, sendTrace: rejected })).toBe(0);
+    expect(await flushPendingTurns({ dataDir, sendTrace: rejected })).toBe(0);
+    expect(rejected).toHaveBeenCalledOnce();
+    expect(await listPendingTurns(dataDir)).toHaveLength(2);
+    expect(
+      await sessionStartWarning({ hook_event_name: "stop" }, { dataDir }),
+    ).toBeNull();
+    expect(await sessionStartWarning(sessionStart, { dataDir })).toMatch(
+      /^Lemma stopped sending Cursor traces: it rejected this plugin's key \(HTTP 401\)/,
+    );
+  });
+
+  it("removes a dropped trace's turn state when the backlog is capped", async () => {
+    const dataDir = await temporaryDataDir();
+    for (const event of [
+      { hook_event_name: "beforeSubmitPrompt", prompt: "Oldest" },
+      { hook_event_name: "afterAgentResponse", text: "Done" },
+      { hook_event_name: "stop" },
+    ]) {
+      await handleCursorHook(
+        { conversation_id: "conversation-1", generation_id: "oldest", ...event },
+        { dataDir },
+      );
+    }
+    const [oldest] = await listPendingTurns(dataDir);
+    const past = new Date(Date.now() - 60_000);
+    await utimes(oldest.path, past, past);
+    for (let index = 0; index < MAX_PENDING_TRACES; index += 1) {
+      await queueCompletedTurn(
+        dataDir,
+        completeCodingAgentTurn(
+          startCodingAgentTurn({
+            harness: "cursor",
+            sessionId: "conversation-2",
+            turnId: `generation-${index}`,
+            prompt: "Later",
+            startedAt: "2026-11-18T10:00:00.000Z",
+          }),
+          { response: "Done", endedAt: "2026-11-18T10:00:01.000Z" },
+        ),
+        {
+          apiUrl: "https://api.example.test",
+          projectId: "10000000-0000-0000-0000-000000000001",
+        },
+      );
+    }
+    const sendTrace = vi.fn(async () => undefined);
+
+    expect(await flushPendingTurns({ dataDir, sendTrace })).toBe(
+      MAX_PENDING_TRACES,
+    );
+    expect(await readdir(join(dataDir, "turns"))).toEqual([]);
+    expect(await readdir(join(dataDir, "responses"))).toEqual([]);
   });
 
   it("redacts nested sensitive values", () => {

@@ -1031,7 +1031,8 @@ class TraceHandle(TraceContext):
         )
         self._lemma = lemma
         self.started_at = _datetime_or_now(started_at)
-        self._ended = False
+        self._ended_at: datetime | None = None
+        self._sent = False
 
     def end(
         self,
@@ -1040,18 +1041,22 @@ class TraceHandle(TraceContext):
         ended_at: datetime | str | None = None,
         duration_ms: int | None = None,
     ) -> None:
-        if self._ended:
+        """Send the trace through ``ingest()``.
+
+        A failed send raises and leaves the handle open, so calling ``end()``
+        again resends it; once a send succeeds, later calls do nothing.
+        """
+        if self._sent:
             return
-        self._ended = True
         if output is not None:
             self.output(output)
         if duration_ms is not None:
             self.duration_ms = duration_ms
-        self._lemma.ingest(
-            self,
-            started_at=self.started_at,
-            ended_at=_datetime_or_now(ended_at),
-        )
+        # A retry without ``ended_at`` keeps the failed attempt's end time, so
+        # it resends the same payload.
+        self._ended_at = _datetime_or_now(ended_at or self._ended_at)
+        self._lemma.ingest(self, started_at=self.started_at, ended_at=self._ended_at)
+        self._sent = True
 
 
 class Lemma:
@@ -1217,6 +1222,17 @@ class Lemma:
             self._deliver_automatic(ctx, started_at, _now())
             raise
 
+        if inspect.isawaitable(result):
+            # The awaited work runs after trace() returns, so sending now would
+            # deliver an empty trace and drop every span recorded later.
+            # Closing the coroutine suppresses the "coroutine was never
+            # awaited" RuntimeWarning that would follow this error.
+            if inspect.iscoroutine(result):
+                result.close()
+            raise TypeError(
+                "uselemma-tracing: trace() got an async callback; "
+                "use await lemma.async_trace(...) instead"
+            )
         if ctx.output_value is None:
             ctx.output(result)
         # Automatic delivery is outside the agent's ``try``: a transport
@@ -1351,6 +1367,22 @@ class Lemma:
         # awaited pool rather than the loop or the host's default executor.
         await off_loop.run_awaited(
             lambda: self._deliver_automatic(ctx, started_at, ended_at), ctx.id
+        )
+
+    def _deliver_automatic_until_deadline(
+        self,
+        ctx: TraceContext,
+        started_at: datetime,
+        ended_at: datetime,
+        timeout: float,
+    ) -> None:
+        """Automatic delivery for a sync caller on a loop thread that must not
+        return before its trace is sent: blocks up to ``timeout`` seconds, as
+        ``off_loop.run_until_deadline`` does."""
+        off_loop.run_until_deadline(
+            lambda: self._deliver_automatic(ctx, started_at, ended_at),
+            ctx.id,
+            timeout,
         )
 
     def _deliver_automatic_without_blocking_loop(

@@ -1,13 +1,13 @@
 {
   "version": 1,
   "hooks": {
-    "beforeSubmitPrompt": [
+    "sessionStart": [
       {
         "command": "node \"${CURSOR_PLUGIN_ROOT}/runtime/hook.mjs\"",
         "timeout": 5
       }
     ],
-    "preToolUse": [
+    "beforeSubmitPrompt": [
       {
         "command": "node \"${CURSOR_PLUGIN_ROOT}/runtime/hook.mjs\"",
         "timeout": 5

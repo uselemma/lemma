@@ -34,8 +34,22 @@ issues or requests a general Lemma API key.
 - `UserPromptSubmit` stages the prompt until Claude exposes its `prompt_id`.
 - `PreToolUse` and `PostToolUse` correlate tool context by `tool_use_id`.
 - `Stop` closes the prompt with `last_assistant_message` and queues one trace.
+- Claude Code runs Stop hooks in parallel, so another Stop hook can make
+  Claude continue the same prompt after Lemma's `Stop` has closed it. Tool
+  events from the continuation reopen the prompt, and the `Stop` that ends it
+  (`stop_hook_active: true`) queues the extended trace with its final response
+  under the same trace ID, with each response as its own response span. A
+  trace sent before the continuation gains the later tool calls and
+  responses; Lemma keeps spans it already stored, so its output and end time
+  stay as first sent. Turn state is removed a day after its last write.
 - Network delivery runs outside the hook timeout.
 - Failed delivery remains on disk and retries on the next prompt or completion.
+- When Lemma rejects the key (HTTP 401 or 403: it was revoked, or the person
+  who approved it left the organization), delivery stops, and each new session
+  starts with a warning to rerun setup. Setup stores a new key, and delivery
+  resumes with the queued traces. At most 200 traces wait on disk; older ones
+  are dropped, whatever kept them from being sent, and the next session start
+  says how many.
 - Deterministic trace IDs make duplicate delivery safe.
 
 State and credentials use an OS-specific private application-data directory.

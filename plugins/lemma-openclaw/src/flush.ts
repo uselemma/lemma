@@ -19,6 +19,14 @@ import {
   startCodingAgentTurn,
   type CompletedCodingAgentTurn,
 } from "../../../packages/ts/tracing/src/index.js";
+import {
+  prepareFlush,
+  stopOnRejectedCredential,
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
+import { retainedReason } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+import {
+  deliverTrace,
+} from "../../../packages/ts/tracing/src/coding-agent-delivery.js";
 
 import {
   LEMMA_OPENCLAW_CREDENTIALS_HELP,
@@ -205,6 +213,11 @@ export async function flushPendingTurns(
     try {
       const credentials = await readCredentials({ ...options, dataDir });
       if (!credentials) throw new Error(LEMMA_OPENCLAW_CREDENTIALS_HELP);
+      if (
+        (await prepareFlush(dataDir, credentials.credentialId)) === "rejected"
+      ) {
+        return sent;
+      }
       const pendingDir = join(dataDir, "pending");
       for (const entry of (await pendingEntryNames(dataDir)).filter(
         (name) => !attemptedEntries.has(name),
@@ -221,20 +234,33 @@ export async function flushPendingTurns(
             throw new Error("pending turn belongs to a different scoped credential");
           }
           const trace = codingAgentTurnTrace(mapOpenClawTurn(pending.turn));
-          await new Lemma({
-            apiKey: credentials.accessToken,
-            projectId: credentials.projectId,
-            baseUrl: credentials.apiUrl,
-            fetch: options.fetch,
-            userAgent: PLUGIN_USER_AGENT,
-          }).ingest(trace.context, {
-            startedAt: new Date(trace.startedAt),
-            endedAt: new Date(trace.endedAt),
-          });
+          await deliverTrace(options.fetch ?? fetch, (deliveryFetch) =>
+            new Lemma({
+              apiKey: credentials.accessToken,
+              projectId: credentials.projectId,
+              baseUrl: credentials.apiUrl,
+              fetch: deliveryFetch,
+              userAgent: PLUGIN_USER_AGENT,
+            }).ingest(trace.context, {
+              startedAt: new Date(trace.startedAt),
+              endedAt: new Date(trace.endedAt),
+            }),
+          );
           await unlink(path);
           sent += 1;
-        } catch {
-          options.warn?.(`Lemma OpenClaw retained a trace for retry (${entry}).`);
+        } catch (error) {
+          options.warn?.(
+            `Lemma OpenClaw retained a trace for retry (${entry}): ${retainedReason(error)}.`,
+          );
+          if (
+            await stopOnRejectedCredential(
+              dataDir,
+              credentials.credentialId,
+              error,
+            )
+          ) {
+            return sent;
+          }
         }
       }
     } finally {

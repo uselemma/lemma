@@ -185,7 +185,19 @@ await lemma.ingest(context, { startedAt });
 
 `ingest()` is not an incremental merge API: omitted root fields do not preserve prior values, and after Lemma processes the trace once, a later re-delivery does not re-run issue extraction (occasional late child spans may still append to the tree for display). Retries of the same complete payload are safe — already-stored span IDs are skipped — so a failed send can be retried as-is. It throws on a non-2xx response and never mutates the trace's status.
 
-Automatic delivery (`trace(options, fn)` and `TraceHandle.end()`) fails open so it cannot fail the caller's application. Each send times out after 10 seconds. A network error, timeout, 408, 429, or 5xx is retried twice with backoff; when every attempt fails, or Lemma rejects the trace with another 4xx, the trace is dropped with a `console.warn`. The first drop names the trace ID and the reason; drops in the minute after a warning are counted, the next warning says how many, and `LEMMA_DEBUG=1` logs each one. Framework integrations that close through `end()` inherit this. `trace(options, fn)` waits for delivery, retries included, before it returns; if your own timeout ends the call while delivery runs, that call's result is lost, though the trace is still delivered. Use `ingest()` when you need a failed send to throw so you can retry: it sends once and does not retry.
+Automatic delivery (`trace(options, fn)` and `TraceHandle.end()`) fails open so it cannot fail the caller's application. A request can wait on `TraceHandle.end()` and on `trace(options, fn)` when `fn` doesn't return a stream, so each of their sends times out after 4 seconds and delivery stops after 10 seconds in total, backoff included. A callback trace held open by its returned stream, and a trace a framework integration starts itself, are sent after the run, so each of their sends times out after 10 seconds. A handle you pass to an integration keeps the shorter budget. A network error, timeout, 408, 429, or 5xx is retried twice with backoff; when every attempt fails, or Lemma rejects the trace with another 4xx, the trace is dropped with a `console.warn`. The first drop names the trace ID and the reason; drops in the minute after a warning are counted, the next warning says how many, and `LEMMA_DEBUG=1` logs each one. Framework integrations inherit the retry and drop behavior. `trace(options, fn)` waits for delivery, retries included, before it returns, unless `fn` returns a plain `ReadableStream` or a native async generator: then it returns a wrapper of the same type at once and sends the trace when the stream ends; if your own timeout ends the call while delivery runs, that call's result is lost, though the trace is still delivered. Use `ingest()` when you need a failed send to throw so you can retry: it sends once and does not retry. When Lemma rejects the trace, it throws an `IngestError` with the HTTP `status`, the response `body`, and `retryable` (`true` for 408, 429 and 5xx); a network error or timeout is thrown as it is.
+
+## Serverless and edge runtimes
+
+A runtime that stops once the response is sent can cut a trace's delivery short. Once your traces have ended, pass `lemma.flush()` to its `waitUntil()`, call it inside `after()`, or await it last: it waits until every trace the client has started sending is delivered or dropped, including a callback trace held open by a returned plain `ReadableStream` or native async generator, and never rejects.
+
+```typescript
+ctx.waitUntil(lemma.flush()); // Cloudflare Workers
+after(() => lemma.flush()); // Next.js, `after` from "next/server"
+await lemma.flush(); // AWS Lambda, last thing before returning
+```
+
+See [Send traces from serverless and edge runtimes](https://docs.uselemma.ai/tracing/instrumentation/serverless-and-edge).
 
 ## Cross-process turns
 
@@ -210,7 +222,7 @@ await e2b.run({
 for (const event of e2b.events) turn.apply(event);
 
 sandbox.end();
-await turn.end({ output }); // strict ingest: retry the same payload on failure
+await turn.end({ output }); // strict: a failed send throws (an IngestError when Lemma rejects it); call end() again to retry
 ```
 
 In the child process, do not construct `Lemma` and do not call `/traces/ingest`:
@@ -281,7 +293,7 @@ treated as execution errors unless the harness reports an error.
 
 ## Vercel AI SDK
 
-Pass a fresh `vercelAI()` to the AI SDK telemetry integrations option for each operation. The integration creates and closes the Lemma trace for the AI SDK run, puts the current user turn on the root, promotes `threadId` / `userId` from metadata, and records model calls and tool executions as child spans. AI SDK v7 uses `telemetry`; AI SDK v6 uses `experimental_telemetry`. AI SDK v7 has no `telemetry.metadata`, so pass `threadId` / `userId` to `vercelAI({ metadata })`.
+Pass `vercelAI()` to the AI SDK telemetry integrations option. The integration creates and closes one Lemma trace per AI SDK run, puts the current user turn on the root, promotes `threadId` / `userId` from metadata, and records model calls and tool executions as child spans. AI SDK v7 uses `telemetry`; AI SDK v6 uses `experimental_telemetry`. AI SDK v7 has no `telemetry.metadata`, so pass `threadId` / `userId` to `vercelAI({ metadata })`.
 
 ```typescript
 import { generateText } from "ai";
@@ -305,11 +317,9 @@ try {
       integrations: [lemmaTelemetry],
     },
   });
-  await lemmaTelemetry.flush();
   return result.text;
-} catch (error) {
-  await lemmaTelemetry.fail(error);
-  throw error;
+} finally {
+  await lemmaTelemetry.flush();
 }
 ```
 
@@ -334,7 +344,9 @@ Use `telemetry.functionId` / `experimental_telemetry.functionId` for the agent n
 
 Prompts, tool inputs, outputs, model output text, and error messages are always recorded.
 
-Call `fail(error)` when the AI SDK call throws before a terminal callback, then `flush()` to send the trace. Do not share one integration across concurrent AI SDK operations.
+AI SDK v7 reports failed calls (`onError`) and stopped streams (`onAbort`) to the integration. On AI SDK v6, call `fail(error)` when the call throws, then `flush()` to send the trace. A run the caller stops through `abortSignal` is sent as a normal trace with `cancelled: true` in its metadata, not as an error; a `TimeoutError` is sent as an error. On AI SDK v6 the integration listens to that signal.
+
+On AI SDK v7 one integration can serve concurrent calls, since each call's events carry its call ID; create one per request when its `metadata` holds that request's `threadId` / `userId`. AI SDK v6 sends no call ID, so create one integration per concurrent v6 call.
 
 For advanced cases, you can still attach to an existing trace by passing `vercelAI({ trace })` or by calling AI SDK inside a `lemma.trace()` callback. When you pass a trace handle, the integration ends it from the AI SDK terminal callback: `onEnd` in AI SDK v7 and `onFinish` in AI SDK v6. When you use the callback form of `lemma.trace()`, the callback owns trace closure.
 

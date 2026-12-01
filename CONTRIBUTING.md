@@ -31,6 +31,7 @@ Changes to packages (`packages/`, `plugins/`) and skills (`skills/`) follow [Sem
 | `packages/ts/tracing` | `package.json` and `src/version.ts` |
 | `packages/ts/setup` | `package.json` |
 | `packages/py/tracing` | `pyproject.toml` and `uv.lock` |
+| `packages/go/tracing` | `Version` in `version.go` |
 | `plugins/lemma-*` | `package.json`, and the harness manifest where one exists (`.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `.cursor-plugin/plugin.json`, `hermes-plugin/lemma/plugin.yaml`) |
 | `skills/<name>` | `SKILL.md` `metadata.version` |
 
@@ -45,6 +46,7 @@ Package publishing is driven by package version changes on `main`.
 - Changes to `packages/ts/tracing/package.json` publish `@uselemma/tracing` on npm when the version is not already present.
 - Changes to `packages/ts/setup/package.json` publish `@uselemma/setup` on npm when the version is not already present.
 - Changes to `packages/py/tracing/pyproject.toml` publish `uselemma-tracing` on PyPI when the version is not already present.
+- The Go module in `packages/go/tracing` has no publish workflow. After a `Version` bump in `version.go` is on `main`, a maintainer tags that commit `packages/go/tracing/v<Version>` and pushes the tag; the Go module proxy serves it from the tag.
 - Changes to `plugins/lemma-pi/package.json`, `plugins/lemma-hermes/package.json`, `plugins/lemma-openclaw/package.json`, or `plugins/lemma-opencode/package.json` publish `@uselemma/pi`, `@uselemma/hermes`, `@uselemma/openclaw`, or `@uselemma/opencode` on npm when the version is not already present.
 
 Private plugins (`lemma-codex`, `lemma-cursor`, `lemma-claude-code`) still bump SemVer; they are not npm-published.
@@ -97,6 +99,13 @@ runtime union as `Optional[...]` / `Union[...]` or an `isinstance` tuple.
 Framework test modules that need Python 3.10+ are listed in `collect_ignore` in
 `packages/py/tracing/tests/conftest.py`.
 
+Go SDK (standard library only; needs Go 1.21 or later):
+
+```bash
+cd packages/go/tracing
+gofmt -l . && go vet ./... && go test ./... -race
+```
+
 Setup command:
 
 ```bash
@@ -106,6 +115,15 @@ pnpm --filter @uselemma/setup build
 ```
 
 Plugin packages use `pnpm --filter <package> type-check`, `test`, and `build`. Examples: `@uselemma/codex-plugin`, `@uselemma/opencode`, `@uselemma/pi`. See each plugin README.
+
+Tests never reach the network. The vitest setup of every TypeScript package (`test-support/vitest.setup.ts`) and the Python suite (`packages/py/tracing/tests/network_guard.py`) set `LEMMA_BASE_URL` to `http://127.0.0.1:9`, and block every connection to a host other than localhost and every request to that URL. The test that made the request fails, even when the SDK swallows the error. Stub the transport or `fetch`, or serve the test from a local server. A request sent after its test ended fails whichever test runs then. The guard doesn't reach child processes, which inherit only `LEMMA_BASE_URL`, or the `node --test` scripts, so those stub their transport themselves.
+
+Skills: every Lemma MCP tool a skill names in backticks, every `operation_id` example with its `input` keys, and every backticked route outside code blocks, written with its method as in `GET /projects/{project_id}/analytics` and with its query parameters, must match an operation in production's public [OpenAPI document](https://api.uselemma.ai/openapi.json). A GET operation's `fields` values aren't checked, since the document declares them as one string. CI checks this on each change to `skills/` and weekly, and warns instead of failing when the document can't be read:
+
+```bash
+node --test scripts/check-skill-mcp-tools.test.mjs
+node scripts/check-skill-mcp-tools.mjs
+```
 
 If you edit Mintlify docs, validate the config:
 

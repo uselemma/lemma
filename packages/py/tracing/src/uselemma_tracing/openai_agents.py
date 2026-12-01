@@ -1,10 +1,14 @@
 from __future__ import annotations
 
+import functools
+import importlib
+import inspect
 import json
 import sys
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime
+from types import CodeType
 from typing import Any
 
 from .client import Lemma, SpanHandle, TraceContext, _datetime_or_now, _duration_ms, _now
@@ -26,6 +30,10 @@ from .payload import lookup_id
 from .reply_text import generation_output
 from .serialize import dumps_json
 from .tool_result import tool_result_error
+
+# How long ``Runner.run_sync`` waits for its trace's delivery: one delivery's
+# worst case, the deadline a flush waits.
+RUN_SYNC_DELIVERY_WAIT_SECONDS = off_loop.OFF_LOOP_DRAIN_DEADLINE_SECONDS
 
 _LIVE_SPAN_DATA_KEYS = (
     "type",
@@ -230,6 +238,46 @@ def _span_input(data: dict[str, Any]) -> Any:
     return _parse_maybe_json(data.get("input") if data.get("input") is not None else data.get("_input"))
 
 
+@functools.cache
+def _run_sync_codes() -> frozenset[CodeType]:
+    try:
+        run = importlib.import_module("agents.run")
+    except ImportError:
+        return frozenset()
+    # Each entry point is looked up on its own and skipped when the SDK
+    # reshapes it, so a change falls back to the hand-off instead of raising
+    # in on_trace_end and losing every trace.
+    methods = (
+        getattr(getattr(run, name, None), "run_sync", None)
+        for name in ("Runner", "AgentRunner")
+    )
+    codes = (
+        getattr(inspect.unwrap(method), "__code__", None)
+        for method in methods
+        if method is not None
+    )
+    return frozenset(code for code in codes if code is not None)
+
+
+def _called_from_run_sync() -> bool:
+    """Whether this thread is inside the Agents SDK's ``run_sync``.
+
+    ``run_sync`` drives an event loop on the caller's thread, so trace hooks
+    see a running loop there just as they do under ``await Runner.run``; only
+    the call stack tells the two apart. Wrapping ``run_sync`` to set a flag
+    instead would patch the SDK for every caller and add a frame that keeps
+    the run's input alive in a redacted error's traceback, which ``run_sync``
+    deliberately clears.
+    """
+    codes = _run_sync_codes()
+    frame = inspect.currentframe()
+    while frame is not None:
+        if frame.f_code in codes:
+            return True
+        frame = frame.f_back
+    return False
+
+
 class LemmaOpenAIAgentsProcessor:
     def __init__(
         self,
@@ -277,7 +325,16 @@ class LemmaOpenAIAgentsProcessor:
                 _get(trace, "metadata"),
             )
             finalized = self._finalize(trace_id, stored)
-        if finalized is not None:
+        if finalized is None:
+            return
+        if _called_from_run_sync():
+            # run_sync returns to sync code, such as a Lambda handler or an RQ
+            # job, that can freeze or exit right after. The loop is run_sync's
+            # own, so blocking it holds up only run_sync's return.
+            self.lemma._deliver_automatic_until_deadline(
+                *finalized, RUN_SYNC_DELIVERY_WAIT_SECONDS
+            )
+        else:
             self.lemma._deliver_automatic_without_blocking_loop(*finalized)
 
     def on_span_start(self, span: Any) -> None:

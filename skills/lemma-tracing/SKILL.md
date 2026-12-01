@@ -67,6 +67,7 @@ Use docs in this order:
    - Step-by-step agent instrumentation: `https://docs.uselemma.ai/tracing/instrumentation/instrument-an-agent.md`
    - Traces and handles: `https://docs.uselemma.ai/tracing/instrumentation/traces.md`
    - Cross-process turns: `https://docs.uselemma.ai/tracing/instrumentation/cross-process-turns.md`
+   - Serverless and edge runtimes (Workers, Durable Objects, Next.js, Vercel, Lambda): `https://docs.uselemma.ai/tracing/instrumentation/serverless-and-edge.md`
    - Generations: `https://docs.uselemma.ai/tracing/instrumentation/generations.md`
    - Tool calls: `https://docs.uselemma.ai/tracing/instrumentation/tool-calls.md`
    - Spans: `https://docs.uselemma.ai/tracing/instrumentation/spans.md`
@@ -119,6 +120,12 @@ Ask one focused clarification question only when the agent boundary or finalizat
 - Use `startSpan`, `startTool`, and `startGeneration` when you need a handle before the work finishes.
 - Use `traceId` and `parentSpanId` for detached recording by ID in the **same** process.
 - For a host and sandbox that are one user turn, use `startTurn` / `attachTurn` / `apply` (Python `start_turn` / `attach_turn`). The child records a journal with no API key; the host `ingest()`s once.
+- On a TypeScript serverless or edge runtime, pass `lemma.flush()` to the runtime so delivery outlives the response: `ctx.waitUntil(lemma.flush())` on Cloudflare Workers, `after(() => lemma.flush())` in Next.js, `waitUntil(lemma.flush())` from `@vercel/functions`, and `await lemma.flush()` last in an AWS Lambda handler. Call it after the traces end (or inside `after()`): it waits for sends in flight and for callback traces held open by a returned plain `ReadableStream` or native async generator, not for handles nobody has ended. Call an integration's flush (`lemmaTelemetry.flush()`, `processor.forceFlush()`, `lemmaHandler.flush()`) once the response is complete: each waits only for finished runs, so one called earlier finds nothing to wait for. For a streamed response on Workers or Vercel Functions, pipe the body through a `TransformStream` and flush when the pipe settles (`pipeTo(writable).then(flush, flush)`). See [Send traces from serverless and edge runtimes](https://docs.uselemma.ai/tracing/instrumentation/serverless-and-edge.md).
+- On Cloudflare Workers and Durable Objects (TypeScript), also:
+  - Node.js compatibility is required (a compatibility date of 2024-09-23 or later, plus the `nodejs_compat` flag when the compatibility date is before 2026-08-04).
+  - Build the client from the handler's `env` bindings, not `process.env`. Up to `@uselemma/tracing` 7.14.0, also pass `fetch: (input, init) => fetch(input, init)`, or the SDK drops every trace with `Illegal invocation`.
+  - For a Durable Object run that outlives its request, store each step with a stable span `id` and the run's start and end times, then `ingest()` once in the alarm that finishes it.
+  - Verify from the Worker (`wrangler dev`), never from a Node test or script.
 - Prefer native contract props such as `toolParameters`, `llmInputMessages`, `llmInvocationParameters`, and `model`; use raw `attributes` only as an escape hatch.
 - Redact secrets and sensitive payloads before recording inputs or outputs.
 

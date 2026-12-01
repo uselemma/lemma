@@ -8,6 +8,14 @@ import {
   recordCodingAgentToolStart,
   startCodingAgentTurn,
 } from "../../../packages/ts/tracing/src/index.js";
+import {
+  prepareFlush,
+  hookSessionStartNotice,
+  stopOnRejectedCredential,
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
+import {
+  deliverTrace,
+} from "../../../packages/ts/tracing/src/coding-agent-delivery.js";
 
 import {
   listPendingTurns,
@@ -16,6 +24,7 @@ import {
   readPendingTurn,
   readResponse,
   readTurn,
+  removeDroppedTurn,
   removePending,
   removeResponse,
   removeTurn,
@@ -28,7 +37,6 @@ import { PLUGIN_USER_AGENT } from "./user-agent.js";
 
 type CursorEventName =
   | "beforeSubmitPrompt"
-  | "preToolUse"
   | "postToolUse"
   | "postToolUseFailure"
   | "afterAgentResponse"
@@ -80,9 +88,6 @@ function eventName(input: CursorHookInput): CursorEventName | null {
     case "beforeSubmitPrompt":
     case "UserPromptSubmit":
       return "beforeSubmitPrompt";
-    case "preToolUse":
-    case "PreToolUse":
-      return "preToolUse";
     case "postToolUse":
     case "PostToolUse":
       return "postToolUse";
@@ -101,6 +106,16 @@ function eventName(input: CursorHookInput): CursorEventName | null {
     default:
       return null;
   }
+}
+
+/**
+ * Cursor merges every hook's `permission` answer into the tool-approval
+ * decision, so an observer registers no permission hook and never answers one.
+ */
+export function cursorHookResponse(
+  input: CursorHookInput,
+): { continue: true } | Record<string, never> {
+  return eventName(input) === "beforeSubmitPrompt" ? { continue: true } : {};
 }
 
 function eventTimestamp(input: CursorHookInput, now: () => Date): string {
@@ -247,17 +262,40 @@ async function defaultSendTrace(input: {
   accessToken: string;
   turn: Parameters<typeof codingAgentTurnTrace>[0];
 }): Promise<void> {
-  const lemma = new Lemma({
-    apiKey: input.accessToken,
-    projectId: input.projectId,
-    baseUrl: input.apiUrl,
-    userAgent: PLUGIN_USER_AGENT,
-  });
   const trace = codingAgentTurnTrace(input.turn);
-  await lemma.ingest(trace.context, {
-    startedAt: new Date(trace.startedAt),
-    endedAt: new Date(trace.endedAt),
-  });
+  await deliverTrace(fetch, (deliveryFetch) =>
+    new Lemma({
+      apiKey: input.accessToken,
+      projectId: input.projectId,
+      baseUrl: input.apiUrl,
+      fetch: deliveryFetch,
+      userAgent: PLUGIN_USER_AGENT,
+    }).ingest(trace.context, {
+      startedAt: new Date(trace.startedAt),
+      endedAt: new Date(trace.endedAt),
+    }),
+  );
+}
+
+const SETUP_COMMAND = "node plugins/lemma-cursor/scripts/setup.mjs";
+
+/**
+ * The warning for a sessionStart while Lemma rejects the stored credential.
+ * Cursor's sessionStart output has no field shown to the user, so it goes to
+ * the hook's stderr.
+ */
+export async function sessionStartWarning(
+  input: CursorHookInput,
+  dependencies: Pick<HookHandlerDependencies, "dataDir"> = {},
+): Promise<string | null> {
+  const dataDir = resolveDataDir({ dataDir: dependencies.dataDir });
+  return hookSessionStartNotice(
+    input.hook_event_name,
+    ["sessionStart", "SessionStart"],
+    dataDir,
+    async () => (await readCredentials(dataDir))?.credentialId,
+    { harness: "Cursor", setupCommand: SETUP_COMMAND },
+  );
 }
 
 export async function flushPendingTurns(
@@ -267,6 +305,10 @@ export async function flushPendingTurns(
   return withSessionLock(dataDir, "lemma-cursor-delivery", async () => {
     const credentials = await readCredentials(dataDir);
     if (!credentials) return 0;
+    const capped = await prepareFlush(dataDir, credentials.credentialId, {
+      onDrop: (pending) => removeDroppedTurn(dataDir, pending),
+    });
+    if (capped === "rejected") return 0;
     const sendTrace = dependencies.sendTrace ?? defaultSendTrace;
     let sent = 0;
     for (const listed of await listPendingTurns(dataDir)) {
@@ -308,6 +350,11 @@ export async function flushPendingTurns(
         dependencies.warn?.(
           `Lemma Cursor retained a trace for retry (${pending.turn.traceId}): ${error instanceof Error ? error.message : String(error)}`,
         );
+        if (
+          await stopOnRejectedCredential(dataDir, credentials.credentialId, error)
+        ) {
+          break;
+        }
       }
     }
     return sent;
@@ -350,12 +397,22 @@ export async function handleCursorHook(
     return { status: "recorded", event };
   }
 
-  if (event === "preToolUse") {
+  if (event === "postToolUse" || event === "postToolUseFailure") {
     const toolUseId = stringField(input, "tool_use_id");
     const toolName = stringField(input, "tool_name");
     if (!toolUseId || !toolName) return { status: "ignored" };
     await withSessionLock(dataDir, sessionId, async () => {
+      const endedAt = eventTimestamp(input, now);
+      const duration = numberField(input, "duration");
+      const startedAt =
+        duration === undefined
+          ? undefined
+          : new Date(Date.parse(endedAt) - duration).toISOString();
+      const toolInput = sanitizeCapturedValue(input.tool_input);
       let turn = await readTurn(dataDir, sessionId, turnId);
+      // Scripted `cursor agent --print` sessions emit no beforeSubmitPrompt,
+      // and their generation ID equals the conversation ID; sessionEnd fills
+      // the prompt from the transcript.
       if (!turn && sessionId === turnId) {
         const model = modelName(input);
         turn = startCodingAgentTurn({
@@ -364,50 +421,27 @@ export async function handleCursorHook(
           turnId,
           generationId: turnId,
           prompt: "",
-          startedAt: eventTimestamp(input, now),
+          startedAt: startedAt ?? endedAt,
           model,
           provider: providerForModel(model),
           metadata: turnMetadata(input),
         });
       }
       if (!turn || turn.status !== "open") return;
+      const started = startedAt
+        ? recordCodingAgentToolStart(turn, {
+            toolUseId,
+            toolName,
+            input: toolInput,
+            startedAt,
+          })
+        : turn;
       await writeTurn(
         dataDir,
-        recordCodingAgentToolStart(turn, {
+        recordCodingAgentToolResult(started, {
           toolUseId,
           toolName,
-          input: sanitizeCapturedValue(input.tool_input),
-          startedAt: eventTimestamp(input, now),
-        }),
-      );
-    });
-    return { status: "recorded", event };
-  }
-
-  if (event === "postToolUse" || event === "postToolUseFailure") {
-    const toolUseId = stringField(input, "tool_use_id");
-    const toolName = stringField(input, "tool_name");
-    if (!toolUseId || !toolName) return { status: "ignored" };
-    await withSessionLock(dataDir, sessionId, async () => {
-      const turn = await readTurn(dataDir, sessionId, turnId);
-      if (!turn || turn.status !== "open") return;
-      const endedAt = eventTimestamp(input, now);
-      const duration = numberField(input, "duration");
-      let next = turn;
-      if (!turn.tools.some((tool) => tool.toolUseId === toolUseId) && duration) {
-        next = recordCodingAgentToolStart(next, {
-          toolUseId,
-          toolName,
-          input: sanitizeCapturedValue(input.tool_input),
-          startedAt: new Date(Date.parse(endedAt) - duration).toISOString(),
-        });
-      }
-      await writeTurn(
-        dataDir,
-        recordCodingAgentToolResult(next, {
-          toolUseId,
-          toolName,
-          input: sanitizeCapturedValue(input.tool_input),
+          input: toolInput,
           output:
             event === "postToolUse"
               ? parsedToolOutput(input.tool_output)

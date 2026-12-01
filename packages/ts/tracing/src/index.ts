@@ -46,6 +46,7 @@ export {
   recordCodingAgentToolResult,
   recordCodingAgentToolStart,
   startCodingAgentTurn,
+  type CodingAgentEarlierResponse,
   type CodingAgentHarnessId,
   type CodingAgentToolCall,
   type CodingAgentToolResult,
@@ -57,6 +58,7 @@ export {
   type OpenCodingAgentTurn,
   type StartCodingAgentTurnOptions,
 } from "./coding-agent";
+export { IngestError } from "./delivery";
 export { normalizeRelease, RELEASE_MAX_LENGTH } from "./release";
 export {
   disableDebugMode,

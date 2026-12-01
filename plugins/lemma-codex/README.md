@@ -32,7 +32,7 @@ No general Lemma API key is issued. If `notify` is already configured, Lemma
 forwards every notification to the existing command.
 
 Codex treats hook commands as executable code. On first use, review and trust
-the three Lemma hooks in `/hooks`. This local trust step is separate from any
+the four Lemma hooks in `/hooks`. This local trust step is separate from any
 future public plugin-catalog review.
 
 ## Delivery behavior
@@ -44,6 +44,12 @@ future public plugin-catalog review.
 - Transcript repair and network delivery run outside hook timeouts.
 - A failed delivery stays on disk and retries on the next prompt or completed
   turn.
+- When Lemma rejects the key (HTTP 401 or 403: it was revoked, or the person
+  who approved it left the organization), delivery stops, and `SessionStart`
+  warns at each new session to rerun setup. Setup stores a new key, and
+  delivery resumes with the queued traces. At most 200 traces wait on disk;
+  older ones are dropped, whatever kept them from being sent, and the next
+  `SessionStart` says how many.
 - Duplicate delivery is safe because trace and span IDs remain stable.
 - Explicit subagent events are ignored in v1.
 

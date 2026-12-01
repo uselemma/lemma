@@ -1,7 +1,14 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { captureWarnings, jsonBody, withFakeTimers } from "../test-helpers";
+import {
+  captureWarnings,
+  ingestFetchMock,
+  jsonBody,
+  LEMMA_PROJECT_ID,
+  timed,
+  withFakeTimers,
+} from "../test-helpers";
 import { Lemma, TraceContext } from "./client";
-import { INGEST_MAX_ATTEMPTS } from "./delivery";
+import { INGEST_MAX_ATTEMPTS, INGEST_REQUEST_TIMEOUT_MS } from "./delivery";
 import { disableDebugMode, enableDebugMode } from "./debug-mode";
 
 describe("Lemma", () => {
@@ -91,6 +98,102 @@ describe("Lemma", () => {
         },
       },
     ]);
+  });
+
+  describe("callback trace root output", () => {
+    function outputClient() {
+      const fetchMock = ingestFetchMock();
+      const lemma = new Lemma({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+      const sentOutput = () => jsonBody(fetchMock.mock.calls[0]).trace.output;
+      return { lemma, sentOutput };
+    }
+
+    it("keeps trace.output() over a different return value", async () => {
+      const { lemma, sentOutput } = outputClient();
+
+      const result = await lemma.trace("support-agent", async (trace) => {
+        trace.output("final answer");
+        return { messageId: 42 };
+      });
+
+      expect(result).toEqual({ messageId: 42 });
+      expect(sentOutput()).toBe("final answer");
+    });
+
+    it("keeps trace.output() when the callback returns nothing", async () => {
+      const { lemma, sentOutput } = outputClient();
+
+      await lemma.trace("support-agent", async (trace) => {
+        trace.output("final answer");
+      });
+
+      expect(sentOutput()).toBe("final answer");
+    });
+
+    it("keeps an output set to undefined over the return value", async () => {
+      const { lemma, sentOutput } = outputClient();
+
+      await lemma.trace("support-agent", async (trace) => {
+        trace.output(undefined);
+        return "returned";
+      });
+
+      expect(sentOutput()).toBeUndefined();
+    });
+
+    it("keeps the output option over the return value", async () => {
+      const { lemma, sentOutput } = outputClient();
+
+      await lemma.trace(
+        { name: "support-agent", output: "from options" },
+        async () => "returned",
+      );
+
+      expect(sentOutput()).toBe("from options");
+    });
+
+    it("records the return value when output was never set", async () => {
+      const { lemma, sentOutput } = outputClient();
+
+      await lemma.trace("support-agent", async () => "returned");
+
+      expect(sentOutput()).toBe("returned");
+    });
+  });
+
+  it("logs the first change to a trace after it was sent, in debug mode", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const fetchMock = ingestFetchMock();
+    const lemma = new Lemma({
+      apiKey: "key",
+      projectId: LEMMA_PROJECT_ID,
+      fetch: fetchMock as typeof fetch,
+    });
+    let context: TraceContext | undefined;
+    enableDebugMode();
+    try {
+      await lemma.trace("chat", async (trace) => {
+        context = trace;
+        return "answer";
+      });
+      context?.recordTool({ name: "late-tool" });
+      context?.recordTool({ name: "later-tool" });
+    } finally {
+      disableDebugMode();
+    }
+
+    const late = log.mock.calls.filter(
+      (call) =>
+        call[0] ===
+        "[LEMMA:client] trace changed after its final payload was built; not delivered",
+    );
+    expect(late).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(jsonBody(fetchMock.mock.calls[0]).trace.spans).toEqual([]);
   });
 
   it("emits wire usage + GenAI attributes from recordGeneration", async () => {
@@ -1241,6 +1344,39 @@ describe("Lemma", () => {
     expect(result.ingestStatus).toBe("enqueued");
     expect(statusCalls).toBe(2);
     vi.useRealTimers();
+  });
+
+  it("debugSmokeTest names what ingest rejected in a 400", async () => {
+    const lemma = new Lemma({
+      apiKey: "sk_test_12345678",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      fetch: (async () =>
+        new Response(JSON.stringify({ detail: "span.name is required" }), {
+          status: 400,
+        })) as typeof fetch,
+    });
+
+    const result = await lemma.debugSmokeTest();
+
+    expect(result.ok).toBe(false);
+    expect(result.hints).toContain("span.name is required");
+  });
+
+  it("debugSmokeTest keeps a rejection's status when its body stalls", async () => {
+    const stalledBody = new ReadableStream<Uint8Array>({ start() {} });
+    const lemma = new Lemma({
+      apiKey: "sk_test_12345678",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      fetch: (async () =>
+        new Response(stalledBody, { status: 400 })) as typeof fetch,
+    });
+
+    const { result, elapsedMs } = await timed(() => lemma.debugSmokeTest());
+
+    expect(result.ok).toBe(false);
+    expect(result.ingest).toMatchObject({ status: 400 });
+    expect(result.hints).toContain("ingest rejected the payload as invalid");
+    expect(elapsedMs).toBeLessThanOrEqual(INGEST_REQUEST_TIMEOUT_MS);
   });
 
   it("debugSmokeTest is not ok when ingest-status check fails after ingest", async () => {

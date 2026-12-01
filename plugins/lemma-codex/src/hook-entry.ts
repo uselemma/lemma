@@ -3,7 +3,11 @@ import { dirname, resolve } from "node:path";
 import { stdin, stderr, stdout } from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { handleCodexHook, type CodexHookInput } from "./hook-handler.js";
+import {
+  handleCodexHook,
+  hookResponse,
+  type CodexHookInput,
+} from "./hook-handler.js";
 
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
@@ -27,6 +31,7 @@ function scheduleTraceDelivery(): void {
 }
 
 async function main(): Promise<void> {
+  let output: Record<string, unknown> = {};
   try {
     // Hook stdout is a Codex protocol channel. SDK debug logging would corrupt
     // the JSON response, so diagnostics stay on stderr for hook processes.
@@ -34,6 +39,7 @@ async function main(): Promise<void> {
     delete process.env.LEMMA_DEBUG_VERIFY;
     const raw = await readStdin();
     const input = JSON.parse(raw) as CodexHookInput;
+    output = await hookResponse(input);
     const result = await handleCodexHook(input, {
       warn: (message) => stderr.write(`${message}\n`),
     });
@@ -48,7 +54,7 @@ async function main(): Promise<void> {
       `Lemma Codex hook failed open: ${error instanceof Error ? error.message : String(error)}\n`,
     );
   }
-  stdout.write("{}\n");
+  stdout.write(`${JSON.stringify(output)}\n`);
 }
 
 await main();

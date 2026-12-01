@@ -2,17 +2,24 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
+import re
 import subprocess
 import sys
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Set
 
 
 _LOCK = threading.RLock()
 _TURNS: Dict[str, Dict[str, Any]] = {}
+_LOGGER = logging.getLogger("lemma")
+_WARNED: Set[str] = set()
+_SETUP_COMMAND = "pnpm dlx @uselemma/hermes setup"
+_RUNTIME = Path(__file__).resolve().parent / "runtime" / "flush.mjs"
+_DROP_RECORD = re.compile(r"dropped/[0-9]+-[0-9a-f-]+\.json")
 _SENSITIVE_KEY_PARTS = {
     "authorization",
     "cookie",
@@ -25,6 +32,15 @@ _SENSITIVE_KEY_PARTS = {
     "access_token",
     "refresh_token",
 }
+
+
+def _warn_once(key: str, message: str) -> bool:
+    with _LOCK:
+        if key in _WARNED:
+            return False
+        _WARNED.add(key)
+    _LOGGER.warning(message)
+    return True
 
 
 def _now() -> str:
@@ -97,11 +113,15 @@ def _data_dir() -> Path:
     return fallback
 
 
-def _credentials_destination() -> Optional[Dict[str, str]]:
+def _read_json(path: Path) -> Any:
     try:
-        value = json.loads((_data_dir() / "credentials.json").read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"))
     except Exception:
         return None
+
+
+def _credentials_destination() -> Optional[Dict[str, str]]:
+    value = _read_json(_data_dir() / "credentials.json")
     if not isinstance(value, dict):
         return None
     api_url = value.get("apiUrl")
@@ -111,9 +131,56 @@ def _credentials_destination() -> Optional[Dict[str, str]]:
     return {"apiUrl": api_url, "projectId": project_id}
 
 
+def _warn_session_notice() -> None:
+    # The delivery runtime writes the notice after each flush: Lemma rejects
+    # the stored key, or the backlog cap dropped traces.
+    data_dir = _data_dir()
+    notice = _read_json(data_dir / "notice.json")
+    credentials = _read_json(data_dir / "credentials.json")
+    if not isinstance(notice, dict) or not isinstance(credentials, dict):
+        return
+    notice_id = notice.get("id")
+    message = notice.get("message")
+    records = notice.get("dropRecords")
+    if (
+        notice.get("version") != 1
+        or notice.get("credentialId") != credentials.get("credentialId")
+        or not isinstance(notice_id, str)
+        or not isinstance(message, str)
+        or not isinstance(records, list)
+    ):
+        return
+    with _LOCK:
+        if f"notice:{notice_id}" in _WARNED:
+            return
+    # Removing a drop record claims it, so drops reach one log once; a
+    # rejected key is logged whatever another process claimed.
+    claimed = False
+    for record in records:
+        if isinstance(record, str) and _DROP_RECORD.fullmatch(record):
+            try:
+                os.remove(data_dir / record)
+                claimed = True
+            except OSError:
+                pass
+    if notice.get("kind") == "dropped":
+        try:
+            os.remove(data_dir / "notice.json")
+        except OSError:
+            pass
+        if not claimed:
+            return
+    _warn_once(f"notice:{notice_id}", message)
+
+
 def _write_pending(turn: Dict[str, Any]) -> Optional[Path]:
     destination = _credentials_destination()
     if destination is None:
+        _warn_once(
+            "credentials",
+            "Lemma is not tracing Hermes turns: its credentials are missing or "
+            f"invalid. Run `{_SETUP_COMMAND}` to connect a Lemma project.",
+        )
         return None
     pending_dir = _data_dir() / "pending"
     pending_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -144,10 +211,32 @@ def _write_pending(turn: Dict[str, Any]) -> Optional[Path]:
     return target
 
 
+def _node_command() -> str:
+    configured = os.getenv("NODE", "").strip()
+    if configured:
+        return configured
+    # Hermes services often run with a PATH that lacks the node setup ran
+    # under, so setup records its absolute path.
+    try:
+        recorded = json.loads((_data_dir() / "node.json").read_text(encoding="utf-8"))
+    except Exception:
+        recorded = None
+    if isinstance(recorded, dict) and recorded.get("version") == 1:
+        path = recorded.get("path")
+        if isinstance(path, str) and os.path.isfile(path):
+            return path
+    return "node"
+
+
 def _spawn_flush() -> None:
-    runtime = Path(__file__).resolve().parent / "runtime" / "flush.mjs"
-    if not runtime.exists():
+    if not _RUNTIME.exists():
+        _warn_once(
+            "runtime",
+            f"Lemma cannot send Hermes traces: {_RUNTIME} is missing. "
+            f"Run `{_SETUP_COMMAND}` to reinstall the plugin.",
+        )
         return
+    node = _node_command()
     kwargs: Dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
@@ -160,7 +249,16 @@ def _spawn_flush() -> None:
         )
     else:
         kwargs["start_new_session"] = True
-    subprocess.Popen([os.getenv("NODE", "node"), str(runtime)], **kwargs)
+    try:
+        subprocess.Popen([node, str(_RUNTIME)], **kwargs)
+    except Exception as error:
+        _warn_once(
+            "spawn",
+            f"Lemma cannot send Hermes traces: starting {node} failed ({error}). "
+            f"Install Node.js 20 or later, then run `{_SETUP_COMMAND}` from a "
+            "shell where `node` works to record its location, or set NODE to "
+            "its absolute path. Traces wait in the pending directory until then.",
+        )
 
 
 def on_pre_llm_call(
@@ -176,6 +274,7 @@ def on_pre_llm_call(
     key = _turn_key(session_id, turn_id, task_id)
     if not session_id or not key:
         return
+    _warn_session_notice()
     with _LOCK:
         _TURNS[key] = {
             "version": 1,
@@ -368,10 +467,7 @@ def on_session_end(
         elif interrupted:
             turn["response"] = "Hermes turn interrupted"
     if _write_pending(turn) is not None:
-        try:
-            _spawn_flush()
-        except Exception:
-            pass
+        _spawn_flush()
 
 
 def register(ctx: Any) -> None:

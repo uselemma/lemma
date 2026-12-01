@@ -6,6 +6,7 @@ import {
   completeCodingAgentTurn,
   recordCodingAgentToolResult,
   recordCodingAgentToolStart,
+  reopenCodingAgentTurn,
   startCodingAgentTurn,
 } from "./coding-agent";
 
@@ -460,5 +461,99 @@ describe("coding-agent turn assembly", () => {
     expect(JSON.parse(JSON.stringify(open))).toMatchObject({
       tools: [{ error: "TypeError: permission denied" }],
     });
+  });
+  it("reopens a completed turn so later tools extend the same trace", () => {
+    const completed = completeCodingAgentTurn(
+      recordCodingAgentToolStart(
+        startCodingAgentTurn({
+          harness: "claude-code",
+          sessionId: "session-1",
+          turnId: "prompt-1",
+          prompt: "Fix the test",
+          startedAt: "2026-08-20T10:00:00.000Z",
+          model: "claude-opus-4-1",
+        }),
+        { toolUseId: "tool-1", toolName: "Bash", startedAt: "2026-08-20T10:00:01.000Z" },
+      ),
+      { response: "Draft", endedAt: "2026-08-20T10:00:02.000Z" },
+    );
+    const reopened = reopenCodingAgentTurn(completed);
+
+    expect(reopened).toEqual({
+      version: 1,
+      status: "open",
+      harness: "claude-code",
+      sessionId: "session-1",
+      turnId: "prompt-1",
+      traceId: completed.traceId,
+      generationId: expect.any(String),
+      prompt: "Fix the test",
+      model: "claude-opus-4-1",
+      provider: undefined,
+      metadata: undefined,
+      startedAt: "2026-08-20T10:00:00.000Z",
+      tools: [
+        {
+          toolUseId: "tool-1",
+          toolName: "Bash",
+          input: undefined,
+          error: undefined,
+          startedAt: "2026-08-20T10:00:01.000Z",
+        },
+      ],
+      earlierResponses: [
+        {
+          generationId: completed.generationId,
+          response: "Draft",
+          model: "claude-opus-4-1",
+          provider: undefined,
+          generationStartedAt: undefined,
+          generationEndedAt: undefined,
+        },
+      ],
+    });
+    expect(reopened.generationId).not.toBe(completed.generationId);
+    expect(reopenCodingAgentTurn(completed).generationId).toBe(
+      reopened.generationId,
+    );
+    const final = completeCodingAgentTurn(
+      recordCodingAgentToolResult(reopened, {
+        toolUseId: "tool-1",
+        toolName: "Bash",
+        endedAt: "2026-08-20T10:00:03.000Z",
+      }),
+      { response: "Final", endedAt: "2026-08-20T10:00:04.000Z" },
+    );
+    expect(final).toMatchObject({
+      traceId: completed.traceId,
+      response: "Final",
+      tools: [{ toolUseId: "tool-1", endedAt: "2026-08-20T10:00:03.000Z" }],
+    });
+
+    const trace = codingAgentTurnTrace(final);
+    const payload = trace.context.toPayload(
+      "10000000-0000-0000-0000-000000000001",
+      new Date(trace.startedAt),
+      new Date(trace.endedAt),
+    );
+    expect(payload.trace.output).toBe("Final");
+    expect(
+      payload.trace.spans
+        .filter((span) => span.type === "generation")
+        .map((span) => [span.id, span.output]),
+    ).toEqual([
+      [completed.generationId, "Draft"],
+      [reopened.generationId, "Final"],
+    ]);
+
+    const again = reopenCodingAgentTurn(final);
+    expect(again.earlierResponses?.map((entry) => entry.generationId)).toEqual([
+      completed.generationId,
+      reopened.generationId,
+    ]);
+    expect(
+      new Set([completed.generationId, reopened.generationId, again.generationId])
+        .size,
+    ).toBe(3);
   });
 });

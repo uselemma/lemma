@@ -3,6 +3,11 @@ from __future__ import annotations
 import sys
 
 import pytest
+from network_guard import (
+    OUTSIDE_A_TEST,
+    TEST_LEMMA_BASE_URL,
+    install_network_guard,
+)
 
 from uselemma_tracing import off_loop
 from uselemma_tracing.dropped_traces import reset_dropped_trace_warnings
@@ -14,6 +19,35 @@ collect_ignore = (
     if sys.version_info < (3, 10)
     else []
 )
+
+
+_network_guard = install_network_guard()
+
+
+@pytest.fixture(autouse=True)
+def network_guard(request, monkeypatch):
+    """Fail any test that reaches a host other than localhost.
+
+    It covers urllib, httpx and anything else built on `socket`. SDK delivery
+    swallows send errors, so a blocked attempt fails the test at teardown.
+    Delivery handed off the event loop is drained first, so it can't leak into
+    the next test.
+    """
+    earlier = _network_guard.take()
+    if earlier:
+        pytest.fail(
+            "Blocked requests made after an earlier test ended:\n"
+            + "\n".join(earlier),
+            pytrace=False,
+        )
+    monkeypatch.setenv("LEMMA_BASE_URL", TEST_LEMMA_BASE_URL)
+    _network_guard.test = request.node.nodeid
+    yield _network_guard
+    off_loop.wait_pending()
+    _network_guard.test = OUTSIDE_A_TEST
+    blocked = _network_guard.take()
+    if blocked:
+        pytest.fail("\n".join(blocked), pytrace=False)
 
 
 @pytest.fixture(autouse=True)
@@ -30,10 +64,3 @@ def _fresh_dropped_trace_warnings():
     reset_dropped_trace_warnings()
     yield
     reset_dropped_trace_warnings()
-
-
-@pytest.fixture(autouse=True)
-def _drain_off_loop_deliveries():
-    """No test leaves a handed-off delivery running into the next one."""
-    yield
-    off_loop.wait_pending()

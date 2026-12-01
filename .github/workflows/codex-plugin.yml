@@ -5,6 +5,7 @@ on:
     paths:
       - ".agents/plugins/marketplace.json"
       - ".github/workflows/codex-plugin.yml"
+      - "test-support/**"
       - "packages/ts/tracing/**"
       - "plugins/lemma-codex/**"
       - "pnpm-lock.yaml"
@@ -15,6 +16,7 @@ on:
     paths:
       - ".agents/plugins/marketplace.json"
       - ".github/workflows/codex-plugin.yml"
+      - "test-support/**"
       - "packages/ts/tracing/**"
       - "plugins/lemma-codex/**"
       - "pnpm-lock.yaml"

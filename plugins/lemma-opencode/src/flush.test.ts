@@ -1,11 +1,4 @@
-import {
-  mkdir,
-  mkdtemp,
-  readdir,
-  rm,
-  utimes,
-  writeFile,
-} from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,7 +8,7 @@ import {
 } from "@uselemma/tracing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { acquireFlushLock, flushPendingTurns } from "./flush.js";
+import { flushPendingTurns, startupNotice } from "./flush.js";
 import { writePendingTurn } from "./pending.js";
 import { writeCredentials } from "./storage.js";
 
@@ -30,30 +23,6 @@ afterEach(async () => {
 });
 
 describe("OpenCode pending delivery", () => {
-  it("allows only one process to reclaim a stale lock", async () => {
-    const dataDir = await mkdtemp(join(tmpdir(), "lemma-opencode-lock-"));
-    directories.push(dataDir);
-    const lockPath = join(dataDir, "flush.lock");
-    await mkdir(lockPath);
-    await writeFile(
-      join(lockPath, "owner.json"),
-      `${JSON.stringify({ pid: 2_147_483_647, id: "dead-owner" })}\n`,
-    );
-    const staleTime = new Date(Date.now() - 60_000);
-    await utimes(lockPath, staleTime, staleTime);
-
-    const results = await Promise.all([
-      acquireFlushLock(dataDir),
-      acquireFlushLock(dataDir),
-    ]);
-    const owners = results.filter(
-      (release): release is () => Promise<void> => release !== null,
-    );
-    expect(owners).toHaveLength(1);
-    expect(await acquireFlushLock(dataDir)).toBeNull();
-    await owners[0]();
-  });
-
   it("retains a failed delivery and removes it after a later success", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "lemma-opencode-flush-"));
     directories.push(dataDir);
@@ -264,5 +233,62 @@ describe("OpenCode pending delivery", () => {
     ).toBe(1);
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(await readdir(join(dataDir, "pending"))).toHaveLength(1);
+  });
+  it("names the delivery failure and stops at a rejected key", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "lemma-opencode-rejected-"));
+    directories.push(dataDir);
+    await writeCredentials(
+      {
+        version: 1,
+        apiUrl: "https://dev.api.uselemma.ai",
+        projectId: "project-a",
+        credentialId: "credential-a",
+        accessToken: "lemma_ci_scoped-secret",
+      },
+      { dataDir },
+    );
+    for (const turnId of ["turn-1", "turn-2"]) {
+      await writePendingTurn(
+        completeCodingAgentTurn(
+          startCodingAgentTurn({
+            harness: "opencode",
+            sessionId: "session-1",
+            turnId,
+            prompt: turnId,
+            startedAt: "2026-08-21T01:00:00.000Z",
+          }),
+          { response: "Done", endedAt: "2026-08-21T01:00:03.000Z" },
+        ),
+        {
+          apiUrl: "https://dev.api.uselemma.ai",
+          projectId: "project-a",
+          credentialId: "credential-a",
+        },
+        { dataDir },
+      );
+    }
+    const warnings: string[] = [];
+    const statuses = [503, 401];
+    const fetchMock = vi.fn(async () =>
+      Response.json({ detail: "lemma_ci_scoped-secret" }, { status: statuses.shift() }),
+    );
+
+    expect(
+      await flushPendingTurns({
+        dataDir,
+        fetch: fetchMock,
+        warn: (message) => warnings.push(message),
+      }),
+    ).toBe(0);
+    expect(warnings).toHaveLength(2);
+    expect(warnings[0]).toMatch(/: Lemma answered HTTP 503\.$/);
+    expect(warnings[1]).toMatch(/: Lemma answered HTTP 401\.$/);
+    expect(warnings.join("\n")).not.toContain("lemma_ci_scoped-secret");
+
+    await flushPendingTurns({ dataDir, fetch: fetchMock });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(await startupNotice({ dataDir })).toMatch(
+      /^Lemma stopped sending OpenCode traces: .*\(HTTP 401\).*pnpm dlx @uselemma\/opencode setup/,
+    );
   });
 });

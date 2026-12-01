@@ -4,6 +4,9 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import {
+  readSessionStartNotice,
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
 import { codingAgentTurnTrace } from "../../../packages/ts/tracing/src/index.js";
 
 import { writeCredentials } from "./credentials.js";
@@ -148,11 +151,52 @@ describe("Hermes turn mapping", () => {
     ).toBe(0);
 
     expect(warnings).toEqual([
-      "Lemma Hermes retained a trace for retry (turn.json).",
+      "Lemma Hermes retained a trace for retry (turn.json): Lemma answered HTTP 401.",
     ]);
     expect(warnings.join("\n")).not.toContain("lemma_ci_scoped-secret");
     expect(warnings.join("\n")).not.toContain("private-body");
     expect(await readFile(join(dataDir, "pending", "turn.json"), "utf8"))
       .toContain("turn-1");
+  });
+
+  it("stops sending at a rejected key until setup stores another", async () => {
+    const dataDir = await temporaryDataDir();
+    const fetchMock = vi.fn<typeof fetch>(
+      async () => new Response("{}", { status: 403 }),
+    );
+
+    await flushPendingTurns({ dataDir, fetch: fetchMock });
+    await flushPendingTurns({ dataDir, fetch: fetchMock });
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    expect(
+      JSON.parse(await readFile(join(dataDir, "last-error.json"), "utf8")),
+    ).toMatchObject({ credentialId: "credential-1", status: 403 });
+    const notice = await readSessionStartNotice(dataDir, "credential-1", {
+      harness: "Hermes",
+      setupCommand: "pnpm dlx @uselemma/hermes setup",
+    });
+    expect(
+      JSON.parse(await readFile(join(dataDir, "notice.json"), "utf8")),
+    ).toEqual({ version: 1, credentialId: "credential-1", ...notice });
+    expect(notice?.message).toMatch(
+      /^Lemma stopped sending Hermes traces: .*\(HTTP 403\).*`pnpm dlx @uselemma\/hermes setup`/,
+    );
+
+    await writeCredentials(
+      {
+        version: 1,
+        apiUrl: "https://dev.api.uselemma.ai",
+        projectId: "10000000-0000-0000-0000-000000000001",
+        credentialId: "credential-2",
+        accessToken: "lemma_ci_new",
+      },
+      { dataDir },
+    );
+    fetchMock.mockResolvedValue(new Response("{}", { status: 201 }));
+    expect(await flushPendingTurns({ dataDir, fetch: fetchMock })).toBe(1);
+    await expect(readFile(join(dataDir, "notice.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 });

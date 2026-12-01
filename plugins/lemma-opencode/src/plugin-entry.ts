@@ -1,7 +1,11 @@
 import type { Plugin } from "@opencode-ai/plugin";
 
 import { createOpenCodeAdapter } from "./adapter.js";
-import { DEFAULT_FLUSH_TIMEOUT_MS, flushPendingTurns } from "./flush.js";
+import {
+  DEFAULT_FLUSH_TIMEOUT_MS,
+  flushPendingTurns,
+  startupNotice,
+} from "./flush.js";
 
 export const LemmaPlugin: Plugin = async ({ client, directory }) => {
   const warn = (message: string) => console.warn(message);
@@ -37,6 +41,16 @@ export const LemmaPlugin: Plugin = async ({ client, directory }) => {
     scheduleFlush,
   });
   scheduleFlush();
+  void startupNotice()
+    .then(async (message) => {
+      if (!message) return;
+      // OpenCode's TUI shows toasts; console output stays out of view.
+      const result = await client.tui
+        ?.showToast({ body: { message, variant: "warning" } })
+        .catch(() => undefined);
+      if (result?.data !== true) warn(message);
+    })
+    .catch(() => undefined);
   return {
     "chat.message": async (_input, output) => {
       await adapter.chatMessage(output.message, output.parts);

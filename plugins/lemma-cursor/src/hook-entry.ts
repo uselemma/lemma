@@ -3,7 +3,12 @@ import { dirname, resolve } from "node:path";
 import { stdin, stderr, stdout } from "node:process";
 import { fileURLToPath } from "node:url";
 
-import { handleCursorHook, type CursorHookInput } from "./hook-handler.js";
+import {
+  cursorHookResponse,
+  handleCursorHook,
+  sessionStartWarning,
+  type CursorHookInput,
+} from "./hook-handler.js";
 
 async function readStdin(): Promise<string> {
   const chunks: Buffer[] = [];
@@ -23,25 +28,14 @@ function scheduleTraceDelivery(): void {
   child.unref();
 }
 
-function hookOutput(input: CursorHookInput): Record<string, unknown> {
-  switch (input.hook_event_name) {
-    case "beforeSubmitPrompt":
-    case "UserPromptSubmit":
-      return { continue: true };
-    case "preToolUse":
-    case "PreToolUse":
-      return { permission: "allow" };
-    default:
-      return {};
-  }
-}
-
 async function main(): Promise<void> {
   let input: CursorHookInput = {};
   try {
     delete process.env.LEMMA_DEBUG;
     delete process.env.LEMMA_DEBUG_VERIFY;
     input = JSON.parse(await readStdin()) as CursorHookInput;
+    const warning = await sessionStartWarning(input);
+    if (warning) stderr.write(`${warning}\n`);
     const result = await handleCursorHook(input, {
       warn: (message) => stderr.write(`${message}\n`),
     });
@@ -56,7 +50,7 @@ async function main(): Promise<void> {
       `Lemma Cursor hook failed open: ${error instanceof Error ? error.message : String(error)}\n`,
     );
   }
-  stdout.write(`${JSON.stringify(hookOutput(input))}\n`);
+  stdout.write(`${JSON.stringify(cursorHookResponse(input))}\n`);
 }
 
 await main();

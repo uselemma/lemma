@@ -11,6 +11,7 @@
     "src/index.ts",
     "src/credentials.ts",
     "src/sanitize.ts",
-    "src/telemetry.ts"
+    "src/telemetry.ts",
+    "src/warnings.ts"
   ]
 }

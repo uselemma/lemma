@@ -21,6 +21,7 @@
 | [Trace contract](https://docs.uselemma.ai/reference/trace-contract) | Learn the trace shape Lemma expects.         |
 | [TypeScript SDK](packages/ts/tracing)                               | Instrument Node and TypeScript applications. |
 | [Python SDK](packages/py/tracing)                                   | Instrument Python applications.              |
+| [Go SDK](packages/go/tracing)                                       | Instrument Go applications.                  |
 | [Lemma tracing skill](skills/lemma-tracing)                         | Let a coding agent add tracing for you.      |
 | [Lemma diagnostics skill](skills/lemma-diagnostics) | Let a coding agent audit traces already in Lemma. |
 
@@ -32,6 +33,7 @@
 | [`docs/`](docs)                                | Mintlify documentation source for [docs.uselemma.ai](https://docs.uselemma.ai). |
 | [`packages/ts/tracing`](packages/ts/tracing)   | TypeScript SDK package: `@uselemma/tracing`.                                    |
 | [`packages/py/tracing`](packages/py/tracing)   | Python SDK package: `uselemma-tracing`.                                         |
+| [`packages/go/tracing`](packages/go/tracing)   | Go SDK module: `github.com/uselemma/lemma/packages/go/tracing`.                 |
 | [`packages/ts/setup`](packages/ts/setup)       | Setup command package: `@uselemma/setup`. Browser approval, `.env`, and MCP config. |
 | [`skills/lemma-tracing`](skills/lemma-tracing) | Lemma tracing skill for coding agents.                                          |
 | [`skills/lemma-setup`](skills/lemma-setup)     | Lemma setup skill: the setup prompt's end-to-end flow for coding agents.        |

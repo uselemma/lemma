@@ -27,6 +27,15 @@ export async function withFakeTimers<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
+/** The result of `run` on fake timers, and the fake milliseconds it took. */
+export function timed<T>(run: () => Promise<T>) {
+  return withFakeTimers(async () => {
+    const startedAt = Date.now();
+    const result = await run();
+    return { result, elapsedMs: Date.now() - startedAt };
+  });
+}
+
 /** A promise the test resolves by hand, to hold a mocked request open. */
 export function gate() {
   let open!: () => void;

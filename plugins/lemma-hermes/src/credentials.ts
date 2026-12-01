@@ -5,11 +5,16 @@ import {
   mkdir,
   readFile,
   rename,
+  rm,
   unlink,
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+
+import type {
+  SessionStartNotice,
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
 
 export type LemmaHermesCredentials = {
   version: 1;
@@ -30,8 +35,14 @@ type DataDirLocation = {
   dataDir: string;
 };
 
-export const LEMMA_HERMES_CREDENTIALS_HELP =
-  "Lemma Hermes credentials are missing or invalid. Run `pnpm dlx @uselemma/hermes setup` to connect or rotate the scoped credential.";
+type NodeLocation = {
+  version: 1;
+  path: string;
+};
+
+export const LEMMA_HERMES_SETUP_COMMAND = "pnpm dlx @uselemma/hermes setup";
+
+export const LEMMA_HERMES_CREDENTIALS_HELP = `Lemma Hermes credentials are missing or invalid. Run \`${LEMMA_HERMES_SETUP_COMMAND}\` to connect or rotate the scoped credential.`;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -96,6 +107,10 @@ export function credentialsPath(options: StorageOptions = {}): string {
   return join(resolveDataDir(options), "credentials.json");
 }
 
+export function nodeLocationPath(options: StorageOptions = {}): string {
+  return join(resolveDataDir(options), "node.json");
+}
+
 async function writeSecureJson(path: string, value: unknown): Promise<void> {
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   if (process.platform !== "win32") await chmod(dirname(path), 0o700);
@@ -135,6 +150,20 @@ export async function writeCredentials(
   await writeSecureJson(credentialsPath(options), credentials);
 }
 
+/**
+ * The Python plugin starts delivery with this node: Hermes services often run
+ * with a PATH that lacks the node setup ran under.
+ */
+export async function writeNodeLocation(
+  nodePath: string,
+  options: StorageOptions = {},
+): Promise<void> {
+  await writeSecureJson(nodeLocationPath(options), {
+    version: 1,
+    path: nodePath,
+  } satisfies NodeLocation);
+}
+
 export async function writeDataDirLocation(
   dataDir: string,
   options: StorageOptions = {},
@@ -152,4 +181,21 @@ export async function writeDataDirLocation(
     version: 1,
     dataDir: absolute,
   } satisfies DataDirLocation);
+}
+
+/**
+ * The Python plugin logs this notice at the next turn; it cannot build it,
+ * so the delivery runtime writes it after each flush.
+ */
+export async function writeSessionNotice(
+  dataDir: string,
+  credentialId: string,
+  notice: SessionStartNotice | null,
+): Promise<void> {
+  const path = join(dataDir, "notice.json");
+  if (!notice) {
+    await rm(path, { force: true });
+    return;
+  }
+  await writeSecureJson(path, { version: 1, credentialId, ...notice });
 }

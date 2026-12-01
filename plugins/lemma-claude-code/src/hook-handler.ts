@@ -7,6 +7,15 @@ import {
   startCodingAgentTurn,
   type CodingAgentTurn,
 } from "../../../packages/ts/tracing/src/index.js";
+import { reopenCodingAgentTurn } from "../../../packages/ts/tracing/src/coding-agent.js";
+import {
+  prepareFlush,
+  hookSessionStartNotice,
+  stopOnRejectedCredential,
+} from "../../../packages/ts/tracing/src/coding-agent-backlog.js";
+import {
+  deliverTrace,
+} from "../../../packages/ts/tracing/src/coding-agent-delivery.js";
 
 import {
   listPendingTurns,
@@ -17,7 +26,6 @@ import {
   readTurn,
   removePending,
   removeStagedPrompt,
-  removeTurn,
   resolveDataDir,
   withSessionLock,
   writeStagedPrompt,
@@ -162,31 +170,77 @@ async function defaultSendTrace(input: {
   accessToken: string;
   turn: Parameters<typeof codingAgentTurnTrace>[0];
 }): Promise<void> {
-  const lemma = new Lemma({
-    apiKey: input.accessToken,
-    projectId: input.projectId,
-    baseUrl: input.apiUrl,
-    userAgent: PLUGIN_USER_AGENT,
-  });
   const trace = codingAgentTurnTrace(input.turn);
-  await lemma.ingest(trace.context, {
-    startedAt: new Date(trace.startedAt),
-    endedAt: new Date(trace.endedAt),
-  });
+  await deliverTrace(fetch, (deliveryFetch) =>
+    new Lemma({
+      apiKey: input.accessToken,
+      projectId: input.projectId,
+      baseUrl: input.apiUrl,
+      fetch: deliveryFetch,
+      userAgent: PLUGIN_USER_AGENT,
+    }).ingest(trace.context, {
+      startedAt: new Date(trace.startedAt),
+      endedAt: new Date(trace.endedAt),
+    }),
+  );
+}
+
+const SETUP_COMMAND = "node plugins/lemma-claude-code/scripts/setup.mjs";
+
+/**
+ * The hook's JSON output. A SessionStart while Lemma rejects the stored
+ * credential carries a systemMessage, which Claude Code shows to the user;
+ * stderr from a hook that exits 0 is never shown.
+ */
+export async function hookResponse(
+  input: ClaudeHookInput,
+  dependencies: Pick<HookHandlerDependencies, "dataDir"> = {},
+): Promise<{ systemMessage?: string }> {
+  const dataDir = resolveDataDir({ dataDir: dependencies.dataDir });
+  const message = await hookSessionStartNotice(
+    input.hook_event_name,
+    ["SessionStart"],
+    dataDir,
+    async () => (await readCredentials(dataDir))?.credentialId,
+    { harness: "Claude Code", setupCommand: SETUP_COMMAND },
+  );
+  return message ? { systemMessage: message } : {};
 }
 
 export async function flushPendingTurns(
   dependencies: HookHandlerDependencies = {},
 ): Promise<number> {
   const dataDir = resolveDataDir({ dataDir: dependencies.dataDir });
-  return withSessionLock(dataDir, "lemma-claude-code-delivery", async () => {
-    const credentials = await readCredentials(dataDir);
-    if (!credentials) return 0;
-    const sendTrace = dependencies.sendTrace ?? defaultSendTrace;
-    let sent = 0;
-    for (const listed of await listPendingTurns(dataDir)) {
+  return withSessionLock(dataDir, "lemma-claude-code-delivery", () =>
+    deliverPendingTurns(dataDir, dependencies),
+  );
+}
+
+async function deliverPendingTurns(
+  dataDir: string,
+  dependencies: HookHandlerDependencies,
+): Promise<number> {
+  const credentials = await readCredentials(dataDir);
+  if (!credentials) return 0;
+  // A dropped trace's turn state goes with the day-old sweep.
+  if ((await prepareFlush(dataDir, credentials.credentialId)) === "rejected") {
+    return 0;
+  }
+  const sendTrace = dependencies.sendTrace ?? defaultSendTrace;
+  const attempted = new Set<string>();
+  let sent = 0;
+  // A continuation can replace an entry while its earlier version is being
+  // sent; the replacement has a new deliveryId and gets its own pass.
+  while (true) {
+    const batch = (await listPendingTurns(dataDir)).filter(
+      (pending) => !attempted.has(pending.deliveryId),
+    );
+    if (batch.length === 0) return sent;
+    for (const listed of batch) {
+      attempted.add(listed.deliveryId);
+      // A replacement written since the listing is sent in the next pass.
       const pending = await readPendingTurn(listed.path);
-      if (!pending) continue;
+      if (pending?.deliveryId !== listed.deliveryId) continue;
       if (
         pending.apiUrl !== credentials.apiUrl ||
         pending.projectId !== credentials.projectId
@@ -205,23 +259,23 @@ export async function flushPendingTurns(
         });
         await withSessionLock(dataDir, pending.turn.sessionId, async () => {
           const latest = await readPendingTurn(pending.path);
-          if (latest?.deliveryId !== pending.deliveryId) return;
-          await removePending(pending.path);
-          await removeTurn(
-            dataDir,
-            pending.turn.sessionId,
-            pending.turn.turnId,
-          );
+          if (latest?.deliveryId === pending.deliveryId) {
+            await removePending(pending.path);
+          }
         });
         sent += 1;
       } catch (error) {
         dependencies.warn?.(
           `Lemma Claude Code retained a trace for retry (${pending.turn.traceId}): ${error instanceof Error ? error.message : String(error)}`,
         );
+        if (
+          await stopOnRejectedCredential(dataDir, credentials.credentialId, error)
+        ) {
+          return sent;
+        }
       }
     }
-    return sent;
-  });
+  }
 }
 
 export async function handleClaudeHook(
@@ -282,10 +336,10 @@ export async function handleClaudeHook(
         input,
         now,
       );
-      if (!turn || turn.status !== "open") return;
+      if (!turn) return;
       await writeTurn(
         dataDir,
-        recordCodingAgentToolStart(turn, {
+        recordCodingAgentToolStart(reopenCodingAgentTurn(turn), {
           toolUseId,
           toolName,
           input: input.tool_input,
@@ -308,10 +362,10 @@ export async function handleClaudeHook(
         input,
         now,
       );
-      if (!turn || turn.status !== "open") return;
+      if (!turn) return;
       await writeTurn(
         dataDir,
-        recordCodingAgentToolResult(turn, {
+        recordCodingAgentToolResult(reopenCodingAgentTurn(turn), {
           toolUseId,
           toolName,
           input: input.tool_input,
@@ -340,16 +394,23 @@ export async function handleClaudeHook(
       now,
     );
     if (!turn) return null;
-    const completed =
-      turn.status === "completed"
-        ? turn
-        : completeCodingAgentTurn(turn, {
-            response: stringField(input, "last_assistant_message") ?? "",
-            endedAt: eventTimestamp(input, now),
-            model: stringField(input, "model"),
-            provider: "anthropic",
-          });
-    if (turn.status === "open") await writeTurn(dataDir, completed);
+    const response = stringField(input, "last_assistant_message") ?? "";
+    // A Stop that ends a continuation carries a new response. A repeated
+    // Stop, even one marked stop_hook_active, would only add a duplicate
+    // response span; tool events would already have reopened the turn.
+    if (
+      turn.status === "completed" &&
+      (input.stop_hook_active !== true || response === turn.response)
+    ) {
+      return null;
+    }
+    const completed = completeCodingAgentTurn(reopenCodingAgentTurn(turn), {
+      response,
+      endedAt: eventTimestamp(input, now),
+      model: stringField(input, "model"),
+      provider: "anthropic",
+    });
+    await writeTurn(dataDir, completed);
     await queueCompletedTurn(dataDir, completed, credentials);
     return completed.traceId;
   });

@@ -1,4 +1,9 @@
-import { Lemma, type SpanHandle, type TraceHandle } from "./client";
+import {
+  Lemma,
+  type SpanHandle,
+  startBackgroundTrace,
+  type TraceHandle,
+} from "./client";
 import { describeError } from "./error-message";
 import { scheduleMacrotask } from "./schedule";
 import { toolResultError } from "./tool-result";
@@ -14,6 +19,7 @@ import {
 } from "./openai-agents-containers";
 import { pickModelIdentity } from "./model";
 import { textFromGenerationOutput } from "./reply-text";
+import { stringifyTraceJson } from "./serialize";
 
 const INTEGRATION_ATTRS = {
   "lemma.sdk.integration": "openai-agents",
@@ -168,9 +174,9 @@ function openAIAttributes(span: OpenAIAgentsSpan): Record<string, unknown> {
       "openai.agents.parent_id": span.parentId,
       "openai.agents.span_type": span.spanData.type,
       "openai.agents.trace_metadata": span.traceMetadata
-        ? JSON.stringify(span.traceMetadata)
+        ? stringifyTraceJson(span.traceMetadata)
         : undefined,
-      "openai.agents.span_data": JSON.stringify(
+      "openai.agents.span_data": stringifyTraceJson(
         spanDataForAttribute(span.spanData),
       ),
     }).filter(([, value]) => value !== undefined && value !== null),
@@ -312,7 +318,7 @@ export function openAIAgents(
       return existing;
     }
 
-    const handle = lemma.trace({
+    const handle = startBackgroundTrace(lemma, {
       name: trace.name || "openai-agents-trace",
       metadata: {
         ...options.metadata,

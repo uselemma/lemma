@@ -311,14 +311,47 @@ export async function writeTurn(
   await writeSecureJson(turnPath(dataDir, turn.sessionId, turn.turnId), turn);
 }
 
-export async function removeTurn(
+/**
+ * How long turn state outlives its last write. Claude Code runs every Stop
+ * hook in parallel, so Lemma's Stop completes a turn while another hook can
+ * still block and make Claude continue the same prompt; the delivered turn
+ * stays on disk so the continuation can extend it. An open turn untouched
+ * this long belongs to an interrupted prompt.
+ */
+export const TURN_STATE_RETENTION_MS = 24 * 60 * 60 * 1000;
+
+function ignoreMissing(error: unknown): null {
+  if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+  throw error;
+}
+
+/** Remove turn state last written before `writtenBefore` (epoch ms). */
+export async function removeTurnsWrittenBefore(
   dataDir: string,
-  sessionId: string,
-  turnId: string,
+  writtenBefore: number,
 ): Promise<void> {
-  await unlink(turnPath(dataDir, sessionId, turnId)).catch((error: unknown) => {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-  });
+  const directory = join(dataDir, "turns");
+  const entries = (await readdir(directory).catch(ignoreMissing)) ?? [];
+  const isStale = async (path: string) =>
+    ((await stat(path).catch(ignoreMissing))?.mtimeMs ?? Infinity) <
+    writtenBefore;
+  for (const entry of entries.filter((name) => name.endsWith(".json"))) {
+    const path = join(directory, entry);
+    if (!(await isStale(path))) continue;
+    const value = await readJson(path).catch((error: unknown) => {
+      if (error instanceof SyntaxError) return null;
+      throw error;
+    });
+    if (!isCodingAgentTurn(value)) {
+      // Hooks that read a turn throw on such a file, and a prompt_id never
+      // repeats, so no hook rewrites it after it went stale.
+      await unlink(path).catch(ignoreMissing);
+      continue;
+    }
+    await withSessionLock(dataDir, value.sessionId, async () => {
+      if (await isStale(path)) await unlink(path).catch(ignoreMissing);
+    });
+  }
 }
 
 export async function queueCompletedTurn(
@@ -326,15 +359,9 @@ export async function queueCompletedTurn(
   turn: CompletedCodingAgentTurn,
   destination: Pick<LemmaClaudeCodeCredentials, "apiUrl" | "projectId">,
 ): Promise<void> {
-  const path = pendingPath(dataDir, turn.traceId);
-  const existing = await readJson(path);
-  if (existing !== null) {
-    if (!isPendingTurn(existing)) {
-      throw new Error("Lemma Claude Code pending turn is invalid");
-    }
-    return;
-  }
-  await writeSecureJson(path, {
+  // A new deliveryId keeps a flush that sent an earlier version of this turn
+  // from removing this one.
+  await writeSecureJson(pendingPath(dataDir, turn.traceId), {
     version: 1,
     apiUrl: destination.apiUrl,
     projectId: destination.projectId,
