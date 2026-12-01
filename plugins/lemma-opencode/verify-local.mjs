@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
 import { createServer } from "node:http";
 import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -25,7 +26,7 @@ function run(command, args, options = {}) {
     let stderr = "";
     const timeout = setTimeout(() => {
       child.kill("SIGTERM");
-      reject(new Error(`${command} timed out\n${stdout}\n${stderr}`));
+      reject(new Error(`${command} ${args.join(" ")} timed out\n${stdout}\n${stderr}`));
     }, options.timeoutMilliseconds ?? 120_000);
     child.stdout.on("data", (chunk) => {
       stdout += chunk.toString();
@@ -45,7 +46,7 @@ function run(command, args, options = {}) {
       }
       reject(
         new Error(
-          `${command} exited with ${code ?? signal ?? "unknown"}\n${stdout}\n${stderr}`,
+          `${command} ${args.join(" ")} exited with ${code ?? signal ?? "unknown"}\n${stdout}\n${stderr}`,
         ),
       );
     });
@@ -195,10 +196,12 @@ try {
   const apiUrl = `http://127.0.0.1:${address.port}`;
   const packDir = join(root, "pack");
   const consumerDir = join(root, "consumer");
-  // OpenCode also treats $XDG_CONFIG_HOME/opencode as a config directory: it
-  // loads plugins from it and installs dependencies into it. Making that the
-  // OPENCODE_CONFIG_DIR keeps the host's OpenCode config out of the run and
-  // leaves a single directory to provision.
+  // OpenCode loads plugins from, and installs dependencies into, its global
+  // config directory ($XDG_CONFIG_HOME/opencode) as well as
+  // OPENCODE_CONFIG_DIR, and the isolated HOME does not move the former off
+  // the host's. Pointing both at one directory keeps the host's OpenCode
+  // config out of the run; OpenCode deduplicates identical config
+  // directories, so this one is provisioned and loaded once.
   const xdgConfigDir = join(root, "xdg-config");
   const configDir = join(xdgConfigDir, "opencode");
   const dataDir = join(root, "lemma-data");
@@ -347,30 +350,28 @@ try {
     )}\n`,
   );
 
-  // At startup OpenCode installs @opencode-ai/plugin into each config
-  // directory with its embedded npm client and waits for that install before
-  // loading plugins. Its tarball downloads stall on GitHub-hosted runners, so
-  // install the pinned version with npm instead. OpenCode skips its own
-  // install when package-lock.json already lists the package.
-  await run(
-    "npm",
-    [
-      "install",
-      "--prefix",
-      configDir,
-      "--save-exact",
-      "--ignore-scripts",
-      "--no-audit",
-      "--no-fund",
-      `@opencode-ai/plugin@${OPENCODE_VERSION}`,
-    ],
-    { cwd: configDir },
-  );
+  // At startup OpenCode installs @opencode-ai/plugin, at its own version,
+  // into each config directory with its embedded npm client and waits for
+  // that install before loading plugins. Those tarball downloads stall on
+  // GitHub-hosted runners, so install the package with npm here. OpenCode
+  // skips its install when node_modules exists and package-lock.json lists,
+  // by name, every package.json dependency plus @opencode-ai/plugin.
+  await run("npm", [
+    "install",
+    "--prefix",
+    configDir,
+    "--ignore-scripts",
+    "--no-audit",
+    "--no-fund",
+    `@opencode-ai/plugin@${OPENCODE_VERSION}`,
+  ]);
 
   const isolatedHome = join(root, "home");
+  const openCodeNpmCache = join(root, "opencode-npm-cache");
   const environment = {
     ...process.env,
     HOME: isolatedHome,
+    npm_config_cache: openCodeNpmCache,
     OPENCODE_CONFIG_DIR: configDir,
     XDG_CONFIG_HOME: xdgConfigDir,
     OPENCODE_DISABLE_AUTOUPDATE: "true",
@@ -409,14 +410,11 @@ try {
     ],
     { cwd: workspaceDir, env: environment, timeoutMilliseconds: 180_000 },
   );
-  // OpenCode's embedded npm client caches under $HOME/.npm, so the cache
+  // OpenCode's embedded npm client reads npm_config_cache, so this cache
   // exists only if OpenCode installed a package at runtime.
   assert(
-    !(await access(join(isolatedHome, ".npm")).then(
-      () => true,
-      () => false,
-    )),
-    "OpenCode installed packages at runtime instead of using the provisioned config directory",
+    !existsSync(openCodeNpmCache),
+    `OpenCode ran its npm client at runtime (${openCodeNpmCache} exists)`,
   );
   assert(
     result.stdout.includes("OpenCode E2E complete."),
