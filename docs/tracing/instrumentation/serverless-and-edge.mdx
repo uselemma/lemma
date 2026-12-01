@@ -76,7 +76,7 @@ On AWS Lambda, nothing runs after the handler returns, so await `lemma.flush()` 
 
 ## Flush a framework integration
 
-The `vercelAI()`, `openAIAgents()`, and `langChain()` integrations track their own runs, so each has its own flush: `lemmaTelemetry.flush()`, `processor.forceFlush()`, and `lemmaHandler.flush()`. Call an integration’s flush once the response is complete. `lemmaTelemetry.flush()` waits only for runs that have finished, so calling it earlier finds nothing to wait for. `forceFlush()` and the LangChain `flush()` also end and send runs still in progress, so calling either earlier cuts the trace short.
+The `vercelAI()`, `openAIAgents()`, and `langChain()` integrations track their own runs, so each has its own flush: `lemmaTelemetry.flush()`, `processor.forceFlush()`, and `lemmaHandler.flush()`. Call an integration’s flush once the response is complete: each waits only for runs that have already finished, so a flush called earlier finds nothing to wait for. `shutdown()` also sends the runs still in progress, for a process that is about to exit.
 
 Where to call the integration’s flush, shown here for `lemmaTelemetry`:
 
