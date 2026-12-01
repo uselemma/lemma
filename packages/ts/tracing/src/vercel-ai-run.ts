@@ -10,6 +10,7 @@ import { describeError } from "./error-message";
 import { scheduleMacrotask } from "./schedule";
 import {
   addMs,
+  eventIdentity,
   eventMetadata,
   eventOutput,
   eventTraceInput,
@@ -17,13 +18,14 @@ import {
   finishReasonError,
   generationOutcome,
   errorName,
+  type Identity,
   isCallerStop,
   isV7StepEnd,
   isV7StepStart,
-  lookupString,
   type MaybePromise,
   resolveDurationMs,
   resolveSystemForMessages,
+  readIdentity,
   rootTraceInput,
   type RunEvent,
   type RunStartEvent,
@@ -187,8 +189,15 @@ export class VercelAIRun {
   private signal: AbortSignal | undefined;
   private stopWatchingAbort: (() => void) | undefined;
   private state: RunState = { phase: "active" };
+  /**
+   * The integration's threadId and userId, replaced key by key by the latest
+   * event that carries the call's own: only some events carry them.
+   */
+  private identity: Identity;
 
-  constructor(private readonly ctx: RunContext) {}
+  constructor(private readonly ctx: RunContext) {
+    this.identity = readIdentity([ctx.options.metadata], ctx.options);
+  }
 
   get phase(): RunState["phase"] {
     return this.state.phase;
@@ -423,6 +432,7 @@ export class VercelAIRun {
     // its own lemma.trace() callback.
     const endable = endableTrace(this.options);
     const terminalEvent = next.kind === "completed" ? next.event : undefined;
+    this.noteIdentity(terminalEvent);
     const ownedTrace: EndableTrace | undefined = this.options.trace
       ? endable
       : (this.managedTrace ?? this.startManagedTrace(terminalEvent));
@@ -431,9 +441,7 @@ export class VercelAIRun {
     // outcome; a callback-form context can be sent as soon as its callback
     // returns, so its spans close now.
     if (!ownedTrace) this.closeSpansFor(next, endedAt);
-    if (this.rootTrace) {
-      this.applyIdentity(this.rootTrace, eventMetadata(terminalEvent));
-    }
+    if (this.rootTrace) this.applyIdentity(this.rootTrace);
 
     const durationMs = Math.max(
       0,
@@ -565,22 +573,16 @@ export class VercelAIRun {
     this.generationHandlesById.get(parentId)?.ensureEndedAt(endedAt);
   }
 
-  private resolveThreadId(metadata?: Record<string, unknown>) {
-    const key = this.options.threadIdKey ?? "threadId";
-    return lookupString([metadata, this.options.metadata], [key]);
+  private noteIdentity(event: RunEvent | undefined) {
+    const own = eventIdentity(event, this.options);
+    this.identity = {
+      threadId: own.threadId ?? this.identity.threadId,
+      userId: own.userId ?? this.identity.userId,
+    };
   }
 
-  private resolveUserId(metadata?: Record<string, unknown>) {
-    const key = this.options.userIdKey ?? "userId";
-    return lookupString([metadata, this.options.metadata], [key]);
-  }
-
-  private applyIdentity(
-    trace: TraceContext,
-    metadata?: Record<string, unknown>,
-  ) {
-    const threadId = this.resolveThreadId(metadata);
-    const userId = this.resolveUserId(metadata);
+  private applyIdentity(trace: TraceContext) {
+    const { threadId, userId } = this.identity;
     if (threadId) trace.threadId(threadId);
     if (userId) trace.userId(userId);
   }
@@ -614,8 +616,8 @@ export class VercelAIRun {
           name: traceName(this.options.agentName, event),
           input,
           metadata: this.runMetadata,
-          threadId: this.resolveThreadId(metadata),
-          userId: this.resolveUserId(metadata),
+          threadId: this.identity.threadId,
+          userId: this.identity.userId,
           startedAt: this.startedAt,
         })
       : undefined;
@@ -627,9 +629,9 @@ export class VercelAIRun {
     // attach to its trace.
     if (this.phase !== "active") return this.rootTrace;
 
-    const metadata = eventMetadata(event);
+    this.noteIdentity(event);
     if (this.options.trace) {
-      this.applyIdentity(this.options.trace, metadata);
+      this.applyIdentity(this.options.trace);
       return this.options.trace;
     }
     if (!this.managedTrace) {
@@ -638,7 +640,7 @@ export class VercelAIRun {
         rootTraceInput(eventTraceInput(event)),
       );
     }
-    this.applyIdentity(this.managedTrace, metadata);
+    this.applyIdentity(this.managedTrace);
     const rawInput = eventTraceInput(event);
     if (rawInput !== undefined) {
       // Keep root input as the latest known current-turn value.

@@ -5,7 +5,6 @@ import {
   MODEL,
   READ_DOC_DESCRIPTION,
   SYSTEM_PROMPT,
-  lemmaExampleMetadata,
   listDocs,
   loadExampleEnv,
   modelMessages,
@@ -21,10 +20,9 @@ import { z } from "zod";
 loadExampleEnv();
 requireOpenAIKey();
 
+const lemmaTelemetry = vercelAI();
+
 async function runTurn(turn: ChatTurn): Promise<string> {
-  const lemmaTelemetry = vercelAI({
-    metadata: lemmaExampleMetadata(turn.identity),
-  });
   try {
     const result = await generateText({
       model: openai(MODEL),
@@ -45,9 +43,14 @@ async function runTurn(turn: ChatTurn): Promise<string> {
           execute: async ({ url }) => readDoc(url),
         }),
       },
+      runtimeContext: {
+        threadId: turn.identity.threadId,
+        userId: turn.identity.userId,
+      },
       telemetry: {
         isEnabled: true,
         functionId: AGENT_NAME,
+        includeRuntimeContext: { threadId: true, userId: true },
         integrations: [lemmaTelemetry],
       },
     });

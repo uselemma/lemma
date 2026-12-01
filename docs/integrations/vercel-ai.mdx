@@ -8,9 +8,9 @@ meta:
   audience: "Engineers on AI SDK v6 or v7"
 ---
 
-Use `vercelAI()` when your app calls `generateText`, `streamText`, or an AI SDK agent. The integration supports AI SDK v7 and v6. It creates one Lemma trace for each AI SDK run, puts the current user turn on the root, promotes `threadId` / `userId` from metadata, and records model calls and tool executions as child spans.
+Use `vercelAI()` when your app calls `generateText`, `streamText`, or an AI SDK agent. The integration supports AI SDK v7 and v6. It creates one Lemma trace for each AI SDK run, puts the current user turn on the root, promotes the call’s `threadId` / `userId`, and records model calls and tool executions as child spans.
 
-On AI SDK v7, one `vercelAI()` integration can serve concurrent calls: the AI SDK tags every event of a call with its call ID, and the integration keeps a separate trace per call. Share one integration when its options are the same for every call. Create one per request when its `metadata` carries that request’s `threadId` / `userId`, since AI SDK v7 has no per-call telemetry metadata.
+On AI SDK v7, create one `vercelAI()` integration and share it across requests: the AI SDK tags every event of a call with its call ID, and the integration keeps a separate trace per call. Each call passes its own `threadId` / `userId` through the AI SDK `runtimeContext`; an AI SDK agent returns it from its `prepareCall`.
 
 AI SDK v6 sends no call ID, so create a new `vercelAI()` for each concurrent v6 call. When two v6 runs overlap on one integration, it logs one warning, and their spans get mixed into one trace with some dropped. Sequential reuse works on both versions.
 
@@ -26,21 +26,20 @@ npm install @uselemma/tracing ai zod
 
 ## AI SDK v7
 
-Pass a Lemma telemetry integration to the AI SDK `telemetry.integrations` option. Use `telemetry.functionId` for the agent name. AI SDK v7 has no `telemetry.metadata`, so pass conversation identity to `vercelAI({ metadata })`. Lemma doesn’t read `threadId` or `userId` from the AI SDK’s `runtimeContext`, even when `telemetry.includeRuntimeContext` includes them.
+Pass a Lemma telemetry integration to the AI SDK `telemetry.integrations` option. Use `telemetry.functionId` for the agent name.
+
+AI SDK v7 has no `telemetry.metadata`, so pass the call’s `threadId` / `userId` in `runtimeContext`. Set both keys to `true` in `telemetry.includeRuntimeContext`, since the AI SDK passes telemetry only the keys set to `true` there. A call that doesn’t set its own `threadId` or `userId` gets the one in `vercelAI({ metadata })`, if any.
 
 ```typescript
 import { generateText, tool } from "ai";
 import { z } from "zod";
 import { vercelAI } from "@uselemma/tracing";
 
+// Created once and shared by every request.
 const lemmaTelemetry = vercelAI({
   apiKey: process.env.LEMMA_API_KEY,
   projectId: process.env.LEMMA_PROJECT_ID,
   release: process.env.LEMMA_RELEASE,
-  metadata: {
-    threadId: conversationId,
-    userId: user.id,
-  },
 });
 
 try {
@@ -55,8 +54,13 @@ try {
         execute: async ({ query }) => searchDocs(query),
       }),
     },
+    runtimeContext: {
+      threadId: conversationId,
+      userId: user.id,
+    },
     telemetry: {
       functionId: "support-agent",
+      includeRuntimeContext: { threadId: true, userId: true },
       integrations: [lemmaTelemetry],
     },
   });
@@ -120,22 +124,24 @@ Use the same integration with `streamText`. Call `flush()` after the stream fini
 import { streamText } from "ai";
 import { vercelAI } from "@uselemma/tracing";
 
+// Created once and shared by every request.
 const lemmaTelemetry = vercelAI({
   apiKey: process.env.LEMMA_API_KEY,
   projectId: process.env.LEMMA_PROJECT_ID,
   release: process.env.LEMMA_RELEASE,
-  metadata: {
-    threadId: conversationId,
-    userId: user.id,
-  },
 });
 
 const result = streamText({
   model,
   prompt: userMessage,
   abortSignal: request.signal,
+  runtimeContext: {
+    threadId: conversationId,
+    userId: user.id,
+  },
   telemetry: {
     functionId: "support-agent",
+    includeRuntimeContext: { threadId: true, userId: true },
     integrations: [lemmaTelemetry.withAbortSignal(request.signal)],
   },
 });
@@ -165,7 +171,7 @@ AI SDK v7 includes model and tool durations. AI SDK v6 includes tool execution d
 
 Use `telemetry.functionId` / `experimental_telemetry.functionId` for the agent name, or set it on the integration with `vercelAI({ agentName: "support-agent" })`.
 
-Override metadata keys when needed:
+Read the thread and user from other keys, in `runtimeContext` and metadata alike. On AI SDK v7, set those keys to `true` in `telemetry.includeRuntimeContext`:
 
 ```typescript
 vercelAI({

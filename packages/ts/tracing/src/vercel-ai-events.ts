@@ -43,6 +43,7 @@ export type VercelAIEndEvent = {
   content?: ReadonlyArray<unknown>;
   functionId?: string;
   metadata?: Record<string, unknown>;
+  runtimeContext?: Record<string, unknown>;
   error?: unknown;
   finishReason?: string;
   /** Optional usage when a future AI SDK finish payload includes it. */
@@ -90,6 +91,7 @@ export type VercelAIStepStartEvent = {
   tools?: unknown;
   functionId?: string;
   metadata?: Record<string, unknown>;
+  runtimeContext?: Record<string, unknown>;
 };
 
 export type VercelAIStepEndEvent = {
@@ -159,6 +161,11 @@ export type VercelAIStartEvent = {
   tools?: unknown;
   functionId?: string;
   metadata?: Record<string, unknown>;
+  /**
+   * AI SDK 7 only: the call's runtime context, holding just the keys
+   * `telemetry.includeRuntimeContext` sets to `true`.
+   */
+  runtimeContext?: Record<string, unknown>;
 };
 
 export type VercelAIV6FinishEvent = {
@@ -363,7 +370,7 @@ function messageContent(message: unknown): unknown {
   return message;
 }
 
-export function lookupString(
+function lookupString(
   sources: Array<Record<string, unknown> | undefined>,
   keys: string[],
 ): string | undefined {
@@ -529,6 +536,32 @@ export function eventMetadata(
     : undefined;
 }
 
+export type Identity = { threadId?: string; userId?: string };
+
+/** The threadId and userId in `sources`, under the configured keys. */
+export function readIdentity(
+  sources: Array<Record<string, unknown> | undefined>,
+  options: Pick<VercelAIIntegrationOptions, "threadIdKey" | "userIdKey">,
+): Identity {
+  return {
+    threadId: lookupString(sources, [options.threadIdKey ?? "threadId"]),
+    userId: lookupString(sources, [options.userIdKey ?? "userId"]),
+  };
+}
+
+/**
+ * The call's own threadId and userId, from the AI SDK 7 runtime context or
+ * AI SDK 6 telemetry metadata.
+ */
+export function eventIdentity(
+  event: RunEvent | undefined,
+  options: Pick<VercelAIIntegrationOptions, "threadIdKey" | "userIdKey">,
+): Identity {
+  const runtimeContext =
+    event && "runtimeContext" in event ? event.runtimeContext : undefined;
+  return readIdentity([runtimeContext, eventMetadata(event)], options);
+}
+
 export function traceName(agentName: string | undefined, event?: RunEvent) {
   if (agentName) return agentName;
   const functionId =
@@ -586,20 +619,22 @@ export type VercelAIIntegrationOptions = IntegrationClientOptions & {
         event: VercelAIToolExecutionEndEvent | VercelAIV6ToolCallFinishEvent,
       ) => string);
   /**
-   * Metadata recorded on the trace. Lemma reads `threadId` and `userId` from
-   * it. On AI SDK v7 this is the only source, because v7 telemetry options
-   * have no `metadata`. On v6, `experimental_telemetry.metadata` is merged
-   * over it and wins when both set a key.
+   * Metadata recorded on every trace. Its `threadId` and `userId` apply to
+   * calls that don't set their own: through `runtimeContext` on AI SDK v7,
+   * or `experimental_telemetry.metadata` on v6, which is also merged over
+   * this metadata.
    */
   metadata?: Record<string, unknown>;
   /**
-   * Key looked up on integration or event metadata for threadId.
-   * Default: `threadId`.
+   * Key looked up for threadId in the call's `runtimeContext` or telemetry
+   * metadata, then in this integration's metadata. Default: `threadId`. On
+   * AI SDK v7, `telemetry.includeRuntimeContext` must set it to `true`.
    */
   threadIdKey?: string;
   /**
-   * Key looked up on integration or event metadata for userId.
-   * Default: `userId`.
+   * Key looked up for userId in the call's `runtimeContext` or telemetry
+   * metadata, then in this integration's metadata. Default: `userId`. On
+   * AI SDK v7, `telemetry.includeRuntimeContext` must set it to `true`.
    */
   userIdKey?: string;
 };
