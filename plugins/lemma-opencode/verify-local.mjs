@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { access, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -23,24 +23,15 @@ function run(command, args, options = {}) {
     });
     let stdout = "";
     let stderr = "";
-    const label = `${command.split("/").pop()} ${args[0] ?? ""}`;
-    const echo = (stream, chunk) => {
-      if (!options.stream) return;
-      for (const line of chunk.toString().split("\n")) {
-        if (line) console.log(`[${new Date().toISOString()}] [${label} ${stream}] ${line}`);
-      }
-    };
     const timeout = setTimeout(() => {
       child.kill("SIGTERM");
-      reject(new Error(`${command} ${args.join(" ")} timed out\nstdout:\n${stdout}\nstderr:\n${stderr}`));
+      reject(new Error(`${command} timed out\n${stdout}\n${stderr}`));
     }, options.timeoutMilliseconds ?? 120_000);
     child.stdout.on("data", (chunk) => {
       stdout += chunk.toString();
-      echo("stdout", chunk);
     });
     child.stderr.on("data", (chunk) => {
       stderr += chunk.toString();
-      echo("stderr", chunk);
     });
     child.once("error", (error) => {
       clearTimeout(timeout);
@@ -133,63 +124,12 @@ async function waitFor(predicate, message, timeoutMilliseconds = 15_000) {
 }
 
 const root = await mkdtemp(join(tmpdir(), "lemma-opencode-local-e2e-"));
-const diagnosticPaths = [];
-
-async function walk(path, depth = 0) {
-  const entries = await readdir(path, { withFileTypes: true }).catch(() => []);
-  const lines = [];
-  for (const entry of entries) {
-    const full = join(path, entry.name);
-    if (entry.isDirectory()) {
-      if (entry.name === "node_modules") {
-        lines.push(...(await packageVersions(full)));
-        continue;
-      }
-      if (depth < 4) lines.push(...(await walk(full, depth + 1)));
-    } else {
-      lines.push(full);
-    }
-  }
-  return lines;
-}
-
-async function packageVersions(nodeModules) {
-  const lines = [];
-  for (const entry of await readdir(nodeModules).catch(() => [])) {
-    const names = entry.startsWith("@")
-      ? (await readdir(join(nodeModules, entry)).catch(() => [])).map((name) => `${entry}/${name}`)
-      : [entry];
-    for (const name of names) {
-      const manifest = await readFile(join(nodeModules, name, "package.json"), "utf8").catch(() => "");
-      const version = manifest ? JSON.parse(manifest).version : "?";
-      lines.push(`${nodeModules} :: ${name}@${version}`);
-    }
-  }
-  return lines;
-}
-
-async function dumpDiagnostics() {
-  console.log("==== diagnostics ====");
-  for (const path of diagnosticPaths) {
-    for (const line of await walk(path)) console.log(line);
-  }
-  for (const path of diagnosticPaths) {
-    for (const file of await walk(path)) {
-      if (/\.(log|json|jsonc|toml)$/.test(file) && !file.includes(" :: ")) {
-        const content = await readFile(file, "utf8").catch(() => "");
-        if (content.length < 200_000) console.log(`---- ${file}\n${content}`);
-      }
-    }
-  }
-  console.log("==== end diagnostics ====");
-}
 let ingestRequest;
 let nonTitleModelRequests = 0;
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     const body = await requestBody(request);
-    console.log(`[${new Date().toISOString()}] [stub] ${request.method} ${url.pathname} ${JSON.stringify(body).slice(0, 400)}`);
     if (url.pathname === "/coding-harness/device-authorizations") {
       response.writeHead(201, { "content-type": "application/json" });
       response.end(
@@ -255,7 +195,12 @@ try {
   const apiUrl = `http://127.0.0.1:${address.port}`;
   const packDir = join(root, "pack");
   const consumerDir = join(root, "consumer");
-  const configDir = join(root, "config");
+  // OpenCode also treats $XDG_CONFIG_HOME/opencode as a config directory: it
+  // loads plugins from it and installs dependencies into it. Making that the
+  // OPENCODE_CONFIG_DIR keeps the host's OpenCode config out of the run and
+  // leaves a single directory to provision.
+  const xdgConfigDir = join(root, "xdg-config");
+  const configDir = join(xdgConfigDir, "opencode");
   const dataDir = join(root, "lemma-data");
   const workspaceDir = join(root, "workspace");
   await Promise.all(
@@ -402,54 +347,46 @@ try {
     )}\n`,
   );
 
+  // At startup OpenCode installs @opencode-ai/plugin into each config
+  // directory with its embedded npm client and waits for that install before
+  // loading plugins. Its tarball downloads stall on GitHub-hosted runners, so
+  // install the pinned version with npm instead. OpenCode skips its own
+  // install when package-lock.json already lists the package.
+  await run(
+    "npm",
+    [
+      "install",
+      "--prefix",
+      configDir,
+      "--save-exact",
+      "--ignore-scripts",
+      "--no-audit",
+      "--no-fund",
+      `@opencode-ai/plugin@${OPENCODE_VERSION}`,
+    ],
+    { cwd: configDir },
+  );
+
   const isolatedHome = join(root, "home");
   const environment = {
     ...process.env,
     HOME: isolatedHome,
     OPENCODE_CONFIG_DIR: configDir,
+    XDG_CONFIG_HOME: xdgConfigDir,
     OPENCODE_DISABLE_AUTOUPDATE: "true",
     LEMMA_OPENCODE_DATA_DIR: dataDir,
     XDG_DATA_HOME: join(root, "xdg-data"),
     XDG_CACHE_HOME: join(root, "xdg-cache"),
     XDG_STATE_HOME: join(root, "xdg-state"),
   };
-  diagnosticPaths.push(configDir, join(root, "xdg-cache"), join(root, "xdg-data"), join(root, "xdg-state"), isolatedHome);
-  diagnosticPaths.push(join(homedir(), ".config", "opencode"));
-  {
-    const controlDir = join(root, "npm-control");
-    await mkdir(controlDir, { recursive: true });
-    const started = Date.now();
-    const control = await run(
-      "npm",
-      ["install", "--prefix", controlDir, "--ignore-scripts", "--no-audit", "--no-fund", "--cache", join(root, "npm-control-cache"), "@opencode-ai/plugin@1.18.19"],
-      { cwd: controlDir, timeoutMilliseconds: 300_000, stream: true },
-    ).catch((error) => ({ stdout: "", stderr: String(error) }));
-    console.log(`[diag] node npm install of @opencode-ai/plugin took ${Date.now() - started}ms: ${control.stdout.trim()} ${control.stderr.trim()}`);
-  }
-  const sampler = setInterval(async () => {
-    const lines = [];
-    for (const dir of [join(isolatedHome, ".npm", "_cacache", "tmp"), join(homedir(), ".npm", "_cacache", "tmp")]) {
-      for (const name of await readdir(dir).catch(() => [])) {
-        const info = await stat(join(dir, name)).catch(() => undefined);
-        lines.push(`${join(dir, name)}=${info?.size}`);
-      }
-    }
-    for (const base of [configDir, join(homedir(), ".config", "opencode")]) {
-      const effectFiles = await readdir(join(base, "node_modules", "effect"), { recursive: true }).catch(() => []);
-      const modules = await readdir(join(base, "node_modules")).catch(() => []);
-      lines.push(`${base}: modules=${modules.length} effectFiles=${effectFiles.length}`);
-    }
-    const sockets = await run("ss", ["-tnp"], { timeoutMilliseconds: 5_000 }).catch((error) => ({ stdout: String(error) }));
-    lines.push(...sockets.stdout.split("\n").filter((line) => line.includes("opencode")));
-    console.log(`[${new Date().toISOString()}] [sample] ${lines.join(" | ")}`);
-  }, 5_000);
-  console.log(`[${new Date().toISOString()}] starting opencode debug info`);
-  const debugInfo = await run(opencodePath, ["debug", "info", "--print-logs", "--log-level", "DEBUG"], {
-    cwd: workspaceDir,
-    env: environment,
-    stream: true,
-    timeoutMilliseconds: 360_000,
-  }).finally(() => clearInterval(sampler));
+  const debugInfo = await run(
+    opencodePath,
+    ["debug", "info", "--print-logs", "--log-level", "DEBUG"],
+    {
+      cwd: workspaceDir,
+      env: environment,
+    },
+  );
   assert(
     debugInfo.stdout.includes("uselemma-opencode.js"),
     `OpenCode did not discover the installed Lemma plugin:\n${debugInfo.stdout}\n${debugInfo.stderr}`,
@@ -470,7 +407,16 @@ try {
       workspaceDir,
       ...PROMPT.split(" "),
     ],
-    { cwd: workspaceDir, env: environment, timeoutMilliseconds: 180_000, stream: true },
+    { cwd: workspaceDir, env: environment, timeoutMilliseconds: 180_000 },
+  );
+  // OpenCode's embedded npm client caches under $HOME/.npm, so the cache
+  // exists only if OpenCode installed a package at runtime.
+  assert(
+    !(await access(join(isolatedHome, ".npm")).then(
+      () => true,
+      () => false,
+    )),
+    "OpenCode installed packages at runtime instead of using the provisioned config directory",
   );
   assert(
     result.stdout.includes("OpenCode E2E complete."),
@@ -515,10 +461,6 @@ try {
 
   console.log(`Verified @uselemma/opencode with opencode-ai@${OPENCODE_VERSION}.`);
   console.log("Confirmed setup, plugin loading, native bash capture, and Lemma delivery.");
-  await dumpDiagnostics();
-} catch (error) {
-  await dumpDiagnostics();
-  throw error;
 } finally {
   await new Promise((resolvePromise) => server.close(resolvePromise));
   await rm(root, { recursive: true, force: true });
