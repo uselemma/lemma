@@ -1,32 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { emit, span } from "../mastra-test-helpers";
 import { jsonBody } from "../test-helpers";
 import { disableDebugMode } from "./debug-mode";
-import {
-  LemmaMastraExporter,
-  mastra,
-  type MastraExportedSpan,
-  type MastraTracingEvent,
-} from "./mastra";
-
-function span(partial: Partial<MastraExportedSpan> & Pick<MastraExportedSpan, "id" | "name" | "type">): MastraExportedSpan {
-  return {
-    traceId: "trace_mastra_1",
-    isRootSpan: false,
-    isEvent: false,
-    startTime: "2026-06-29T10:00:00.000Z",
-    endTime: "2026-06-29T10:00:00.100Z",
-    ...partial,
-  };
-}
-
-async function emit(
-  exporter: LemmaMastraExporter,
-  type: MastraTracingEvent["type"],
-  exportedSpan: MastraExportedSpan,
-) {
-  await exporter.exportTracingEvent({ type, exportedSpan });
-  if (exportedSpan.isRootSpan) await exporter.flush();
-}
+import { LemmaMastraExporter, mastra } from "./mastra";
 
 describe("mastra / LemmaMastraExporter", () => {
   beforeEach(() => {
