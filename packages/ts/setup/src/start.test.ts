@@ -20,6 +20,7 @@ import {
   cursorEntry,
   INGEST_KEY,
   printed,
+  REVOKE_ADVICE,
   PROJECT_ID,
   rejection,
   runsAsRoot,
@@ -126,7 +127,7 @@ describe("start", () => {
     );
     expect(printed(run)).not.toContain("Warning: git does not ignore .env");
     // This .env holds no key, so there is none to revoke.
-    expect(printed(run)).not.toContain("Revoke");
+    expect(printed(run)).not.toContain(REVOKE_ADVICE);
     expect(printed(run)).toContain("Lemma setup finished.");
     expect(printed(run)).not.toContain(INGEST_KEY);
   });
