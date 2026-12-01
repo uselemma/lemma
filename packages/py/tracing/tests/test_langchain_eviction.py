@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -115,3 +117,29 @@ def test_maybe_evict_ttl_none_is_noop():
     )
     assert last is None
     assert finalized == []
+
+
+def test_maybe_evict_builds_run_activity_only_when_a_sweep_runs():
+    built = []
+
+    def run_activity():
+        built.append(True)
+        return {}
+
+    def sweep(last_eviction, ttl=timedelta(hours=2)):
+        maybe_evict_stale_traces(
+            {},
+            ttl=ttl,
+            interval=timedelta(minutes=5),
+            last_eviction=last_eviction,
+            now=_ts(),
+            finalize=lambda tid, stored: None,
+            run_activity=run_activity,
+        )
+
+    sweep(last_eviction=_ts(minutes=-1))
+    sweep(last_eviction=None, ttl=None)
+    assert built == []
+
+    sweep(last_eviction=_ts(minutes=-10))
+    assert built == [True]
