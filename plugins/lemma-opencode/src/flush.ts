@@ -6,7 +6,7 @@ import {
   deliverTrace,
   flushPendingTurns as flushQueuedTurns,
   rejectedCredentialNotice as noticeFor,
-  retainedReason,
+  describeRetained,
 } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 import {
   LEMMA_OPENCODE_CREDENTIALS_HELP,
@@ -77,9 +77,9 @@ export async function flushPendingTurns(
           }),
       );
     },
-    retained: (name, error) => {
+    retained: (name, reason) => {
       options.warn?.(
-        `Lemma OpenCode retained a trace for retry (${name}): ${retainedReason(error)}.`,
+        `Lemma OpenCode retained a trace for retry (${name}): ${describeRetained(reason)}.`,
       );
     },
   });

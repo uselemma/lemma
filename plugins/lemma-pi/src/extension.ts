@@ -27,9 +27,9 @@ import {
   type LemmaPiCredentials,
 } from "./credentials.js";
 import {
-  TraceDeliveryError,
   rejectedCredentialNotice,
   rejectedCredentialStatus,
+  type RetainedTurn,
 } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 import {
   flushPendingTurns,
@@ -77,15 +77,17 @@ function assistantResponse(event: AgentEndEvent): string {
  * waits silently until setup points back at it, and a rejected key has its
  * own notice.
  */
-function retryWarning(retained: unknown[]): string | undefined {
-  const failures = retained.filter(
-    (error): error is TraceDeliveryError =>
-      error instanceof TraceDeliveryError && !rejectedCredentialStatus(error),
+function retryWarning(retained: RetainedTurn[]): string | undefined {
+  const failures = retained.flatMap((reason) =>
+    reason.kind === "failed" && !rejectedCredentialStatus(reason.error)
+      ? [reason.error]
+      : [],
   );
   const latest = failures.at(-1);
-  if (!latest) return undefined;
+  if (latest === undefined) return undefined;
   const count = failures.length === 1 ? "1 trace" : `${failures.length} traces`;
-  return `Lemma Pi will retry ${count} after the next turn: ${latest.message}.`;
+  const cause = latest instanceof Error ? latest.message : String(latest);
+  return `Lemma Pi will retry ${count} after the next turn: ${cause}.`;
 }
 
 function warn(ctx: ExtensionContext, message: string): void {
@@ -130,7 +132,12 @@ export function createLemmaPiExtension(
       });
       const message = retryWarning(retained);
       if (message) warn(ctx, message);
-      if (retained.some((error) => rejectedCredentialStatus(error))) {
+      if (
+        retained.some(
+          (reason) =>
+            reason.kind === "failed" && rejectedCredentialStatus(reason.error),
+        )
+      ) {
         await warnIfRejected(ctx);
       }
     } catch (error) {

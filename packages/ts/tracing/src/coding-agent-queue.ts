@@ -405,6 +405,18 @@ export function retainedReason(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+/** Why the shared flush kept a queued turn, for a retry warning. */
+export function describeRetained(reason: RetainedTurn): string {
+  switch (reason.kind) {
+    case "invalid":
+      return "it is not a valid queued trace";
+    case "otherProject":
+      return "it belongs to another Lemma project";
+    case "failed":
+      return retainedReason(reason.error);
+  }
+}
+
 export type RejectedCredentialNotice = {
   /** Identifies one rejection, for showing its notice once. */
   rejectedAt: string;
@@ -500,6 +512,15 @@ async function pendingEntryNames(dataDir: string): Promise<string[]> {
     });
 }
 
+/** Why a flush kept a queued turn for a later flush. */
+export type RetainedTurn =
+  /** The file is unreadable, or not a completed turn of this harness. */
+  | { kind: "invalid" }
+  /** It was queued for another API or project than the stored credential's. */
+  | { kind: "otherProject" }
+  /** Sending it failed. */
+  | { kind: "failed"; error: unknown };
+
 export type FlushPendingTurnsOptions<Credentials extends CredentialScope> = {
   dataDir: string;
   harness: CodingAgentHarnessId;
@@ -517,7 +538,7 @@ export type FlushPendingTurnsOptions<Credentials extends CredentialScope> = {
     remainingMilliseconds: number,
   ) => Promise<void>;
   /** A turn that was not sent stays queued for a later flush. */
-  retained: (name: string, error: unknown) => void;
+  retained: (name: string, reason: RetainedTurn) => void;
 };
 
 /**
@@ -552,22 +573,26 @@ export async function flushPendingTurns<Credentials extends CredentialScope>(
         if (remainingMilliseconds <= 0) return sent;
         attempted.add(name);
         const path = join(pendingDir, name);
+        const pending = await readFile(path, "utf8")
+          .then((text) => JSON.parse(text) as unknown)
+          .catch(() => null);
+        if (!isPendingTurn(pending, options.harness)) {
+          options.retained(name, { kind: "invalid" });
+          continue;
+        }
+        if (
+          pending.apiUrl !== credentials.apiUrl ||
+          pending.projectId !== credentials.projectId
+        ) {
+          options.retained(name, { kind: "otherProject" });
+          continue;
+        }
         try {
-          const pending = JSON.parse(await readFile(path, "utf8")) as unknown;
-          if (!isPendingTurn(pending, options.harness)) {
-            throw new Error("invalid pending turn");
-          }
-          if (
-            pending.apiUrl !== credentials.apiUrl ||
-            pending.projectId !== credentials.projectId
-          ) {
-            throw new Error("it belongs to another Lemma project");
-          }
           await options.send(pending.turn, credentials, remainingMilliseconds);
           await unlink(path);
           sent += 1;
         } catch (error) {
-          options.retained(name, error);
+          options.retained(name, { kind: "failed", error });
           if (
             await stopOnRejectedCredential(
               options.dataDir,

@@ -30,6 +30,7 @@ import {
   retainedReason,
   stopOnRejectedCredential,
   writePendingTurn,
+  type RetainedTurn,
 } from "./coding-agent-queue";
 
 const directories: string[] = [];
@@ -179,7 +180,7 @@ describe("coding-agent pending queue", () => {
       }
       let clock = 0;
       const sent: string[] = [];
-      const retained: unknown[] = [];
+      const retained: RetainedTurn[] = [];
 
       const count = await flushPendingTurns({
         dataDir: directory,
@@ -192,12 +193,12 @@ describe("coding-agent pending queue", () => {
           if (prompt === "second") throw new Error("503");
           sent.push(prompt);
         },
-        retained: (_name, error) => retained.push(error),
+        retained: (_name, reason) => retained.push(reason),
       });
 
       expect(count).toBe(2);
       expect(sent).toEqual(["first", "third"]);
-      expect(retained).toEqual([new Error("503")]);
+      expect(retained).toEqual([{ kind: "failed", error: new Error("503") }]);
       expect(await readdir(join(directory, "pending"))).toHaveLength(2);
     });
 
@@ -221,14 +222,11 @@ describe("coding-agent pending queue", () => {
         deadline: Number.POSITIVE_INFINITY,
         credentials: async () => scope,
         send,
-        retained: (_name, error) => reasons.push(String(error)),
+        retained: (_name, reason) => reasons.push(reason.kind),
       });
 
       expect(send).not.toHaveBeenCalled();
-      expect(reasons.sort()).toEqual([
-        "Error: invalid pending turn",
-        "Error: it belongs to another Lemma project",
-      ]);
+      expect(reasons.sort()).toEqual(["invalid", "otherProject"]);
       expect(await readdir(join(directory, "pending"))).toHaveLength(2);
     });
 
