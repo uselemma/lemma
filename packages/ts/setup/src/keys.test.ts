@@ -17,6 +17,7 @@ import {
   EXISTING_KEY,
   INGEST_KEY,
   printed,
+  REVOKE_ADVICE,
   PRODUCTION_MCP_ENTRY,
   PROJECT_ID,
   rejection,
@@ -91,10 +92,10 @@ describe("existing keys", () => {
     expect(
       await readFile(setupPaths(run.home, run.app).savedKeys, "utf8"),
     ).toBe(`LEMMA_API_KEY=${INGEST_KEY}\nLEMMA_PROJECT_ID=${PROJECT_ID}\n`);
-    const revoke =
-      "In your organization settings, under Developer → API keys, revoke the LEMMA_API_KEY it holds, in case it was pushed.";
     // At start, again at wait before polling, and with the saved file's path.
-    expect(run.lines.filter((line) => line.endsWith(revoke))).toHaveLength(3);
+    expect(
+      run.lines.filter((line) => line.endsWith(REVOKE_ADVICE)),
+    ).toHaveLength(3);
     expect(printed(run)).not.toContain(EXISTING_KEY);
   });
 
