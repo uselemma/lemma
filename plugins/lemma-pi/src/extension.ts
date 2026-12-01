@@ -78,8 +78,8 @@ function retainedWarning(retained: RetainedTurn[]): string | undefined {
   const failures = retained.flatMap((reason) =>
     reason.kind === "failed" ? [reason.error] : [],
   );
+  if (failures.length === 0) return undefined;
   const latest = failures.at(-1);
-  if (latest === undefined) return undefined;
   if (
     latest instanceof TraceDeliveryError &&
     latest.credentialRejected &&

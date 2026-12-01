@@ -341,6 +341,50 @@ describe("Pi extension compatibility adapter", () => {
       expect(unhandled).not.toHaveBeenCalled();
     });
 
+    it("stays silent about a turn queued for another project", async () => {
+      const fixture = extensionFixture();
+      await writePendingTurn(
+        completeCodingAgentTurn(
+          startCodingAgentTurn({
+            harness: "pi",
+            sessionId: "session-0",
+            turnId: "turn-0",
+            prompt: "elsewhere",
+            startedAt: "2026-08-21T01:00:00.000Z",
+          }),
+          { response: "Done", endedAt: "2026-08-21T01:00:01.000Z" },
+        ),
+        { ...credentials, projectId: "20000000-0000-0000-0000-000000000002" },
+        { dataDir },
+      );
+      const sendTrace = vi.fn(async () => undefined);
+      createLemmaPiExtension({ readCredentials: () => credentials, sendTrace })(
+        fixture.pi,
+      );
+
+      await fixture.runTurn("first");
+
+      expect(sendTrace).toHaveBeenCalledOnce();
+      expect(fixture.warnings).toEqual([]);
+      expect(await pendingFiles()).toHaveLength(1);
+    });
+
+    it("names the cause of a send that failed for another reason", async () => {
+      const fixture = extensionFixture();
+      createLemmaPiExtension({
+        readCredentials: () => credentials,
+        sendTrace: async () => {
+          throw new Error("disk full");
+        },
+      })(fixture.pi);
+
+      await fixture.runTurn("first");
+
+      expect(fixture.warnings).toEqual([
+        "Lemma Pi will retry 1 trace after the next turn: disk full.",
+      ]);
+    });
+
     it("names setup only when Lemma rejects the credential", async () => {
       const fixture = extensionFixture();
       vi.stubGlobal(
