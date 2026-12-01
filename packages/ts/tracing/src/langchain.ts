@@ -57,8 +57,6 @@ type StoredRun = {
   parentRunId?: string;
   /** True when this run created and owns the managed trace. */
   ownsTrace: boolean;
-  /** Set through `RunRegistry.markAwaitingTools`; see there. */
-  awaitingTools?: boolean;
 };
 
 type StoredTrace = {
@@ -915,7 +913,6 @@ export class LemmaLangChainCallbackHandler {
     };
   }
 
-
   private endStoredRun(
     run: StoredRun,
     options: Omit<SpanOptions, "id" | "name" | "type" | "startedAt">,
@@ -1223,12 +1220,6 @@ export class LemmaLangChainCallbackHandler {
     });
   }
 
-  private deferredOwnerFor(owningTraceId: string): StoredRun | undefined {
-    // An owner's run is keyed by its root run id, which is also the trace id.
-    const run = this.runs.get(owningTraceId);
-    return run?.ownsTrace && run.awaitingTools ? run : undefined;
-  }
-
   handleLLMEnd(output: LLMResult, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run?.handle) return;
@@ -1281,7 +1272,7 @@ export class LemmaLangChainCallbackHandler {
   }
 
   private finalizeDeferredOwner(owningTraceId: string, rootError?: string) {
-    const deferred = this.deferredOwnerFor(owningTraceId);
+    const deferred = this.runs.toolLoopOwner(owningTraceId);
     if (!deferred) return;
     const stored = this.storedTrace(deferred.owningTraceId);
     if (stored && rootError) this.noteRootError(stored, rootError);
@@ -1527,8 +1518,8 @@ export class LemmaLangChainCallbackHandler {
   async flush(): Promise<void> {
     // An owned LLM that ended with tool_calls has ended its root run; its
     // trace stays open only while runs nested under it are still running.
-    for (const traceId of this.runs.idleToolLoopOwners()) {
-      this.finalizeDeferredOwner(traceId);
+    for (const traceId of Array.from(this.traces.keys())) {
+      if (!this.runs.isRunning(traceId)) this.finalizeDeferredOwner(traceId);
     }
     await Promise.all(this.pending);
   }
