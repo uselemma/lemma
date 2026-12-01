@@ -330,7 +330,7 @@ describe("REST routes in skills", () => {
     );
   });
 
-  it("flags a span that reads as a route but isn't in the METHOD /path form, and leaves other spans alone", () => {
+  it("flags a span that reads as a route but isn't in the METHOD /path form, a bare templated path included, and leaves other spans alone", () => {
     const form = "isn't a route in the form `METHOD /path?query`";
     assert.deepEqual(
       problems(
@@ -338,13 +338,15 @@ describe("REST routes in skills", () => {
           "`GET https://api.uselemma.ai/traces/{trace_id}`",
           "`get /traces/{trace_id}`",
           "`GET /traces/{trace_id} (with fields)`",
-          "`Get started` and `PUT it back`",
+          "`POST` the body to `/traces/{trace_id}/catalog`",
+          "`Get started`, `PUT it back`, `/mcp`, and `~/.lemma/setup/`",
         ].join("\n"),
       ),
       [
         `1: \`GET https://api.uselemma.ai/traces/{trace_id}\` ${form}`,
         `2: \`get /traces/{trace_id}\` ${form}`,
         `3: \`GET /traces/{trace_id} (with fields)\` ${form}`,
+        `4: \`/traces/{trace_id}/catalog\` ${form}`,
       ],
     );
   });

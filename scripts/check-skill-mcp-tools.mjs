@@ -268,11 +268,13 @@ const NAME_SPAN = /(?<!`)`([^`\s]+)`(?!`)/g;
 
 /**
  * A backticked span that reads as a REST route: a method, then a path with a
- * `/`, in any case and across a line break. It is matched apart from names,
- * and starts at a method, so an unpaired backtick can't hide a later one.
+ * `/`, in any case and across a line break; or a bare path with a `{param}`,
+ * as the docs write one after a method outside the span. It is matched
+ * apart from names, and starts at a method or a `/`, so an unpaired backtick
+ * can't hide a later one.
  */
 const ROUTE_SPAN =
-  /(?<!`)`((?:GET|POST|PUT|PATCH|DELETE)\s+[^`\s]*\/[^`]*)`(?!`)/gi;
+  /(?<!`)`((?:(?:GET|POST|PUT|PATCH|DELETE)\s+[^`\s]*\/|\/[^`\s]*\{)[^`]*)`(?!`)/gi;
 
 /** The one form a cited route takes. */
 const ROUTE = /^(GET|POST|PUT|PATCH|DELETE) (\/[^\s?]*)(?:\?(\S*))?$/;
@@ -312,29 +314,26 @@ function readExample(fence) {
   return { line: fence.line, name: example.operation_id, input: example.input };
 }
 
-/**
- * A route span as cited: its text on one line, and the route and query keys
- * when it takes the form `ROUTE` describes.
- */
-function readRoute(span) {
+/** What is wrong with a route span, given each live route's query keys. */
+function routeProblems(span, routeQueries) {
   const text = span.replace(/\s+/g, " ");
   const route = ROUTE.exec(text);
-  return route
-    ? {
-        text,
-        route: routeKey(route[1], route[2]),
-        query: [...new URLSearchParams(route[3] ?? "").keys()],
-      }
-    : { text, route: null, query: [] };
+  if (!route) {
+    return [`\`${text}\` isn't a route in the form \`METHOD /path?query\``];
+  }
+  const query = routeQueries.get(routeKey(route[1], route[2]));
+  if (!query) return [`\`${text}\` is not a route in ${OPENAPI_URL}`];
+  return [...new URLSearchParams(route[3] ?? "").keys()]
+    .filter((key) => !query.has(key))
+    .map((key) => `\`${text}\` has no query parameter \`${key}\``);
 }
 
 /**
- * A skill file read outside its code blocks for backticked names that
- * `isStaleToolName` accepts and for route spans, which a line break may
- * split as Markdown allows; and each code block that names `operation_id`,
- * read as an operation example.
+ * A skill file read outside its code blocks for backticked names and route
+ * spans, which a line break may split as Markdown allows; and each code block
+ * that names `operation_id`, read as an operation example.
  */
-function readSkill(markdown, isStaleToolName) {
+function readSkill(markdown) {
   const prose = [];
   const examples = [];
   let fence = null;
@@ -368,14 +367,12 @@ function readSkill(markdown, isStaleToolName) {
   // Code-block lines are blank in `text`, so offsets keep their line.
   const text = prose.join("\n");
   const lineAt = (offset) => text.slice(0, offset).split("\n").length;
-  const mentions = [...text.matchAll(NAME_SPAN)]
-    .filter(([, name]) => isStaleToolName(name))
-    .map((match) => ({ name: match[1], line: lineAt(match.index) }));
-  const routes = [...text.matchAll(ROUTE_SPAN)].map((match) => ({
-    ...readRoute(match[1]),
-    line: lineAt(match.index),
-  }));
-  return { mentions, routes, examples };
+  const spans = (pattern) =>
+    [...text.matchAll(pattern)].map((match) => ({
+      text: match[1],
+      line: lineAt(match.index),
+    }));
+  return { names: spans(NAME_SPAN), routes: spans(ROUTE_SPAN), examples };
 }
 
 /** What is wrong with each citation in `files`, given the live catalog. */
@@ -392,35 +389,18 @@ export function checkSkills(files, catalog) {
     `\`${name}\` is not an operation in ${OPENAPI_URL}`;
   const problems = [];
   for (const { path, text } of files) {
-    const { mentions, routes, examples } = readSkill(text, isStaleToolName);
-    for (const { name, line } of mentions) {
-      problems.push({ path, line, message: missing(name) });
-    }
-    for (const cited of routes) {
-      const at = { path, line: cited.line };
-      if (cited.route === null) {
-        problems.push({
-          ...at,
-          message: `\`${cited.text}\` isn't a route in the form \`METHOD /path?query\``,
-        });
-        continue;
-      }
-      const query = routeQueries.get(cited.route);
-      if (!query) {
-        problems.push({
-          ...at,
-          message: `\`${cited.text}\` is not a route in ${OPENAPI_URL}`,
-        });
-        continue;
-      }
-      for (const name of cited.query.filter((key) => !query.has(key))) {
-        problems.push({
-          ...at,
-          message: `\`${cited.text}\` has no query parameter \`${name}\``,
-        });
+    const skill = readSkill(text);
+    for (const { text: name, line } of skill.names) {
+      if (isStaleToolName(name)) {
+        problems.push({ path, line, message: missing(name) });
       }
     }
-    for (const example of examples) {
+    for (const { text: span, line } of skill.routes) {
+      for (const message of routeProblems(span, routeQueries)) {
+        problems.push({ path, line, message });
+      }
+    }
+    for (const example of skill.examples) {
       const { line } = example;
       if (example.invalid) {
         problems.push({ path, line, message: example.invalid });
