@@ -15,6 +15,7 @@ from .langchain_eviction import (
     maybe_evict_stale_traces,
 )
 from .langchain_span_filter import StoredRun, end_run_handle, store_run
+from .langchain_tool_result import tool_end_error
 from .payload import BeforeSend, lookup_id
 from .error_message import describe_error
 from .langsmith_parent import resolve_traceable_ghost
@@ -1304,7 +1305,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         if run is None:
             return
         ended_at = _now()
-        soft_error = tool_result_error(output)
+        soft_error = tool_end_error(output)
         if soft_error is not None:
             end_run_handle(
                 run,
