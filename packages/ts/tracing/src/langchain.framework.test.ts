@@ -13,6 +13,7 @@ import { createAgent } from "langchain";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
+  captureWarnings,
   gate,
   ingestFetchMock,
   jsonBody,
@@ -247,6 +248,37 @@ describe("langChain flush on a shared handler", () => {
         spans: ["retrieve:true", "answer:true"],
       },
     ]);
+  });
+});
+
+describe("langChain open-trace TTL through real LangChain", () => {
+  it("sends an abandoned stream's partial trace once it idles past openTraceTtlMs", async () => {
+    const fetchMock = ingestFetchMock();
+    const h = handler(fetchMock, { openTraceTtlMs: 20, evictionIntervalMs: 0 });
+    const warn = captureWarnings();
+    const tokens = RunnableLambda.from(async function* () {
+      for (let i = 0; i < 100; i++) yield `tok${i} `;
+    }).withConfig({ runName: "stream" });
+
+    const stream = await tokens.stream("q", { callbacks: [h] });
+    let chunks = 0;
+    for await (const _chunk of stream) if (++chunks === 3) break;
+    await h.flush();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await new Promise((resolve) => setTimeout(resolve, 40));
+    await RunnableLambda.from(async (x: string) => x).invoke("next", {
+      callbacks: [h],
+    });
+    await h.flush();
+
+    const traces = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+    expect(traces.map((t: { name: string }) => t.name)).toEqual([
+      "stream",
+      "RunnableLambda",
+    ]);
+    expect(traces[0].error ?? null).toBeNull();
+    expect(warn).toHaveBeenCalledTimes(1);
   });
 });
 

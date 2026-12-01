@@ -22,6 +22,10 @@ export class RunRegistry<R extends TrackedRun> {
     return this.runs.get(runId);
   }
 
+  values(): IterableIterator<R> {
+    return this.runs.values();
+  }
+
   set(runId: string, run: R): void {
     this.delete(runId);
     this.runs.set(runId, run);

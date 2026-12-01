@@ -6,6 +6,7 @@ import {
   type TraceHandle,
 } from "./client";
 import { describeError } from "./error-message";
+import { IdleTraceSweeper, type IdleTraceOptions } from "./langchain-eviction";
 import { RunRegistry } from "./langchain-runs";
 import { scheduleMacrotask } from "./schedule";
 import { toolResultError } from "./tool-result";
@@ -31,7 +32,7 @@ type LLMResult = {
   llmOutput?: Record<string, unknown>;
 };
 
-export type LangChainIntegrationOptions = {
+export type LangChainIntegrationOptions = IdleTraceOptions & {
   lemma?: Lemma;
   apiKey?: LemmaClientOptions["apiKey"];
   projectId?: LemmaClientOptions["projectId"];
@@ -710,9 +711,11 @@ export class LemmaLangChainCallbackHandler {
   private readonly runs = new RunRegistry<StoredRun>();
   private readonly traces = new Map<string, StoredTrace>();
   private readonly pending = new Set<Promise<void>>();
+  private readonly idleTraces: IdleTraceSweeper;
 
   constructor(private readonly options: LangChainIntegrationOptions = {}) {
     this.lemma = options.lemma;
+    this.idleTraces = new IdleTraceSweeper(options);
   }
 
   private getLemma() {
@@ -952,6 +955,17 @@ export class LemmaLangChainCallbackHandler {
     await sent;
   }
 
+  /** Send the partial trace of each root idle past `openTraceTtlMs`, and forget it. */
+  private evictIdleTraces() {
+    this.idleTraces.sweep(
+      this.traces,
+      this.runs.values(),
+      (rootRunId, stored) => {
+        void this.finalizeTrace(rootRunId, stored);
+      },
+    );
+  }
+
   /**
    * Send an owner's trace on a later macrotask and track it in `pending`.
    * Callbacks never await delivery, and recordResult(invoke return) can still
@@ -996,6 +1010,7 @@ export class LemmaLangChainCallbackHandler {
     runType?: string,
     name?: string,
   ) {
+    this.evictIdleTraces();
     const startedAt = new Date();
     const chainName = name ?? serializedName(serialized, "langchain-chain");
 
@@ -1112,6 +1127,7 @@ export class LemmaLangChainCallbackHandler {
     metadata?: Record<string, unknown>,
     _runName?: string,
   ) {
+    this.evictIdleTraces();
     const startedAt = new Date();
     const attachment = this.resolveAttachment(runId, parentRunId, () =>
       this.createOwnedTrace(
@@ -1170,6 +1186,7 @@ export class LemmaLangChainCallbackHandler {
     metadata?: Record<string, unknown>,
     _runName?: string,
   ) {
+    this.evictIdleTraces();
     const startedAt = new Date();
     const flatMessages = messages.flat();
     const normalized = normalizeMessages(flatMessages);
@@ -1317,6 +1334,7 @@ export class LemmaLangChainCallbackHandler {
     _runName?: string,
     _toolCallId?: string,
   ) {
+    this.evictIdleTraces();
     const startedAt = new Date();
     const attachment = this.resolveAttachment(runId, parentRunId, () =>
       this.createOwnedTrace(
@@ -1427,6 +1445,7 @@ export class LemmaLangChainCallbackHandler {
     metadata?: Record<string, unknown>,
     _name?: string,
   ) {
+    this.evictIdleTraces();
     const startedAt = new Date();
     const attachment = this.resolveAttachment(runId, parentRunId, () =>
       this.createOwnedTrace(
