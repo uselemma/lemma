@@ -15,6 +15,8 @@ The setup command opens Lemma's scoped coding-harness authorization page, lets y
 
 The installed extension records Pi's prompt, model, and tool lifecycle events and sends one complete trace after the agent is fully settled, including automatic retries, compaction retries, and queued continuations. Current Pi CLI releases do not expose an `@earendil-works/pi-telemetry` context to extensions, so the package uses Pi's native extension events as a compatibility bridge for CLI sessions.
 
+Each completed turn is written to `~/.pi/agent/lemma/pending` before it is sent. A turn whose delivery fails stays there and is sent after the next completed turn or when the next Pi session starts, so a network error or a Lemma outage delays a trace instead of losing it. Each send spends at most ten seconds on the backlog. A warning names the cause; only a credential Lemma rejects asks you to run setup again.
+
 ## Pi AgentHarness sessions
 
 Pi applications that construct `AgentHarness` can use the telemetry interface directly:
@@ -29,7 +31,7 @@ const { harness } = await AgentHarness.create({
 });
 ```
 
-The exporter maps `pi.ai.request` spans to Lemma generations, `pi.harness.tool` spans to Lemma tools, and other Pi telemetry spans to regular SDK spans. It posts only to `/traces/ingest`.
+The exporter maps `pi.ai.request` spans to Lemma generations, `pi.harness.tool` spans to Lemma tools, and other Pi telemetry spans to regular SDK spans. It posts only to `/traces/ingest`, once per root operation, and reports a failed send through `onDeliveryError` without retrying it.
 
 Generated `scripts/` and `extensions/` are not committed. Build them with `pnpm --filter @uselemma/pi build` before tests or pack.
 

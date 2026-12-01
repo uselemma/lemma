@@ -1,14 +1,40 @@
+import { mkdtempSync } from "node:fs";
+import { readdir, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import type {
   ExtensionAPI,
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { CompletedCodingAgentTurn } from "@uselemma/tracing";
+import {
+  completeCodingAgentTurn,
+  startCodingAgentTurn,
+  type CompletedCodingAgentTurn,
+} from "@uselemma/tracing";
 import type { LemmaPiCredentials } from "./credentials.js";
 import { createLemmaPiExtension } from "./extension.js";
+import { TraceDeliveryError } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+import { writePendingTurn } from "./pending.js";
 
 type Handler = (event: never, context: ExtensionContext) => unknown;
+
+const credentials: LemmaPiCredentials = {
+  version: 1,
+  apiUrl: "https://api.example.test",
+  projectId: "10000000-0000-0000-0000-000000000001",
+  credentialId: "credential-1",
+  accessToken: "lemma_ci_scoped-secret",
+};
+
+let dataDir: string;
+
+beforeEach(() => {
+  dataDir = mkdtempSync(join(tmpdir(), "lemma-pi-extension-"));
+  vi.stubEnv("LEMMA_PI_DATA_DIR", dataDir);
+});
 
 function extensionFixture() {
   const handlers = new Map<string, Handler>();
@@ -21,11 +47,27 @@ function extensionFixture() {
     sessionManager: { getSessionId: () => "session-1" },
     ui: { notify: (message: string) => warnings.push(message) },
   } as unknown as ExtensionContext;
-  return { handlers, pi, context, warnings };
+  const emit = async (name: string, event: Record<string, unknown> = {}) => {
+    await handlers.get(name)?.({ type: name, ...event } as never, context);
+  };
+  const runTurn = async (prompt: string) => {
+    await emit("before_agent_start", { prompt });
+    await emit("agent_end", {
+      messages: [{ role: "assistant", content: `Answered ${prompt}` }],
+    });
+    await emit("agent_settled");
+  };
+  return { handlers, pi, context, warnings, emit, runTurn };
 }
 
-afterEach(() => {
+async function pendingFiles(): Promise<string[]> {
+  return readdir(join(dataDir, "pending")).catch(() => []);
+}
+
+afterEach(async () => {
   vi.unstubAllGlobals();
+  vi.unstubAllEnvs();
+  await rm(dataDir, { recursive: true, force: true });
 });
 
 describe("Pi extension compatibility adapter", () => {
@@ -190,6 +232,176 @@ describe("Pi extension compatibility adapter", () => {
       turnId: "turn-1",
       prompt: "Retry this",
       response: "Recovered",
+    });
+  });
+
+  describe("when delivery fails", () => {
+    it("keeps the turn and sends it after the next turn", async () => {
+      const fixture = extensionFixture();
+      const statuses = [503, 201, 201];
+      const fetchMock = vi.fn<typeof fetch>(
+        async () => new Response("{}", { status: statuses.shift() }),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      let turn = 0;
+      createLemmaPiExtension({
+        createId: () => `turn-${++turn}`,
+        readCredentials: () => credentials,
+      })(fixture.pi);
+
+      await fixture.runTurn("first");
+      expect(fixture.warnings).toEqual([
+        "Lemma Pi will retry 1 trace after the next turn: Lemma answered HTTP 503.",
+      ]);
+      expect(await pendingFiles()).toHaveLength(1);
+
+      await fixture.runTurn("second");
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      const prompts = fetchMock.mock.calls
+        .slice(1)
+        .map(([, init]) => JSON.parse(String(init?.body)).trace.input)
+        .sort();
+      expect(prompts).toEqual(["first", "second"]);
+      expect(await pendingFiles()).toEqual([]);
+      expect(fixture.warnings).toHaveLength(1);
+    });
+
+    it("sends turns kept by an earlier session when a session starts", async () => {
+      const fixture = extensionFixture();
+      await writePendingTurn(
+        completeCodingAgentTurn(
+          startCodingAgentTurn({
+            harness: "pi",
+            sessionId: "session-0",
+            turnId: "turn-0",
+            prompt: "earlier",
+            startedAt: "2026-08-21T01:00:00.000Z",
+          }),
+          { response: "Done", endedAt: "2026-08-21T01:00:01.000Z" },
+        ),
+        credentials,
+        { dataDir },
+      );
+      const sendTrace = vi.fn(
+        async (_turn: CompletedCodingAgentTurn) => undefined,
+      );
+      createLemmaPiExtension({
+        readCredentials: () => credentials,
+        sendTrace,
+      })(fixture.pi);
+
+      await fixture.emit("session_start", { reason: "startup" });
+
+      await vi.waitFor(async () => {
+        expect(await pendingFiles()).toEqual([]);
+      });
+      expect(sendTrace).toHaveBeenCalledOnce();
+      expect(sendTrace.mock.calls[0][0]).toMatchObject({ prompt: "earlier" });
+    });
+
+    it("survives a session replaced while the startup flush runs", async () => {
+      const fixture = extensionFixture();
+      await writePendingTurn(
+        completeCodingAgentTurn(
+          startCodingAgentTurn({
+            harness: "pi",
+            sessionId: "session-0",
+            turnId: "turn-0",
+            prompt: "earlier",
+            startedAt: "2026-08-21T01:00:00.000Z",
+          }),
+          { response: "Done", endedAt: "2026-08-21T01:00:01.000Z" },
+        ),
+        credentials,
+        { dataDir },
+      );
+      const unhandled = vi.fn();
+      process.on("unhandledRejection", unhandled);
+      const sendTrace = vi.fn(async () => {
+        throw new TraceDeliveryError(503, new Error("unavailable"));
+      });
+      createLemmaPiExtension({ readCredentials: () => credentials, sendTrace })(
+        fixture.pi,
+      );
+      const stale = {
+        ...fixture.context,
+        get ui(): never {
+          throw new Error("stale extension context");
+        },
+      } as unknown as ExtensionContext;
+
+      await fixture.handlers.get("session_start")?.(
+        { type: "session_start", reason: "startup" } as never,
+        stale,
+      );
+      await vi.waitFor(() => expect(sendTrace).toHaveBeenCalledOnce());
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      process.off("unhandledRejection", unhandled);
+
+      expect(unhandled).not.toHaveBeenCalled();
+    });
+
+    it("stays silent about a turn queued for another project", async () => {
+      const fixture = extensionFixture();
+      await writePendingTurn(
+        completeCodingAgentTurn(
+          startCodingAgentTurn({
+            harness: "pi",
+            sessionId: "session-0",
+            turnId: "turn-0",
+            prompt: "elsewhere",
+            startedAt: "2026-08-21T01:00:00.000Z",
+          }),
+          { response: "Done", endedAt: "2026-08-21T01:00:01.000Z" },
+        ),
+        { ...credentials, projectId: "20000000-0000-0000-0000-000000000002" },
+        { dataDir },
+      );
+      const sendTrace = vi.fn(async () => undefined);
+      createLemmaPiExtension({ readCredentials: () => credentials, sendTrace })(
+        fixture.pi,
+      );
+
+      await fixture.runTurn("first");
+
+      expect(sendTrace).toHaveBeenCalledOnce();
+      expect(fixture.warnings).toEqual([]);
+      expect(await pendingFiles()).toHaveLength(1);
+    });
+
+    it("names the cause of a send that failed for another reason", async () => {
+      const fixture = extensionFixture();
+      createLemmaPiExtension({
+        readCredentials: () => credentials,
+        sendTrace: async () => {
+          throw new Error("disk full");
+        },
+      })(fixture.pi);
+
+      await fixture.runTurn("first");
+
+      expect(fixture.warnings).toEqual([
+        "Lemma Pi will retry 1 trace after the next turn: disk full.",
+      ]);
+    });
+
+    it("names setup only when Lemma rejects the credential", async () => {
+      const fixture = extensionFixture();
+      vi.stubGlobal(
+        "fetch",
+        vi.fn<typeof fetch>(
+          async () => new Response("echo lemma_ci_scoped-secret", { status: 401 }),
+        ),
+      );
+      createLemmaPiExtension({ readCredentials: () => credentials })(
+        fixture.pi,
+      );
+
+      await fixture.runTurn("first");
+
+      expect(fixture.warnings).toEqual([
+        "Lemma rejected the Pi credential (HTTP 401). Run `pnpm dlx @uselemma/pi setup` to reconnect or rotate it.",
+      ]);
     });
   });
 
