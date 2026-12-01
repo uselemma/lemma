@@ -222,7 +222,7 @@ await e2b.run({
 for (const event of e2b.events) turn.apply(event);
 
 sandbox.end();
-await turn.end({ output }); // strict ingest: retry the same payload on failure
+await turn.end({ output }); // strict: a failed send throws (an IngestError when Lemma rejects it); call end() again to retry
 ```
 
 In the child process, do not construct `Lemma` and do not call `/traces/ingest`:

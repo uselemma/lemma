@@ -1166,17 +1166,10 @@ export class Lemma {
     const url = `${this.baseUrl}${INGEST_PATH}`;
 
     let response: Response;
-    let failureBody: string;
     try {
-      ({ response, failureBody } = await withIngestTimeout(async (signal) => {
-        const response = await this.postIngest(body, signal);
-        // Read under the same timeout, so a stalled body can't hang the test.
-        const failureBody =
-          response.status === EXPECTED_INGEST_SUCCESS_STATUS
-            ? ""
-            : await response.text().catch(() => "");
-        return { response, failureBody };
-      }));
+      response = await withIngestTimeout((signal) =>
+        this.postIngest(body, signal),
+      );
     } catch {
       hints.push("ingest request failed (network error)");
       return {
@@ -1191,6 +1184,11 @@ export class Lemma {
     if (response.status !== EXPECTED_INGEST_SUCCESS_STATUS) {
       ingestWarnings.push(
         `expected status ${EXPECTED_INGEST_SUCCESS_STATUS}, got ${response.status}`,
+      );
+      // Best effort under its own timeout: a stalled body must neither hang
+      // the smoke test nor hide the status Lemma returned.
+      const failureBody = await withIngestTimeout(() => response.text()).catch(
+        () => "",
       );
       const hint = ingestFailureHint(response.status, failureBody);
       if (hint) hints.push(hint);

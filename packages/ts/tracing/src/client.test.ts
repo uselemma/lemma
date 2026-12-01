@@ -1362,7 +1362,7 @@ describe("Lemma", () => {
     expect(result.hints).toContain("span.name is required");
   });
 
-  it("debugSmokeTest returns within the ingest timeout when a rejection's body stalls", async () => {
+  it("debugSmokeTest keeps a rejection's status when its body stalls", async () => {
     const stalledBody = new ReadableStream<Uint8Array>({ start() {} });
     const lemma = new Lemma({
       apiKey: "sk_test_12345678",
@@ -1374,6 +1374,8 @@ describe("Lemma", () => {
     const { result, elapsedMs } = await timed(() => lemma.debugSmokeTest());
 
     expect(result.ok).toBe(false);
+    expect(result.ingest).toMatchObject({ status: 400 });
+    expect(result.hints).toContain("ingest rejected the payload as invalid");
     expect(elapsedMs).toBeLessThanOrEqual(INGEST_REQUEST_TIMEOUT_MS);
   });
 
