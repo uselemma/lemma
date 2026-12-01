@@ -58,17 +58,17 @@ try {
       integrations: [lemmaTelemetry],
     },
   });
-  await lemmaTelemetry.flush();
   return result.text;
-} catch (error) {
-  await lemmaTelemetry.fail(error);
-  throw error;
+} finally {
+  await lemmaTelemetry.flush();
 }
 ```
 
+AI SDK v7 reports a failed call to the integration through `onError`, so the run is sent with status `ERROR` without a `catch` for Lemma. Flushing in `finally` sends a failed or stopped run before a serverless function exits.
+
 ## AI SDK v6
 
-For AI SDK v6, pass the same helper through `experimental_telemetry.integrations`. Use `experimental_telemetry.functionId` for the agent name.
+For AI SDK v6, pass the same helper through `experimental_telemetry.integrations`. Use `experimental_telemetry.functionId` for the agent name. AI SDK v6 doesn’t report errors to telemetry integrations, so call `fail(error)` when the call throws.
 
 ```typescript
 import { generateText, tool } from "ai";
@@ -112,7 +112,7 @@ try {
 
 ## Streaming
 
-Use the same per-operation integration with `streamText`. Call `flush()` after the stream finishes to send the trace. Call `fail(error)` if the call throws before a terminal callback.
+Use the same per-operation integration with `streamText`. Call `flush()` after the stream finishes to send the trace.
 
 ```typescript
 import { streamText } from "ai";
@@ -131,18 +131,23 @@ const lemmaTelemetry = vercelAI({
 const result = streamText({
   model,
   prompt: userMessage,
+  abortSignal: request.signal,
   telemetry: {
     functionId: "support-agent",
     integrations: [lemmaTelemetry],
   },
 });
 
-for await (const _part of result.fullStream) {
-  // stream to your response
+try {
+  for await (const _part of result.fullStream) {
+    // stream to your response
+  }
+} finally {
+  await lemmaTelemetry.flush();
 }
-
-await lemmaTelemetry.flush();
 ```
+
+Passing the request’s signal as `abortSignal` stops the run when the user presses **Stop** or disconnects. The loop then ends with an `abort` part, which needs no handling for Lemma: see [How Lemma records a stopped run](#how-lemma-records-a-stopped-run).
 
 ## What Lemma records
 
@@ -171,11 +176,11 @@ For advanced cases, you can still attach to an existing trace by passing `vercel
 
 Prompts, tool inputs, tool outputs, model output, and error messages are always recorded. Redact secrets and sensitive user data before they reach the AI SDK call.
 
-## Abort, flush, and shutdown
+## Fail, flush, and shut down
 
 | Method | When to use |
 | --- | --- |
-| `fail(error)` | The AI SDK call threw or was aborted before a terminal telemetry callback |
+| `fail(error)` | AI SDK v6: the call threw. AI SDK v7 reports failures to the integration itself. An `AbortError` or `ResponseAborted` marks the run stopped instead of failed |
 | `flush()` | Send the integration’s completed traces and await ingest delivery |
 | `shutdown()` | Flush and clear state in workers / serverless teardown |
 
@@ -191,12 +196,21 @@ try {
       integrations: [lemmaTelemetry],
     },
   });
-  await lemmaTelemetry.flush();
   return result.text;
-} catch (error) {
-  await lemmaTelemetry.fail(error);
-  throw error;
 } finally {
   await lemmaTelemetry.shutdown();
 }
 ```
+
+## How Lemma records a stopped run
+
+A run the caller stops through `abortSignal` isn’t an agent failure, so Lemma doesn’t record it as one. The integration sends it as a normal trace, with the output of the last finished step and `cancelled: true` in the trace metadata. A timeout is different: when the signal’s reason is a `TimeoutError`, for example from the AI SDK `timeout` option, the run is sent as `ERROR`.
+
+The integration detects the stop on both SDK versions:
+
+- **AI SDK v7**: `streamText` reports it through `onAbort`. `generateText` reports it to `onError` as the error it throws, which Lemma treats as a stop when it’s an `AbortError` (an abort without a reason) or the `ResponseAborted` that Next.js uses for a disconnect
+- **AI SDK v6**: the integration listens to the `abortSignal` you pass to the call
+
+AI SDK v7 doesn’t pass the signal to telemetry integrations, so a `generateText` stopped with any other reason, such as `controller.abort("stopped")`, is sent as `ERROR`. Call `abort()` without a reason to keep it a stop.
+
+A trace you pass in with `vercelAI({ trace })` ends the same way but doesn’t get the `cancelled` key. The callback form of `lemma.trace()` records an abort that escapes its callback as an error.

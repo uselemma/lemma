@@ -19,7 +19,7 @@ import { z } from "zod";
 import { ingestFetchMock, jsonBody, LEMMA_PROJECT_ID } from "../test-helpers";
 import { Lemma } from "./client";
 import { resetIntegrationClientErrors } from "./integration-client";
-import { vercelAI } from "./vercel-ai";
+import { CANCELLED_METADATA_KEY, vercelAI } from "./vercel-ai";
 
 type GenerateResult = Awaited<
   ReturnType<NonNullable<MockLanguageModelV3["doGenerate"]>>
@@ -349,6 +349,397 @@ describe("vercelAI through real AI SDK", () => {
       );
 
       expectFailedWithPartialOutput(fetchMock);
+    });
+  });
+
+  describe("a run the caller stops or that fails", () => {
+    const slowChunks = [
+      { type: "stream-start" as const, warnings: [] },
+      { type: "text-start" as const, id: "t1" },
+      ...["a", "b", "c", "d", "e"].map((delta) => ({
+        type: "text-delta" as const,
+        id: "t1",
+        delta,
+      })),
+      { type: "text-end" as const, id: "t1" },
+    ];
+
+    function clientWith(fetchMock: ReturnType<typeof ingestFetchMock>) {
+      return new Lemma({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+    }
+
+    function sentTraces(fetchMock: ReturnType<typeof ingestFetchMock>) {
+      return fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+    }
+
+    /** Reads the stream and aborts once the first text arrives. */
+    async function drainUntilFirstText(
+      fullStream: AsyncIterable<{ type: string }>,
+      controller: AbortController,
+    ) {
+      const parts: string[] = [];
+      for await (const part of fullStream) {
+        parts.push(part.type);
+        if (part.type === "text-delta") controller.abort();
+      }
+      return parts;
+    }
+
+    function expectCancelled(trace: Record<string, unknown>) {
+      expect(trace.status ?? undefined).toBeUndefined();
+      expect(trace.error ?? undefined).toBeUndefined();
+      expect(trace.metadata).toMatchObject({ [CANCELLED_METADATA_KEY]: true });
+      expect(trace.spans).not.toHaveLength(0);
+      for (const span of trace.spans as Array<Record<string, unknown>>) {
+        expect(span.ended_at).toBeDefined();
+        expect(span.status ?? undefined).toBeUndefined();
+      }
+    }
+
+    it("sends an AI SDK 7 stream the caller stops as cancelled, apart from the next run", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemma = clientWith(fetchMock);
+      const lemmaTelemetry = vercelAI({ lemma });
+      const controller = new AbortController();
+
+      const stopped = streamText({
+        model: new MockLanguageModelV3({
+          doStream: async () => ({
+            stream: simulateReadableStream({
+              chunks: slowChunks,
+              chunkDelayInMs: 5,
+            }),
+          }),
+        }),
+        prompt: "long answer please",
+        abortSignal: controller.signal,
+        telemetry: { functionId: "agent", integrations: [lemmaTelemetry] },
+      });
+      const parts = await drainUntilFirstText(stopped.fullStream, controller);
+      await generateText({
+        model: mockModel("next answer"),
+        prompt: "next question",
+        telemetry: { functionId: "agent", integrations: [lemmaTelemetry] },
+      });
+      await lemmaTelemetry.flush();
+
+      expect(parts.at(-1)).toBe("abort");
+      const [cancelled, next] = sentTraces(fetchMock);
+      expect(cancelled.input).toBe("long answer please");
+      expectCancelled(cancelled);
+      expect(next).toMatchObject({
+        input: "next question",
+        output: "next answer",
+      });
+      expect(next.metadata).not.toHaveProperty(CANCELLED_METADATA_KEY);
+      expect(lemma.traces.size).toBe(0);
+    });
+
+    it("sends an AI SDK 6 stream the caller stops as cancelled", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemma = clientWith(fetchMock);
+      const lemmaTelemetry = vercelAI({ lemma });
+      const controller = new AbortController();
+
+      const stopped = streamTextV6({
+        model: new MockLanguageModelV6({
+          doStream: async () => ({
+            stream: simulateReadableStreamV6({
+              chunks: slowChunks as never[],
+              chunkDelayInMs: 5,
+            }),
+          }),
+        }),
+        prompt: "long answer please",
+        abortSignal: controller.signal,
+        experimental_telemetry: {
+          isEnabled: true,
+          functionId: "agent",
+          integrations: [lemmaTelemetry],
+        },
+      });
+      const parts = await drainUntilFirstText(stopped.fullStream, controller);
+      await lemmaTelemetry.flush();
+
+      expect(parts.at(-1)).toBe("abort");
+      const traces = sentTraces(fetchMock);
+      expect(traces).toHaveLength(1);
+      expectCancelled(traces[0]);
+      expect(lemma.traces.size).toBe(0);
+    });
+
+    it("sends an aborted AI SDK 7 generateText as cancelled", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemmaTelemetry = vercelAI({ lemma: clientWith(fetchMock) });
+      const controller = new AbortController();
+      const model = new MockLanguageModelV3({
+        doGenerate: async () => {
+          controller.abort();
+          throw new DOMException("This operation was aborted", "AbortError");
+        },
+      });
+
+      await expect(
+        generateText({
+          model,
+          prompt: "q",
+          abortSignal: controller.signal,
+          maxRetries: 0,
+          telemetry: { functionId: "agent", integrations: [lemmaTelemetry] },
+        }),
+      ).rejects.toThrow();
+      await lemmaTelemetry.flush();
+
+      const traces = sentTraces(fetchMock);
+      expect(traces).toHaveLength(1);
+      expectCancelled(traces[0]);
+    });
+
+    it("drops a stopped AI SDK 6 run's late tool end and keeps the next run apart", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemma = clientWith(fetchMock);
+      const lemmaTelemetry = vercelAI({ lemma });
+      const controller = new AbortController();
+      let finishTool: (() => void) | undefined;
+      const toolDone = new Promise<void>((resolve) => {
+        finishTool = resolve;
+      });
+
+      const stopped = streamTextV6({
+        model: new MockLanguageModelV6({
+          doStream: async () => ({
+            stream: simulateReadableStreamV6({
+              chunks: [
+                { type: "stream-start", warnings: [] },
+                {
+                  type: "tool-call",
+                  toolCallId: "tc1",
+                  toolName: "lookup",
+                  input: JSON.stringify({ q: "order" }),
+                },
+                {
+                  type: "finish",
+                  finishReason: { unified: "tool-calls", raw: undefined },
+                  usage: {
+                    inputTokens: { total: 1 },
+                    outputTokens: { total: 1 },
+                  },
+                },
+              ] as never[],
+            }),
+          }),
+        }),
+        prompt: "stop during the tool",
+        abortSignal: controller.signal,
+        tools: {
+          lookup: toolV6({
+            inputSchema: z.object({ q: z.string() }),
+            execute: async () => {
+              controller.abort();
+              await new Promise((resolve) => setTimeout(resolve, 10));
+              finishTool?.();
+              return { status: "shipped" };
+            },
+          }),
+        },
+        experimental_telemetry: {
+          isEnabled: true,
+          functionId: "agent",
+          integrations: [lemmaTelemetry],
+        },
+      });
+      for await (const _part of stopped.fullStream) {
+        // Drain the stream like a route handler does.
+      }
+      await toolDone;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await lemmaTelemetry.flush();
+      await generateTextV6({
+        model: mockModelV6("next answer"),
+        prompt: "next question",
+        experimental_telemetry: {
+          isEnabled: true,
+          functionId: "next-agent",
+          integrations: [lemmaTelemetry],
+        },
+      });
+      await lemmaTelemetry.flush();
+
+      const [cancelled, next] = sentTraces(fetchMock);
+      expect(cancelled.input).toBe("stop during the tool");
+      expectCancelled(cancelled);
+      expect(next).toMatchObject({
+        name: "next-agent",
+        input: "next question",
+        output: "next answer",
+      });
+      expect(next.spans.map((span: { type: string }) => span.type)).toEqual([
+        "generation",
+      ]);
+      expect(sentTraces(fetchMock)).toHaveLength(2);
+      expect(lemma.traces.size).toBe(0);
+    });
+
+    it("sends an AI SDK 6 run that starts already stopped as cancelled", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemma = clientWith(fetchMock);
+      const lemmaTelemetry = vercelAI({ lemma });
+      const controller = new AbortController();
+      controller.abort();
+
+      const stopped = streamTextV6({
+        model: new MockLanguageModelV6({
+          doStream: async () => ({
+            stream: simulateReadableStreamV6({
+              chunks: slowChunks as never[],
+            }),
+          }),
+        }),
+        prompt: "already stopped",
+        abortSignal: controller.signal,
+        experimental_telemetry: {
+          isEnabled: true,
+          functionId: "agent",
+          integrations: [lemmaTelemetry],
+        },
+      });
+      for await (const _part of stopped.fullStream) {
+        // Drain the stream like a route handler does.
+      }
+      await new Promise((resolve) => setImmediate(resolve));
+      await lemmaTelemetry.flush();
+
+      const traces = sentTraces(fetchMock);
+      expect(traces).toHaveLength(1);
+      expect(traces[0].input).toBe("already stopped");
+      expect(traces[0].metadata).toEqual({ [CANCELLED_METADATA_KEY]: true });
+      expect(lemma.traces.size).toBe(0);
+    });
+
+    it("sends an AI SDK 7 stream stopped with a custom reason before its first chunk as cancelled", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemmaTelemetry = vercelAI({ lemma: clientWith(fetchMock) });
+      const controller = new AbortController();
+
+      const stopped = streamText({
+        model: new MockLanguageModelV3({
+          // Like fetch, the provider call rejects with the signal's reason.
+          doStream: async ({ abortSignal }) => {
+            await new Promise((resolve) => setTimeout(resolve, 10));
+            if (abortSignal?.aborted) throw abortSignal.reason;
+            return {
+              stream: simulateReadableStream({ chunks: slowChunks }),
+            };
+          },
+        }),
+        prompt: "q",
+        abortSignal: controller.signal,
+        onError: () => {},
+        telemetry: { functionId: "agent", integrations: [lemmaTelemetry] },
+      });
+      controller.abort("Client connection prematurely closed.");
+      for await (const _part of stopped.fullStream) {
+        // Drain the stream like a route handler does.
+      }
+      await lemmaTelemetry.flush();
+
+      const traces = sentTraces(fetchMock);
+      expect(traces).toHaveLength(1);
+      expect(traces[0].status ?? undefined).toBeUndefined();
+      expect(traces[0].metadata).toEqual({ [CANCELLED_METADATA_KEY]: true });
+    });
+
+    it("sends an AI SDK 7 stream that times out as ERROR, not cancelled", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemmaTelemetry = vercelAI({ lemma: clientWith(fetchMock) });
+
+      const result = streamText({
+        model: new MockLanguageModelV3({
+          doStream: async () => ({
+            stream: simulateReadableStream({
+              chunks: slowChunks,
+              chunkDelayInMs: 20,
+            }),
+          }),
+        }),
+        prompt: "q",
+        timeout: { totalMs: 30 },
+        telemetry: { functionId: "agent", integrations: [lemmaTelemetry] },
+      });
+      for await (const _part of result.fullStream) {
+        // Drain the stream like a route handler does.
+      }
+      await lemmaTelemetry.flush();
+
+      const [trace] = sentTraces(fetchMock);
+      expect(trace.status).toBe("ERROR");
+      expect(trace.error).toContain("TimeoutError");
+      expect(trace.metadata).not.toHaveProperty(CANCELLED_METADATA_KEY);
+    });
+
+    it("sends an AI SDK 7 call stopped by a Next.js disconnect as cancelled", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemmaTelemetry = vercelAI({ lemma: clientWith(fetchMock) });
+      const disconnect = Object.assign(new Error("aborted"), {
+        name: "ResponseAborted",
+      });
+
+      await expect(
+        generateText({
+          model: new MockLanguageModelV3({
+            doGenerate: async () => {
+              throw disconnect;
+            },
+          }),
+          prompt: "q",
+          maxRetries: 0,
+          telemetry: { functionId: "agent", integrations: [lemmaTelemetry] },
+        }),
+      ).rejects.toThrow();
+      await lemmaTelemetry.fail(disconnect);
+      await lemmaTelemetry.flush();
+
+      const traces = sentTraces(fetchMock);
+      expect(traces).toHaveLength(1);
+      expectCancelled(traces[0]);
+    });
+
+    it("sends an AI SDK 7 provider failure as ERROR without fail()", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemma = clientWith(fetchMock);
+      const lemmaTelemetry = vercelAI({ lemma });
+      const model = new MockLanguageModelV3({
+        doGenerate: async () => {
+          throw new Error("provider down");
+        },
+      });
+
+      await expect(
+        generateText({
+          model,
+          prompt: "q",
+          maxRetries: 0,
+          telemetry: { functionId: "agent", integrations: [lemmaTelemetry] },
+        }),
+      ).rejects.toThrow("provider down");
+      await lemmaTelemetry.flush();
+
+      const traces = sentTraces(fetchMock);
+      expect(traces).toHaveLength(1);
+      expect(traces[0]).toMatchObject({
+        status: "ERROR",
+        error: "provider down",
+      });
+      expect(traces[0].spans[0]).toMatchObject({
+        type: "generation",
+        status: "ERROR",
+        error: "provider down",
+      });
+      expect(lemma.traces.size).toBe(0);
     });
   });
 
