@@ -221,7 +221,7 @@ The example creates its integration per request, so `shutdown()` ends only that 
 
 ## How Lemma records a stopped run
 
-A run the caller stops through `abortSignal` isn’t an agent failure, so Lemma doesn’t record it as one. The integration sends it as a normal trace, with the output of the last finished step and `lemma.cancelled: true` in the trace metadata. A `cancelled` key in your own metadata is sent as is and doesn’t mark the run. A timeout is different: when the signal’s reason is a `TimeoutError`, for example from the AI SDK `timeout` option, the run is sent as `ERROR`.
+A run the caller stops through `abortSignal` isn’t an agent failure, so Lemma doesn’t record it as one. The integration sends it as a normal trace, with the output of the last finished step and `lemma.cancelled: true` in the trace metadata. A `cancelled` key in your own metadata is sent as is and doesn’t mark the run, while Lemma [reserves](/reference/trace-contract#reserved-metadata-keys) keys starting with `lemma.`. A timeout is different: when the signal’s reason is a `TimeoutError`, for example from the AI SDK `timeout` option, the run is sent as `ERROR`.
 
 The integration detects the stop on both SDK versions:
 

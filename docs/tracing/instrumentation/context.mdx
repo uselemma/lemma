@@ -115,6 +115,8 @@ Use dotted string keys, not nested objects. `metadata: { "firm.slug": "acme" }` 
 
 Filter those traces with `attr.firm.slug:acme`.
 
+Lemma reserves keys that start with `lemma.` and sets keys such as `lemma.thread_id`, `lemma.release`, and `lemma.cancelled` on the root span. Lemma reads a key of yours with that prefix as its own, so give your keys another prefix, such as `firm.`. The [trace contract](/reference/trace-contract#reserved-metadata-keys) lists every key Lemma sets.
+
 <Note>
   To keep staging data out of production, use a separate Lemma project. The SDK ingest path always stores `service_name: "lemma-sdk"`; set a custom service name through the OTLP resource `service.name`.
 </Note>
@@ -126,7 +128,7 @@ Filter those traces with `attr.firm.slug:acme`.
 | Agent name | `name` | `trace.name` | `gen_ai.agent.name`, `ai.agent.name` |
 | Thread / conversation | `threadId` / `thread_id` | `trace.thread_id` | `lemma.thread_id` |
 | User | `userId` / `user_id` | `trace.user_id` | `user.id`, `enduser.id` |
-| Metadata | `metadata` | `trace.metadata` / `spans[].metadata` | Each key becomes a span attribute |
+| Metadata | `metadata` | `trace.metadata` / `spans[].metadata` | Each key becomes a span attribute; keys starting with `lemma.` are reserved |
 
 See the [trace contract](/reference/trace-contract) for how each field is sent and normalized.
 

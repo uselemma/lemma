@@ -39,12 +39,12 @@ Estimated cost is a **backend** derivation from model/provider + token telemetry
 
 ## Provenance attributes
 
-Lemma extensions on every span:
+Lemma extensions on every child span:
 
 | Attribute | Values |
 | --- | --- |
 | `lemma.sdk.language` | `typescript` \| `python` \| `go` |
-| `lemma.sdk.integration` | `manual` \| `vercel-ai` \| `langchain` \| `openai-agents` \| `mastra` |
+| `lemma.sdk.integration` | `manual` \| `vercel-ai` \| `langchain` \| `openai-agents` \| `mastra` \| `coding-agent` |
 
 Use these to attribute sparse coverage to an integration or SDK language without hard-coding provider logic in the Analytics frontend.
 
