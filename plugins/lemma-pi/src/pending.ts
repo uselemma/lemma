@@ -7,6 +7,7 @@ import {
   deliverTrace,
   flushPendingTurns as flushQueuedTurns,
   writePendingTurn as writeQueuedTurn,
+  type RetainedTurn,
 } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 import {
   resolveDataDir,
@@ -29,7 +30,7 @@ export type FlushOptions = CredentialOptions & {
 export type FlushResult = {
   sent: number;
   /** Why turns were kept for the next flush, latest last. */
-  retained: unknown[];
+  retained: RetainedTurn[];
 };
 
 const defaultSendTrace: SendPiTrace = (
@@ -65,14 +66,14 @@ export function writePendingTurn(
 export async function flushPendingTurns(
   options: FlushOptions,
 ): Promise<FlushResult> {
-  const retained: unknown[] = [];
+  const retained: RetainedTurn[] = [];
   const sent = await flushQueuedTurns({
     dataDir: resolveDataDir(options),
     harness: "pi",
     deadline: Date.now() + DEFAULT_FLUSH_TIMEOUT_MS,
     credentials: async () => options.readCredentials(),
     send: options.sendTrace ?? defaultSendTrace,
-    retained: (_name, error) => retained.push(error),
+    retained: (_name, reason) => retained.push(reason),
   });
   return { sent, retained };
 }

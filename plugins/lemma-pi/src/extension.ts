@@ -24,7 +24,10 @@ import {
   readCredentialsSync,
   type LemmaPiCredentials,
 } from "./credentials.js";
-import { TraceDeliveryError } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+import {
+  TraceDeliveryError,
+  type RetainedTurn,
+} from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 import {
   flushPendingTurns,
   writePendingTurn,
@@ -71,17 +74,22 @@ function assistantResponse(event: AgentEndEvent): string {
  * Only a failed send is worth a notice; a turn queued for another project
  * waits silently until setup points back at it.
  */
-function retainedWarning(retained: unknown[]): string | undefined {
-  const failures = retained.filter(
-    (error): error is TraceDeliveryError => error instanceof TraceDeliveryError,
+function retainedWarning(retained: RetainedTurn[]): string | undefined {
+  const failures = retained.flatMap((reason) =>
+    reason.kind === "failed" ? [reason.error] : [],
   );
   const latest = failures.at(-1);
-  if (!latest) return undefined;
-  if (latest.credentialRejected && latest.status !== undefined) {
+  if (latest === undefined) return undefined;
+  if (
+    latest instanceof TraceDeliveryError &&
+    latest.credentialRejected &&
+    latest.status !== undefined
+  ) {
     return credentialRejectedWarning(latest.status);
   }
   const count = failures.length === 1 ? "1 trace" : `${failures.length} traces`;
-  return `Lemma Pi will retry ${count} after the next turn: ${latest.message}.`;
+  const cause = latest instanceof Error ? latest.message : String(latest);
+  return `Lemma Pi will retry ${count} after the next turn: ${cause}.`;
 }
 
 function warn(ctx: ExtensionContext, message: string): void {
