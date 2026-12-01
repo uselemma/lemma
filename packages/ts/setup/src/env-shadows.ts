@@ -2,7 +2,11 @@ import { join } from "node:path";
 
 import { leftovers, parseEnvAssignments, type AppEnv } from "./env-file.js";
 import { readFileFollowingSymlinks } from "./files.js";
-import type { OverridingSource, Runtime } from "./runtime.js";
+import {
+  environmentSelector,
+  type OverridingSource,
+  type Runtime,
+} from "./runtime.js";
 import { listed } from "./shared.js";
 
 /** Lemma variables from another source the app would load in place of setup's. */
@@ -91,6 +95,10 @@ export function shadowNote(shadow: Shadow): string {
     case "file":
       return `Warning: ${shadow.file} also sets ${variables}. The app's dev server loads it ahead of .env, so the app would keep those values. Remove ${variables} from ${shadow.file}.`;
     case "environment-file":
-      return `Warning: ${shadow.file} also sets ${variables}. For environment ${shadow.environment} (\`--env ${shadow.environment}\` or \`CLOUDFLARE_ENV=${shadow.environment}\`), wrangler loads it ahead of .env, so the Worker would keep those values. Remove ${variables} from ${shadow.file}.`;
+      return `Warning: ${shadow.file} also sets ${variables}. ${capitalized(environmentSelector(shadow.environment))}, wrangler loads it ahead of .env, so the Worker would keep those values. Remove ${variables} from ${shadow.file}.`;
   }
+}
+
+function capitalized(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1);
 }
