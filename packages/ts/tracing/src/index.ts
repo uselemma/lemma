@@ -96,5 +96,6 @@ export {
   vercelAI,
   type LemmaVercelAIIntegrationOptions,
   type VercelAIIntegrationOptions,
+  type VercelAICallTelemetry,
   type VercelAITelemetryIntegration,
 } from "./vercel-ai";

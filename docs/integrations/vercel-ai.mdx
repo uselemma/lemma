@@ -136,7 +136,7 @@ const result = streamText({
   abortSignal: request.signal,
   telemetry: {
     functionId: "support-agent",
-    integrations: [lemmaTelemetry],
+    integrations: [lemmaTelemetry.withAbortSignal(request.signal)],
   },
 });
 
@@ -149,7 +149,7 @@ try {
 }
 ```
 
-Passing the request’s signal as `abortSignal` stops the run when the user presses **Stop** or disconnects. The loop then ends with an `abort` part, which needs no handling for Lemma: see [How Lemma records a stopped run](#how-lemma-records-a-stopped-run).
+Passing the request’s signal as `abortSignal` stops the run when the user presses **Stop** or disconnects. Pass `lemmaTelemetry.withAbortSignal(request.signal)` in `telemetry.integrations` in place of `lemmaTelemetry`, not next to it. Lemma then records the stop whatever its reason, unless it’s a `TimeoutError`. The loop then ends with an `abort` part or throws the reason, and neither needs handling for Lemma: see [How Lemma records a stopped run](#how-lemma-records-a-stopped-run).
 
 ## What Lemma records
 
@@ -178,13 +178,14 @@ For advanced cases, you can still attach to an existing trace by passing `vercel
 
 Prompts, tool inputs, tool outputs, model output, and error messages are always recorded. Redact secrets and sensitive user data before they reach the AI SDK call.
 
-## Fail, flush, and shut down
+## Fail, flush, shut down, and pass a call’s signal
 
 | Method | When to use |
 | --- | --- |
 | `fail(error)` | AI SDK v6: the call threw. AI SDK v7 reports failures to the integration itself. An `AbortError` or `ResponseAborted` marks the run stopped instead of failed |
 | `flush()` | Send the integration’s completed traces and await ingest delivery |
 | `shutdown()` | End every run still in flight on this integration, then flush; for worker or serverless teardown |
+| `withAbortSignal(signal)` | AI SDK v7 calls that take an `abortSignal`: pass the callbacks this returns in `telemetry.integrations`, in place of the integration, so the call’s run ends as stopped when `signal` aborts, or as failed for a `TimeoutError` reason. Create them per request or per call |
 
 On AI SDK v6, `fail(error)` applies to the run in flight. On AI SDK v7, `fail(error)` updates a run only when the AI SDK reported that error or the integration has handled a single call. Otherwise Lemma sends the error as a separate failed trace. An `AbortError` or `ResponseAborted` the AI SDK didn’t report changes nothing, unless you passed `vercelAI({ trace })`, which ends that trace instead.
 
@@ -214,9 +215,11 @@ A run the caller stops through `abortSignal` isn’t an agent failure, so Lemma 
 
 The integration detects the stop on both SDK versions:
 
-- **AI SDK v7**: `streamText` reports it through `onAbort`. `generateText` reports it to `onError` as the error it throws, which Lemma treats as a stop when it’s an `AbortError` (an abort without a reason) or the `ResponseAborted` that Next.js uses for a disconnect
+- **AI SDK v7**: the integration listens to the call’s `abortSignal` when you also pass it to `withAbortSignal(signal)`, as in [Streaming](#streaming)
 - **AI SDK v6**: the integration listens to the `abortSignal` you pass to the call
 
-AI SDK v7 doesn’t pass the signal to telemetry integrations, so a `generateText` stopped with any other reason, such as `controller.abort("stopped")`, is sent as `ERROR`. Call `abort()` without a reason to keep it a stop.
+AI SDK v7 doesn’t pass the call’s signal to telemetry integrations. Without `withAbortSignal()`, `streamText` still reports a stop through `onAbort`, with any reason. `generateText` reports it to `onError` as the error it throws, which Lemma treats as a stop only when it’s an `AbortError` (an abort without a reason) or the `ResponseAborted` that Next.js uses for a disconnect. A `generateText` stopped with any other reason, such as `controller.abort("stopped")`, is sent as `ERROR`, and a stream whose body fails after such a stop stays open until `shutdown()`.
+
+An integration set once for every call, through `registerTelemetry()` or the settings of a shared `ToolLoopAgent`, can’t take each call’s signal. Those calls get the AI SDK v7 behavior without `withAbortSignal()`.
 
 A trace you pass in with `vercelAI({ trace })` ends the same way but doesn’t get the `cancelled` key. The callback form of `lemma.trace()` records an abort that escapes its callback as an error.
