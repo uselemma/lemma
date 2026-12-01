@@ -9,6 +9,35 @@ meta:
   audience: "Engineers using the Python tracing SDK"
 ---
 
+<Update label="7.15.0" description="December 1, 2026" tags={["Improvements", "Bug fixes", "[Tracing]", "[Ingest]", "[LangChain]", "[OpenAI Agents]", "[LangGraph]", "[Tool calls]"]} rss={{ title: "Values sent as structured JSON, and sync trace() rejects async callbacks" }}>
+
+  ## Tracing
+
+  - **Async callbacks (behavior change):** Sync `lemma.trace()` now raises a `TypeError` when its callback is async or returns an awaitable, and sends no trace. Before, it sent an empty trace at once and dropped every span the callback recorded later. Pass an async callback to `await lemma.async_trace()`. See [The root trace](/tracing/instrumentation/traces#the-root-trace).
+  - **Integer ids (behavior change):** An integer `user_id` or `thread_id`, such as a database primary key, is now sent as a string. Before, Lemma dropped it, and the trace had no user or thread. An integer id read from LangChain or OpenAI Agents metadata is sent as a string too, and `turn.export()` writes an integer id into the context token as a string. See [Attach a user id](/tracing/instrumentation/context#attach-a-user-id).
+  - **Long strings (behavior change):** Any string value in a trace longer than 65,536 characters now keeps its first 65,536 and ends with `…[truncated N chars]`, where `N` is the number cut. One large field, such as a whole document passed as a tool input, can no longer push a trace past ingest’s size limit. An attribute sent as encoded JSON, such as `llm.tools`, is cut as text, so a cut value no longer parses as JSON.
+  - **NaN and infinity (behavior change):** `NaN`, `inf`, and `-inf` are now sent as `null`, as `JSON.stringify` does. Before, one such value anywhere in a trace made ingest reject the whole trace.
+  - **Structured values (behavior change):** Pydantic models, dataclasses, LangChain messages, and LangChain documents are now sent as JSON objects instead of their `str()` text. A LangChain message is sent as an object with `role` and `content`, plus `tool_calls`, `tool_call_id`, and a tool message’s `name` when they’re set: the same shape that generation spans use. Inside a Pydantic model, such as a LangGraph state model, a message is sent as `model_dump` writes it, so annotate the state’s message list as `list[AnyMessage]`, not `list[BaseMessage]`, to keep an AI message’s `tool_calls`. Datetimes, dates, and times are sent as ISO 8601 strings, enums as their values, sets as lists, and bytes as UTF-8 text or `"[binary <n> bytes]"`.
+  - **Hidden fields (behavior change):** A field hidden from `repr()`, such as `Field(repr=False)`, is now sent. Keep a secret out of a trace with Pydantic’s `SecretStr`, `Field(exclude=True)`, or `before_send`.
+  - **Unencodable values (behavior change):** A value that can’t be encoded, such as a reference cycle or an object whose `str()` raises, is sent as `"[unserializable: <type>]"`, and the rest of the trace is kept. Before, the whole trace was dropped.
+  - **Resending a trace:** Calling `TraceHandle.end()` or `turn.end()` again after a failed send now resends the same trace. Once a send succeeds, later calls do nothing. Before, the retry sent nothing. See [Delivery and retries](/tracing/instrumentation/traces#delivery-and-retries).
+  - **Python 3.9:** `uselemma-tracing` now imports on Python 3.9, the oldest version it supports. Before, the import raised a `TypeError`.
+
+  ## Ingest
+
+  - **Rejection reason:** When ingest rejects a trace with a 400, the drop warning now says why, such as `ingest returned 400 (project_id must be a UUID)`.
+
+  ## LangChain
+
+  - **Shared handler:** One handler can now serve several threads at once, such as concurrent requests on a module-level handler or a sync run’s parallel branches. Before, concurrent callbacks could lose a run, and its children started separate traces. When concurrent runs share a handler, call `flush()` or `aflush()` only at shutdown: either call sends every open trace immediately, so a run still in progress is split into separate traces. See [LangChain](/integrations/langchain).
+  - **Tool errors (behavior change):** A tool call from LangGraph’s `ToolNode` or LangChain’s `create_agent` is now recorded as failed when its `ToolMessage` holds a soft error, such as `{"error": "…"}` or `{"isError": true}`, in its content or artifact. A `ToolMessage` with `status="error"`, which `handle_tool_error` and `handle_validation_error` set, is recorded as failed too. Before, both were recorded as successes. See [What Lemma records](/integrations/langchain#what-lemma-records).
+
+  ## OpenAI Agents
+
+  - **Sync runs (behavior change):** `Runner.run_sync()` now waits up to 34 seconds for its trace’s delivery before it returns. A sync caller, such as an AWS Lambda handler or an RQ (Redis Queue) job, no longer needs to flush. While Lemma is unreachable, each call takes up to 34 seconds longer. A trace that hasn’t started sending by then is dropped with a warning, and one already sending continues in the background. `await Runner.run()` still returns without waiting. See [Flush and shutdown](/integrations/openai-agents#flush-and-shutdown).
+
+</Update>
+
 <Update label="7.14.0" description="November 19, 2026" tags={["New releases", "Improvements", "[Ingest]", "[LangChain]", "[OpenAI Agents]"]} rss={{ title: "Trace uploads retry, and flush has an async form" }}>
 
   ## Ingest
