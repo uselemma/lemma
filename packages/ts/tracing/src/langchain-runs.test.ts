@@ -57,6 +57,7 @@ describe("RunRegistry", () => {
   ])("%s drops a trace's runs and its running count", (_name, reset) => {
     const runs = new RunRegistry<Run>();
     runs.set("root", owner("root"));
+    runs.markAwaitingTools("root");
     runs.set("tool", child("root"));
     reset(runs);
     expect(runs.get("tool")).toBeUndefined();
