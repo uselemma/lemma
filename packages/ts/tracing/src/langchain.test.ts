@@ -874,7 +874,12 @@ describe("langChain", () => {
 
     h.handleChainStart({ name: "fast" }, "fast question", "chain-fast");
     h.handleChainStart({ name: "slow" }, "slow question", "chain-slow");
-    h.handleRetrieverStart({ name: "retrieve" }, "slow question", "ret-slow", "chain-slow");
+    h.handleRetrieverStart(
+      { name: "retrieve" },
+      "slow question",
+      "ret-slow",
+      "chain-slow",
+    );
     await h.handleChainEnd("fast answer", "chain-fast");
 
     // The fast request's flush must not touch the slow request's open trace.
