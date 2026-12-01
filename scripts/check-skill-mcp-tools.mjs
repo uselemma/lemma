@@ -3,7 +3,9 @@
 // operation in production's public OpenAPI document, and that every
 // operation example passes only the keys the operation accepts, with the
 // ones it requires. MCP tools and REST operations share one id, so the
-// public document is the catalog. Production is what customers' agents
+// public document is the catalog. Values are checked where the document
+// declares a `const` or `enum`; a GET operation's `fields`, declared as a
+// comma-separated string, is not. Production is what customers' agents
 // call; when it can't be read the check warns and passes, so an outage
 // never blocks an unrelated change.
 
@@ -64,10 +66,14 @@ const MCP_ONLY_TOOLS = new Set([
 
 const SNAKE_CASE = /^[a-z]+(?:_[a-z0-9]+)+$/;
 
+/** A document that can't serve as the catalog, reported like an outage. */
+class UnusableDocument extends Error {}
+
 /**
  * Follows `$ref`s within `openapi` to the schema or parameter they name.
- * Every `$ref` is followed once up front, so one that names nothing fails
- * here instead of reading as a schema that accepts anything.
+ * Every `$ref` is followed once up front, so one that names nothing, or a
+ * chain of them that loops, fails here instead of reading as a schema that
+ * accepts anything.
  */
 function resolver(openapi) {
   const target = (ref) => {
@@ -76,23 +82,29 @@ function resolver(openapi) {
       .split("/")
       .reduce((parent, key) => parent?.[key], openapi);
     if (found === undefined) {
-      throw new Error(`\`${ref}\` names nothing in the document`);
+      throw new UnusableDocument(`\`${ref}\` names nothing in the document`);
     }
     return found;
   };
-  const visit = (node) => {
-    if (!node || typeof node !== "object") return;
-    if (typeof node.$ref === "string") target(node.$ref);
-    Object.values(node).forEach(visit);
-  };
-  visit(openapi);
-  return (node) => {
+  const resolve = (node) => {
+    const seen = new Set();
     let current = node;
     while (current && typeof current === "object" && "$ref" in current) {
+      if (seen.has(current.$ref)) {
+        throw new UnusableDocument(`\`${current.$ref}\` is in a \`$ref\` loop`);
+      }
+      seen.add(current.$ref);
       current = target(current.$ref);
     }
     return current;
   };
+  const visit = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (typeof node.$ref === "string") resolve(node);
+    Object.values(node).forEach(visit);
+  };
+  visit(openapi);
+  return resolve;
 }
 
 /**
@@ -413,7 +425,8 @@ export async function runCheck({ load, root, log }) {
   try {
     catalog = operationsFrom(loaded.document);
   } catch (error) {
-    return skip(error instanceof Error ? error.message : String(error));
+    if (!(error instanceof UnusableDocument)) throw error;
+    return skip(error.message);
   }
   unlistedVerbWarnings(catalog).forEach(log);
   const files = await markdownFiles(join(root, "skills"), root);

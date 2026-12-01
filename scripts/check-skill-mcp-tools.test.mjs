@@ -203,6 +203,22 @@ describe("skill citations", () => {
     );
   });
 
+  it("follows `$ref`s to a parameter and a body", () => {
+    assert.deepEqual(
+      problems(example("link_linear_ticket", { issue_id: "i", token: "t" })),
+      [
+        "1: `link_linear_ticket` has no parameter `token`",
+        "1: `link_linear_ticket` requires `preview_token`",
+      ],
+    );
+    assert.deepEqual(
+      problems(
+        example("link_linear_ticket", { issue_id: "i", preview_token: "t" }),
+      ),
+      [],
+    );
+  });
+
   it("reads a discriminator to pick the alternative, and flags a value outside an enum", () => {
     assert.deepEqual(
       problems(
@@ -354,6 +370,27 @@ describe("the check", () => {
     });
     assert.equal(code, 0);
     assert.match(lines.at(-1), /^Every MCP tool the skills name/);
+  });
+
+  it("warns and passes when `$ref`s in the document loop", async () => {
+    const lines = [];
+    const code = await runCheck({
+      load: async () => ({
+        document: {
+          paths: {},
+          components: {
+            schemas: {
+              A: { $ref: "#/components/schemas/B" },
+              B: { $ref: "#/components/schemas/A" },
+            },
+          },
+        },
+      }),
+      root: await repoWith("Use `transition_issues`."),
+      log: (line) => lines.push(line),
+    });
+    assert.equal(code, 0);
+    assert.match(lines[0], /^::warning::Skipped .* is in a `\$ref` loop\)\.$/);
   });
 
   it("warns and passes when a `$ref` in the document names nothing", async () => {

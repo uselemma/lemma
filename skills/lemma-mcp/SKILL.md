@@ -17,8 +17,9 @@ Use the shared product operations to answer the user's question and perform
 its authorized actions. REST and MCP expose the same capabilities; use the
 live tool schemas and `lemma://tool-selection-guide` for exact inputs. When
 the server lists only `search_tools`, `list_tools` and `call_tool`, find an
-operation's schema with `list_tools` and run it through `call_tool`; only an
-unknown-tool error from `call_tool` means the operation is missing.
+operation's schema with `list_tools` and run it through `call_tool`. An
+operation is missing only when the server doesn't list it, `list_tools`
+returns it in `not_found`, or `call_tool` reports it unknown.
 
 - Read known IDs directly. Discover a matching set only when the task needs it.
   Follow the [issue triage workflow](references/issues.md) for listing,

@@ -46,9 +46,9 @@ report comes from a call you made in this conversation.
 
 | Need | MCP tool | REST |
 | --- | --- | --- |
-| Which event and field answer the question | `describe_project_analytics` | `GET /projects/{project_id}/analytics/catalog` |
+| Which event and field answer the question | `describe_project_analytics` | `GET /projects/{project_id}/analytics` |
 | One number or one breakdown | `query_project_analytics` | `POST /projects/{project_id}/analytics/query` |
-| A dashboard panel: headline numbers, scorecards, tool health, ROI | `get_project_analytics` with `view` (`window`, `base`, `agent_scorecard`, `tool_aggregates`, `model_scorecard`, or `roi`) | `GET /projects/{project_id}/analytics?view=` |
+| A dashboard panel: headline numbers, scorecards, tool health, ROI | `get_project_analytics` with `view` (`window`, `base`, `agent_scorecard`, `tool_aggregates`, `model_scorecard`, or `roi`) | `GET /projects/{project_id}/analytics/views?view=` |
 
 Request bodies, fields, limits, errors, and preset views are in the docs
 below. Turn rows into an answer with
