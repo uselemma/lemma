@@ -19,6 +19,7 @@ import {
   plannedMcpNote,
   type McpTarget,
 } from "./mcp/targets.js";
+import { detectRuntime, type Runtime } from "./runtime.js";
 import type { SetupPaths } from "./setup-paths.js";
 
 /**
@@ -26,6 +27,7 @@ import type { SetupPaths } from "./setup-paths.js";
  * else would shadow it, decided before the one-time exchange.
  */
 export type SetupPlan = {
+  runtime: Runtime;
   env: EnvTarget;
   example: EnvExamplePlan;
   mcp: McpTarget;
@@ -49,8 +51,13 @@ export async function plan(input: {
 }): Promise<SetupPlan> {
   const { environment, appDir, harness, paths } = input;
   const appEnv = appEnvFor(input.apiUrl);
+  const runtime = await detectRuntime(appDir);
   const [env, example, mcp, shadows] = await Promise.all([
-    planEnvTarget(join(appDir, ".env"), paths.savedKeys, environment.run),
+    planEnvTarget(
+      join(appDir, runtime.envFile),
+      paths.savedKeys,
+      environment.run,
+    ),
     planEnvExample(join(appDir, ".env.example")),
     planMcpTarget({
       harness,
@@ -59,9 +66,12 @@ export async function plan(input: {
       env: environment.env,
       run: environment.run,
     }),
-    findShadows({ appDir, env: environment.env, appEnv }),
+    // A Worker loads neither `.env.local` nor the shell's environment.
+    runtime.envFile === ".env"
+      ? findShadows({ appDir, env: environment.env, appEnv })
+      : [],
   ]);
-  return { env, example, mcp, appEnv, shadows };
+  return { runtime, env, example, mcp, appEnv, shadows };
 }
 
 /**
@@ -70,6 +80,7 @@ export async function plan(input: {
  */
 export function plannedNotes(setupPlan: SetupPlan): string[] {
   return [
+    ...setupPlan.runtime.notes,
     plannedEnvNote(setupPlan.env, setupPlan.appEnv),
     plannedExampleNote(setupPlan.example),
     plannedMcpNote(setupPlan.mcp),

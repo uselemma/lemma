@@ -74,6 +74,10 @@ If git neither tracks nor ignores `.env`, the command prints a warning. Add `.en
 
 The warning names the variables, never their values.
 
+In a Cloudflare Workers app, one with `wrangler.json`, `wrangler.jsonc`, or `wrangler.toml` in the directory, setup uses `.dev.vars` wherever this section says `.env`: `wrangler dev` reads `.dev.vars`, and ignores `.env` once `.dev.vars` exists. `start` says so before the approval, and names `.env` or `.env.local` when they would stop reaching the Worker. Setup still adds the placeholders to `.env.example`. Once `.dev.vars` exists, a Worker loads neither `.env.local` nor the shell’s environment, so setup warns instead about each `.dev.vars.<environment>` file, which wrangler loads in place of `.dev.vars` for that environment.
+
+A framework whose dev server runs in Node, such as Next.js (including through OpenNext), SvelteKit, or Nuxt, loads `.env` itself, so setup keeps `.env` beside a Wrangler config there. Astro and React Router on Cloudflare run their dev server in the Workers runtime, so setup treats them as Workers. With any Wrangler config, `wait` ends with an `npx wrangler secret put` command for each variable in place of the general deploy step. For a Pages project it gives `npx wrangler pages secret put` instead, and says to redeploy, since Pages secrets reach only later deployments.
+
 Lemma returns the new key once, so `wait` never drops it. When `.env` can’t take the ingest key although neither `start` nor `wait` found anything wrong before polling, `wait` saves `LEMMA_API_KEY` and `LEMMA_PROJECT_ID`, with `LEMMA_BASE_URL` for an API other than production, to that private file, says where, finishes the other steps, and exits with `1`. Copy the values where the app loads its environment, then delete that file. When `wait` can’t set `LEMMA_BASE_URL` beside a key Lemma kept, or can’t remove a leftover one on a production setup, it says what to change by hand and exits with `1`.
 
 ## Where the lemma server goes for each coding agent

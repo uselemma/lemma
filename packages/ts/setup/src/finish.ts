@@ -2,6 +2,7 @@ import type { Approval } from "./api.js";
 import type { RunCommand } from "./command.js";
 import type { SetupEnvironment } from "./context.js";
 import {
+  envFileName,
   keepIngestKey,
   missingIngestLine,
   placeIngestKey,
@@ -23,7 +24,7 @@ import {
 } from "./mcp/targets.js";
 import type { PendingSetup } from "./pending.js";
 import type { SetupPlan } from "./plan.js";
-import { listed } from "./shared.js";
+import { deployStep } from "./runtime.js";
 
 /**
  * The outcome of saving a new key to its private file. `planned` is whether
@@ -42,7 +43,7 @@ function privateSaveOutcome(
 /**
  * The ingest key's outcome. A key the server kept is reported as kept when
  * the client reported a key for the approved project, with the app's API
- * values set beside it, and as missing otherwise. A new key goes to `.env`
+ * values set beside it, and as missing otherwise. A new key goes to the file
  * with those values, or to its private file when the plan says so or the
  * write fails.
  */
@@ -57,7 +58,10 @@ async function finishIngestKey(input: {
   const { projectId, ingest } = approval;
   if (ingest.kind === "kept") {
     if (projectId !== pending.existingIngestProjectId) {
-      return { kind: "nothing-saved", lines: [missingIngestLine(projectId)] };
+      return {
+        kind: "nothing-saved",
+        lines: [missingIngestLine(target, projectId)],
+      };
     }
     const kept = await keepIngestKey({ target, appEnv, run });
     return {
@@ -77,6 +81,7 @@ async function finishIngestKey(input: {
       });
   if (placement.placed) return { kind: "written", lines: placement.lines };
   const saved = await saveIngestKeyPrivately({
+    file: envFileName(target),
     fallbackPath: target.fallbackPath,
     projectId,
     apiKey: ingest.key,
@@ -200,8 +205,6 @@ export async function finishSetup(input: {
   if (ingest.kind === "written" || ingest.kind === "saved-privately") {
     print(["The new ingest key can only send traces to this project."]);
   }
-  print([
-    `Before you deploy, add ${listed(setupPlan.appEnv.variables)} to your deployment's environment variables or secrets.`,
-  ]);
+  print([deployStep(setupPlan.runtime, setupPlan.appEnv.variables)]);
   return { failed: ingestFailsRun(ingest) || mcpFailsRun(mcp), mcp };
 }

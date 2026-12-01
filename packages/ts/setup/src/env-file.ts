@@ -1,4 +1,4 @@
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 
 import { DEFAULT_API_URL, type LemmaApiUrl } from "./api.js";
 import type { RunCommand } from "./command.js";
@@ -220,16 +220,18 @@ function notWrittenReason(path: string, why: NotWrittenWhy): string {
  */
 function notWrittenAdvice(path: string, why: NotWrittenWhy): string | null {
   return why === "is tracked by git"
-    ? `Add .env to .gitignore and run \`${shownCommandIn(dirname(path), "git", ["rm", "--cached", ".env"])}\` so git stops tracking it, before a key goes into it.`
+    ? `Add ${basename(path)} to .gitignore and run \`${shownCommandIn(dirname(path), "git", ["rm", "--cached", basename(path)])}\` so git stops tracking it, before a key goes into it.`
     : null;
 }
 
 /**
- * What every `.env` target carries: the key `.env` already holds, read once
- * at planning, and the private file the key goes to, which is the plan for
- * a private target and the fallback otherwise.
+ * What every target carries: the env file, `.env` or the file the app's
+ * runtime loads in its place, the key it already holds, read once at
+ * planning, and the private file the key goes to, which is the plan for a
+ * private target and the fallback otherwise.
  */
 type EnvTargetBase = {
+  path: string;
   existing: ExistingIngestKey;
   fallbackPath: string;
   /**
@@ -239,11 +241,11 @@ type EnvTargetBase = {
   assignments: ReadonlyMap<string, readonly string[]>;
 };
 
-type EnvFileTarget = EnvTargetBase & { kind: "env-file"; path: string };
+type EnvFileTarget = EnvTargetBase & { kind: "env-file" };
 
 /**
  * A key announced, before approval, to go to its private file. `reason` is
- * a clause: the line that prints it adds the `.env:` prefix and the period.
+ * a clause: the line that prints it adds the file's prefix and the period.
  * `advice` is a sentence that follows the note before approval and the
  * line naming the saved file.
  */
@@ -264,6 +266,11 @@ export type EnvTarget = EnvFileTarget | (EnvTargetBase & PrivateTarget);
 /** A target setup writes the ingest key into. */
 export type PlaceableEnvTarget = Exclude<EnvTarget, PrivateTarget>;
 
+/** The env file's name, which starts every line about it. */
+export function envFileName(target: EnvTarget): string {
+  return basename(target.path);
+}
+
 export async function planEnvTarget(
   path: string,
   fallbackPath: string,
@@ -274,6 +281,7 @@ export async function planEnvTarget(
     // Setup doesn't use this `.env`: it reuses no key and writes nothing.
     return {
       kind: "private",
+      path,
       reason: notWrittenReason(path, file.why),
       advice: notWrittenAdvice(path, file.why),
       existing: { kind: "none" },
@@ -298,7 +306,7 @@ export function plannedEnvNote(
 ): string | null {
   return target.kind === "private"
     ? withAdvice(
-        `.env: ${target.reason}. After approval, setup saves ${listed(appEnv.variables)} to ${target.fallbackPath} (readable only by you) instead.`,
+        `${envFileName(target)}: ${target.reason}. After approval, setup saves ${listed(appEnv.variables)} to ${target.fallbackPath} (readable only by you) instead.`,
         target.advice,
       )
     : null;
@@ -309,12 +317,13 @@ function withAdvice(line: string, advice: string | null): string {
 }
 
 async function gitIgnoreWarning(
-  path: string,
+  target: EnvTarget,
   run: RunCommand,
 ): Promise<string[]> {
-  return (await isGitIgnored(path, run)) === false
+  const file = envFileName(target);
+  return (await isGitIgnored(target.path, run)) === false
     ? [
-        "Warning: git does not ignore .env. Add .env to .gitignore before you commit, so the key stays out of the repository.",
+        `Warning: git does not ignore ${file}. Add ${file} to .gitignore before you commit, so the key stays out of the repository.`,
       ]
     : [];
 }
@@ -402,8 +411,13 @@ export async function placeIngestKey(input: {
   appEnv: AppEnv;
   run: RunCommand;
 }): Promise<IngestPlacement> {
-  const { path } = input.target;
-  const write = await upsertEnvFile(path, newKeyValues(input), input.run);
+  const { target } = input;
+  const file = envFileName(target);
+  const write = await upsertEnvFile(
+    target.path,
+    newKeyValues(input),
+    input.run,
+  );
   if (!write.written) {
     return { placed: false, reason: write.reason, advice: write.advice };
   }
@@ -412,23 +426,23 @@ export async function placeIngestKey(input: {
     placed: true,
     lines: [
       write.result === "created"
-        ? `.env: created with ${variables}, readable only by you.`
-        : `.env: set ${variables}.`,
-      ...removedLines(write.removed),
+        ? `${file}: created with ${variables}, readable only by you.`
+        : `${file}: set ${variables}.`,
+      ...removedLines(file, write.removed),
       ...(write.mode !== null && othersCanRead(write.mode)
-        ? [othersCanReadWarning(path, write.mode, "the ingest key")]
+        ? [othersCanReadWarning(target.path, write.mode, "the ingest key")]
         : []),
-      ...(await gitIgnoreWarning(path, input.run)),
+      ...(await gitIgnoreWarning(target, input.run)),
     ],
   };
 }
 
-/** The line saying which leftover variables setup removed from `.env`. */
-function removedLines(removed: readonly string[]): string[] {
+/** The line saying which leftover variables setup removed from the file. */
+function removedLines(file: string, removed: readonly string[]): string[] {
   return removed.length === 0
     ? []
     : [
-        `.env: removed ${listed(removed)}, so the app sends traces to production.`,
+        `${file}: removed ${listed(removed)}, so the app sends traces to production.`,
       ];
 }
 
@@ -455,7 +469,9 @@ async function writeKeptApiValues(
       ...(add.length > 0
         ? [`Add ${listed(add)} where the app loads its environment`]
         : []),
-      ...(remove.length > 0 ? [`Remove ${listed(remove)} from .env`] : []),
+      ...(remove.length > 0
+        ? [`Remove ${listed(remove)} from ${envFileName(target)}`]
+        : []),
     ];
     return {
       complete: changes.length === 0,
@@ -463,7 +479,7 @@ async function writeKeptApiValues(
         changes.length === 0
           ? []
           : [
-              `.env: ${write.reason}. ${changes.join("; ")}, so the kept key reaches the API it belongs to.`,
+              `${envFileName(target)}: ${write.reason}. ${changes.join("; ")}, so the kept key reaches the API it belongs to.`,
             ],
     };
   }
@@ -471,9 +487,11 @@ async function writeKeptApiValues(
     complete: true,
     lines: [
       ...(write.result !== "unchanged" && needed.length > 0
-        ? [`.env: set ${listed(needed.map(([name]) => name))}.`]
+        ? [
+            `${envFileName(target)}: set ${listed(needed.map(([name]) => name))}.`,
+          ]
         : []),
-      ...removedLines(write.removed),
+      ...removedLines(envFileName(target), write.removed),
     ],
   };
 }
@@ -492,17 +510,18 @@ export async function keepIngestKey(input: {
   return {
     complete: api.complete,
     lines: [
-      `.env: kept ${API_KEY_VARIABLE} and ${PROJECT_ID_VARIABLE}; the key is already limited to this project.`,
+      `${envFileName(target)}: kept ${API_KEY_VARIABLE} and ${PROJECT_ID_VARIABLE}; the key is already limited to this project.`,
       ...api.lines,
       ...(target.kind === "env-file"
-        ? await gitIgnoreWarning(target.path, run)
+        ? await gitIgnoreWarning(target, run)
         : []),
     ],
   };
 }
 
-export function missingIngestLine(projectId: string): string {
-  return `.env: Lemma approved project ${projectId} but returned no ingest key for it, and .env holds no key for that project. Run \`start\` again.`;
+export function missingIngestLine(target: EnvTarget, projectId: string): string {
+  const file = envFileName(target);
+  return `${file}: Lemma approved project ${projectId} but returned no ingest key for it, and ${file} holds no key for that project. Run \`start\` again.`;
 }
 
 /** The result of saving the key to its private file, with the lines that say so. */
@@ -526,6 +545,8 @@ export type IngestOutcome =
 
 /** Saves the key, its project, and the app's API values where only the user can read them. */
 export async function saveIngestKeyPrivately(input: {
+  /** The env file setup didn't write, which starts each line. */
+  file: string;
   fallbackPath: string;
   projectId: string;
   apiKey: string;
@@ -534,7 +555,7 @@ export async function saveIngestKeyPrivately(input: {
   /** A sentence that follows the line naming the private file. */
   advice: string | null;
 }): Promise<PrivateSave> {
-  const { reason } = input;
+  const { file, reason } = input;
   try {
     await writePrivateFile(
       input.fallbackPath,
@@ -544,7 +565,7 @@ export async function saveIngestKeyPrivately(input: {
     return {
       saved: false,
       lines: [
-        `.env: ${reason}, and setup could not save the key elsewhere (${failureReason(error)}). Run \`start\` again.`,
+        `${file}: ${reason}, and setup could not save the key elsewhere (${failureReason(error)}). Run \`start\` again.`,
       ],
     };
   }
@@ -552,7 +573,7 @@ export async function saveIngestKeyPrivately(input: {
     saved: true,
     lines: [
       withAdvice(
-        `.env: ${reason}. ${listed(input.appEnv.variables)} are in ${input.fallbackPath} (readable only by you); copy them where the app loads its environment, then delete that file.`,
+        `${file}: ${reason}. ${listed(input.appEnv.variables)} are in ${input.fallbackPath} (readable only by you); copy them where the app loads its environment, then delete that file.`,
         input.advice,
       ),
     ],

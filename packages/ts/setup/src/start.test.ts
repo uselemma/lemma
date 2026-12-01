@@ -166,6 +166,45 @@ describe("start", () => {
     expect(printed(run)).not.toContain("lemma_sk_old");
   });
 
+  it("writes .dev.vars for a Cloudflare Worker, says so before approval, and gives the wrangler secret steps", async () => {
+    const run = await setUp({
+      api: { polls: [approvedWithKey] },
+      envInGit: "not-ignored",
+      prepare: async (app) => {
+        await writeFile(join(app, "wrangler.toml"), 'name = "support"\n');
+        await writeFile(join(app, ".env"), "OTHER=1\n");
+        await writeFile(join(app, ".env.local"), "LEMMA_API_KEY=old\n");
+      },
+      env: { LEMMA_API_KEY: "lemma_sk_shell" },
+    });
+    await run.start();
+    const note =
+      ".dev.vars: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .dev.vars and ignores .env files once .dev.vars exists, so setup uses .dev.vars in place of .env.";
+    expect(run.lines.indexOf(note)).toBeGreaterThanOrEqual(0);
+    expect(run.lines.indexOf(note)).toBeLessThan(
+      run.lines.findIndex((line) => line.startsWith("Approve connecting")),
+    );
+    run.lines.length = 0;
+    await expect(run.wait()).resolves.toEqual({ status: "approved" });
+    expect(await readFile(join(run.app, ".dev.vars"), "utf8")).toBe(
+      `LEMMA_API_KEY=${INGEST_KEY}\nLEMMA_PROJECT_ID=${PROJECT_ID}\n`,
+    );
+    expect(await readFile(join(run.app, ".env"), "utf8")).toBe("OTHER=1\n");
+    expect(run.lines).toEqual(
+      expect.arrayContaining([
+        note,
+        "Once setup creates .dev.vars, .env and .env.local stop reaching the Worker: move the Worker's other variables from there to .dev.vars, leaving out the Lemma variables setup writes.",
+        ".dev.vars: created with LEMMA_API_KEY and LEMMA_PROJECT_ID, readable only by you.",
+        "Warning: git does not ignore .dev.vars. Add .dev.vars to .gitignore before you commit, so the key stays out of the repository.",
+        "To give the deployed Worker these values, run `npx wrangler secret put LEMMA_API_KEY` and `npx wrangler secret put LEMMA_PROJECT_ID` in this directory, and enter each value when wrangler prompts for it. Each command deploys the change at once; with gradual deployments, use `npx wrangler versions secret put`. For a named Wrangler environment, add `--env <name>` to each.",
+      ]),
+    );
+    expect(printed(run)).not.toContain("deployment's environment variables");
+    // The Worker loads neither .env.local nor the shell's environment.
+    expect(printed(run)).not.toContain("Warning: .env.local");
+    expect(printed(run)).not.toContain("Warning: the environment");
+  });
+
   it("skips an .env.example that is not a file, saying so at start and wait, and never fails for it", async () => {
     const run = await setUp({
       api: { polls: [approvedWithKey] },
