@@ -2,10 +2,29 @@
  * JSON text for trace content. A value `JSON.stringify` rejects (a BigInt, a
  * reference cycle, or an object whose `toJSON` or getter throws) becomes
  * `"[unserializable: <type>]"`, so one bad value never drops the trace.
- * Every other value serializes as `JSON.stringify` writes it.
+ * Binary data (a Buffer, typed array, DataView, ArrayBuffer,
+ * SharedArrayBuffer or Blob) becomes `"[binary <n> bytes]"`, and a string
+ * longer than {@link TRACE_STRING_MAX_LENGTH} is cut short. Every other
+ * value serializes as `JSON.stringify` writes it.
  */
 export function stringifyTraceJson(value: unknown): string | undefined {
   return JSON.stringify(toJsonSafe(value, "", []));
+}
+
+/**
+ * Longest string value a trace sends, in UTF-16 code units (`string.length`).
+ * A longer one keeps its start and ends with `…[truncated N chars]`, so one
+ * huge field can't push a trace past ingest's size limit.
+ */
+export const TRACE_STRING_MAX_LENGTH = 65_536;
+
+function capString(value: string): string {
+  if (value.length <= TRACE_STRING_MAX_LENGTH) return value;
+  let end = TRACE_STRING_MAX_LENGTH;
+  // Never ends on the first half of a surrogate pair.
+  const last = value.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return `${value.slice(0, end)}…[truncated ${value.length - end} chars]`;
 }
 
 function unserializable(value: unknown): string {
@@ -20,6 +39,22 @@ function typeName(value: unknown): string {
   } catch {
     return "Object";
   }
+}
+
+/**
+ * The byte count of binary data, or undefined for any other value. The tag
+ * check also covers ArrayBuffers from another realm.
+ */
+function binaryByteLength(value: unknown): number | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  if (ArrayBuffer.isView(value)) return value.byteLength;
+  const tag = Object.prototype.toString.call(value);
+  if (tag === "[object ArrayBuffer]" || tag === "[object SharedArrayBuffer]") {
+    const { byteLength } = value as { byteLength?: unknown };
+    if (typeof byteLength === "number") return byteLength;
+  }
+  if (typeof Blob !== "undefined" && value instanceof Blob) return value.size;
+  return undefined;
 }
 
 /**
@@ -49,7 +84,9 @@ function toJsonSafe(value: unknown, key: string, ancestors: object[]): unknown {
 
 /**
  * What `JSON.stringify` writes in place of `value`: the result of its
- * `toJSON(key)`, and a boxed primitive's own value.
+ * `toJSON(key)`, and a boxed primitive's own value, each through
+ * {@link compactLeaf}. Binary data is also checked before `toJSON`: Buffer's
+ * toJSON would expand every byte into a number array.
  */
 function toJsonValue(value: unknown, key: string): unknown {
   if (
@@ -58,19 +95,26 @@ function toJsonValue(value: unknown, key: string): unknown {
       typeof value !== "function" &&
       typeof value !== "bigint")
   ) {
-    return value;
+    return compactLeaf(value);
   }
+  if (binaryByteLength(value) !== undefined) return compactLeaf(value);
   const toJSON = (value as { toJSON?: unknown }).toJSON;
   const json = typeof toJSON === "function" ? toJSON.call(value, key) : value;
-  if (
+  const unboxed =
     json instanceof Number ||
     json instanceof String ||
     json instanceof Boolean ||
     json instanceof BigInt
-  ) {
-    return json.valueOf();
-  }
-  return json;
+      ? json.valueOf()
+      : json;
+  return compactLeaf(unboxed);
+}
+
+/** A capped string, or binary data as its size; any other value unchanged. */
+function compactLeaf(value: unknown): unknown {
+  if (typeof value === "string") return capString(value);
+  const bytes = binaryByteLength(value);
+  return bytes === undefined ? value : `[binary ${bytes} bytes]`;
 }
 
 function childrenToJsonSafe(json: object, ancestors: object[]): unknown {

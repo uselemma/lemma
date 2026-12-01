@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import {
   captureWarnings,
@@ -6,7 +7,7 @@ import {
   LEMMA_PROJECT_ID,
 } from "../test-helpers";
 import { Lemma } from "./client";
-import { stringifyTraceJson } from "./serialize";
+import { stringifyTraceJson, TRACE_STRING_MAX_LENGTH } from "./serialize";
 
 function parsed(value: unknown) {
   return JSON.parse(stringifyTraceJson(value) ?? "null");
@@ -133,6 +134,87 @@ describe("stringifyTraceJson", () => {
   });
 });
 
+describe("binary values", () => {
+  it.each([
+    ["a Uint8Array", new Uint8Array(2048)],
+    ["a Buffer", Buffer.alloc(2048)],
+    ["an ArrayBuffer", new ArrayBuffer(2048)],
+    ["a SharedArrayBuffer", new SharedArrayBuffer(2048)],
+    [
+      "an ArrayBuffer from another realm",
+      runInNewContext("new ArrayBuffer(2048)"),
+    ],
+    ["a DataView", new DataView(new ArrayBuffer(2048))],
+    ["a Float64Array", new Float64Array(256)],
+    ["a Blob", new Blob([new Uint8Array(2048)])],
+  ])("replaces %s with its size", (_case, bytes) => {
+    expect(parsed({ image: bytes, type: "image" })).toEqual({
+      image: "[binary 2048 bytes]",
+      type: "image",
+    });
+  });
+
+  it("replaces only a value whose type can't be read, as a span output and as the root output", async () => {
+    const fetchMock = ingestFetchMock();
+    const lemma = lemmaWith(fetchMock);
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    const badTag = {
+      get [Symbol.toStringTag](): string {
+        throw new Error("no tag");
+      },
+    };
+
+    await lemma.trace("support-agent", async (trace) => {
+      trace.recordTool({ name: "lookup", output: revoked.proxy });
+      trace.recordTool({ name: "fetch", output: badTag });
+      trace.output(revoked.proxy);
+    });
+
+    const { trace } = jsonBody(fetchMock.mock.calls[0]);
+    expect(trace.output).toBe("[unserializable: Object]");
+    expect(trace.spans).toMatchObject([
+      { name: "lookup", output: "[unserializable: Object]" },
+      { name: "fetch", output: "[unserializable: Object]" },
+    ]);
+  });
+
+  it("writes a binary message field as JSON text, like any non-scalar", async () => {
+    const fetchMock = ingestFetchMock();
+    const lemma = lemmaWith(fetchMock);
+
+    await lemma.trace("vision-agent", async (trace) => {
+      trace.recordGeneration({
+        name: "describe",
+        llmInputMessages: [{ role: "user", image: new Uint8Array(16) }],
+      });
+    });
+
+    const span = jsonBody(fetchMock.mock.calls[0]).trace.spans[0];
+    expect(span.attributes["llm.input_messages.0.message.image"]).toBe(
+      '"[binary 16 bytes]"',
+    );
+  });
+
+  it("doesn't trust a spoofed ArrayBuffer tag", () => {
+    expect(
+      parsed({ [Symbol.toStringTag]: "ArrayBuffer", byteLength: "lots" }),
+    ).toEqual({ byteLength: "lots" });
+  });
+
+  it("measures a view by its own bytes, not its whole buffer", () => {
+    const view = new Uint8Array(new ArrayBuffer(4096), 1024, 16);
+
+    expect(parsed([view])).toEqual(["[binary 16 bytes]"]);
+  });
+
+  it("replaces binary data a toJSON returns with its size", () => {
+    const image = { toJSON: () => new Uint8Array(2048) };
+
+    expect(parsed({ image })).toEqual({ image: "[binary 2048 bytes]" });
+  });
+});
+
 describe("trace delivery with an unserializable value", () => {
   it.each([
     ["a BigInt", { orderId: 123n }, { orderId: "[unserializable: BigInt]" }],
@@ -205,5 +287,80 @@ describe("trace delivery with an unserializable value", () => {
     expect(span.attributes["llm.input_messages.0.message.content"]).toBe(
       '[{"tokens":"[unserializable: BigInt]"}]',
     );
+  });
+});
+
+describe("long strings", () => {
+  it("keeps a string at the cap whole", () => {
+    const atCap = "x".repeat(TRACE_STRING_MAX_LENGTH);
+
+    expect(parsed({ text: atCap }).text).toBe(atCap);
+  });
+
+  it("cuts a longer string at the cap and says how much it dropped", () => {
+    const text = "x".repeat(TRACE_STRING_MAX_LENGTH + 10);
+
+    expect(parsed([text])[0]).toBe(
+      `${"x".repeat(TRACE_STRING_MAX_LENGTH)}…[truncated 10 chars]`,
+    );
+  });
+
+  it("doesn't split a surrogate pair at the cap", () => {
+    const text = `${"x".repeat(TRACE_STRING_MAX_LENGTH - 1)}😀tail`;
+
+    expect(parsed([text])[0]).toBe(
+      `${"x".repeat(TRACE_STRING_MAX_LENGTH - 1)}…[truncated 6 chars]`,
+    );
+  });
+
+  it("caps a huge tool output and keeps the trace small", async () => {
+    const fetchMock = ingestFetchMock();
+    const lemma = lemmaWith(fetchMock);
+
+    await lemma.trace("file-agent", async (trace) => {
+      trace.recordTool({
+        name: "read_file",
+        output: "x".repeat(20 * 1024 ** 2),
+      });
+    });
+
+    const body = String((fetchMock.mock.calls[0][1] as RequestInit).body);
+    expect(body.length).toBeLessThan(TRACE_STRING_MAX_LENGTH + 4096);
+    expect(JSON.parse(body).trace.spans[0].output).toMatch(
+      /…\[truncated 20905984 chars\]$/,
+    );
+  });
+});
+
+describe("trace delivery with binary values", () => {
+  it("sends an image input as its size in the span and its message attribute", async () => {
+    const fetchMock = ingestFetchMock();
+    const lemma = lemmaWith(fetchMock);
+    const image = new Uint8Array(64 * 1024).fill(137);
+    const messages = [{ role: "user", content: [{ type: "image", image }] }];
+
+    await lemma.trace("vision-agent", async (trace) => {
+      trace.recordGeneration({
+        name: "describe",
+        input: messages,
+        llmInputMessages: messages,
+        output: "a cat",
+      });
+      trace.recordTool({ name: "download", output: Buffer.from(image) });
+    });
+
+    const body = String((fetchMock.mock.calls[0][1] as RequestInit).body);
+    expect(body.length).toBeLessThan(4096);
+    const [generation, tool] = JSON.parse(body).trace.spans;
+    expect(generation.input).toEqual([
+      {
+        role: "user",
+        content: [{ type: "image", image: "[binary 65536 bytes]" }],
+      },
+    ]);
+    expect(generation.attributes["llm.input_messages.0.message.content"]).toBe(
+      '[{"type":"image","image":"[binary 65536 bytes]"}]',
+    );
+    expect(tool.output).toBe("[binary 65536 bytes]");
   });
 });
