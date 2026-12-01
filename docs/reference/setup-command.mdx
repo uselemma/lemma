@@ -85,11 +85,11 @@ When setup writes `.dev.vars`, what this page says about `.env` applies to `.dev
 For a Worker, `start` and `wait` check only what wrangler loads ahead of or in place of the file setup writes:
 
 - **`.env.local`**: when setup writes `.env`, as in the list above
-- **The environment**: when setup writes `.env` and either the Wrangler config declares `secrets` or `CLOUDFLARE_INCLUDE_PROCESS_ENV=true` is set in the shell, the app’s `.env`, or its `.env.local`. Otherwise wrangler doesn’t pass the environment to the Worker
-- **`.env.<environment>` and `.env.<environment>.local`**: when setup writes `.env`, for each environment the Wrangler config names. With `wrangler dev --env <environment>`, wrangler loads them ahead of `.env`
+- **The environment**: when setup writes `.env` and either the Wrangler config declares `secrets` or the shell, the app’s `.env`, or its `.env.local` sets `CLOUDFLARE_INCLUDE_PROCESS_ENV=true`. Otherwise wrangler doesn’t pass the environment to the Worker
+- **`.env.<environment>` and `.env.<environment>.local`**: when setup writes `.env`, for each environment the Wrangler config names. With `wrangler dev --env <environment>`, or `CLOUDFLARE_ENV=<environment>` with the Cloudflare Vite plugin, the dev server loads them ahead of `.env`
 - **`.dev.vars.<environment>`**: wrangler loads it in place of the file setup writes for that environment, so `start` and `wait` warn whenever one exists and say to add the variables to it too
 
-In a Pages project, `wrangler pages dev` takes no `--env`, so neither environment check applies.
+In a Pages project, `wrangler pages dev` takes no `--env`, so `start` and `wait` check neither `.env.<environment>` files nor `.dev.vars.<environment>`.
 
 When a Worker’s Wrangler config declares `secrets`, `start` and `wait` warn to add the variables setup writes to `secrets.required`, since wrangler then loads them from the file only when `secrets.required` lists them.
 

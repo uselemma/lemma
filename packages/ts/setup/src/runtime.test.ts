@@ -277,7 +277,7 @@ describe("the app's runtime", () => {
       [WORKER_NOTE],
     ],
     [
-      "a Pages project, whose dev server takes no --env",
+      "a Pages project, whose dev server takes no --env, so neither its .env.<name> files nor .dev.vars.preview count",
       {
         "wrangler.toml":
           'pages_build_output_dir = "dist"\n[env.preview]\n[env.production]\n',
