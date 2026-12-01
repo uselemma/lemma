@@ -20,8 +20,10 @@ from .payload import (
     apply_before_send,
     apply_payload_cap,
     apply_span_content_dedup,
-    dumps_payload,
+    encode_payload,
+    id_string,
 )
+from .serialize import dumps_json
 from .debug_delivery import (
     EXPECTED_INGEST_SUCCESS_STATUS,
     INGEST_PATH,
@@ -144,12 +146,9 @@ def _debug_span_summary(
 
 
 def _serialize_attribute(value: Any) -> Any:
-    if value is None or isinstance(value, str | int | float | bool):
+    if value is None or isinstance(value, (str, int, float, bool)):
         return value
-    try:
-        return json.dumps(value, separators=(",", ":"))
-    except TypeError:
-        return str(value)
+    return dumps_json(value, separators=(",", ":"))
 
 
 def _add_defined(attributes: dict[str, Any], key: str, value: Any) -> None:
@@ -975,8 +974,8 @@ class TraceContext:
                 "input": self.input,
                 "output": self.output_value,
                 "metadata": self.metadata,
-                "thread_id": self.thread_id,
-                "user_id": self.user_id,
+                "thread_id": id_string(self.thread_id),
+                "user_id": id_string(self.user_id),
                 "started_at": _iso(started_at),
                 "ended_at": _iso(ended_at),
                 "duration_ms": self.duration_ms
@@ -1016,7 +1015,8 @@ class TraceHandle(TraceContext):
         )
         self._lemma = lemma
         self.started_at = _datetime_or_now(started_at)
-        self._ended = False
+        self._ended_at: datetime | None = None
+        self._sent = False
 
     def end(
         self,
@@ -1025,18 +1025,22 @@ class TraceHandle(TraceContext):
         ended_at: datetime | str | None = None,
         duration_ms: int | None = None,
     ) -> None:
-        if self._ended:
+        """Send the trace through ``ingest()``.
+
+        A failed send raises and leaves the handle open, so calling ``end()``
+        again resends it; once a send succeeds, later calls do nothing.
+        """
+        if self._sent:
             return
-        self._ended = True
         if output is not None:
             self.output(output)
         if duration_ms is not None:
             self.duration_ms = duration_ms
-        self._lemma.ingest(
-            self,
-            started_at=self.started_at,
-            ended_at=_datetime_or_now(ended_at),
-        )
+        # A retry without ``ended_at`` keeps the failed attempt's end time, so
+        # it resends the same payload.
+        self._ended_at = _datetime_or_now(ended_at or self._ended_at)
+        self._lemma.ingest(self, started_at=self.started_at, ended_at=self._ended_at)
+        self._sent = True
 
 
 class Lemma:
@@ -1107,11 +1111,11 @@ class Lemma:
         ctx.output("ok")
         started_at = _now()
         payload = self._stamp_release(ctx.payload(self.project_id or "", started_at, _now()))
-        body = dumps_payload(payload).encode()
+        body = encode_payload(payload)
         url = f"{self.base_url}{INGEST_PATH}"
 
         try:
-            status, _text, headers = self._post_ingest(body)
+            status, text, headers = self._post_ingest(body)
         except OSError:
             hints.append("ingest request failed (network error)")
             return {
@@ -1126,7 +1130,7 @@ class Lemma:
             ingest_warnings.append(
                 f"expected status {EXPECTED_INGEST_SUCCESS_STATUS}, got {status}"
             )
-            hint = ingest_failure_hint(status)
+            hint = ingest_failure_hint(status, text)
             if hint:
                 hints.append(hint)
         if "cf-ray" not in response_headers:
@@ -1202,6 +1206,17 @@ class Lemma:
             self._deliver_automatic(ctx, started_at, _now())
             raise
 
+        if inspect.isawaitable(result):
+            # The awaited work runs after trace() returns, so sending now would
+            # deliver an empty trace and drop every span recorded later.
+            # Closing the coroutine suppresses the "coroutine was never
+            # awaited" RuntimeWarning that would follow this error.
+            if inspect.iscoroutine(result):
+                result.close()
+            raise TypeError(
+                "uselemma-tracing: trace() got an async callback; "
+                "use await lemma.async_trace(...) instead"
+            )
         if ctx.output_value is None:
             ctx.output(result)
         # Automatic delivery is outside the agent's ``try``: a transport
@@ -1338,6 +1353,22 @@ class Lemma:
             lambda: self._deliver_automatic(ctx, started_at, ended_at), ctx.id
         )
 
+    def _deliver_automatic_until_deadline(
+        self,
+        ctx: TraceContext,
+        started_at: datetime,
+        ended_at: datetime,
+        timeout: float,
+    ) -> None:
+        """Automatic delivery for a sync caller on a loop thread that must not
+        return before its trace is sent: blocks up to ``timeout`` seconds, as
+        ``off_loop.run_until_deadline`` does."""
+        off_loop.run_until_deadline(
+            lambda: self._deliver_automatic(ctx, started_at, ended_at),
+            ctx.id,
+            timeout,
+        )
+
     def _deliver_automatic_without_blocking_loop(
         self,
         ctx: TraceContext,
@@ -1467,7 +1498,7 @@ class Lemma:
                 project_id=self.project_id,
             )
             return None
-        body = dumps_payload(payload).encode()
+        body = encode_payload(payload)
         _lemma_debug(
             "client",
             "sending trace",
