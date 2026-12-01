@@ -911,11 +911,9 @@ describe("langChain", () => {
 
     h.handleChainStart({ name: "ok-agent" }, "hi", "chain-1");
     h.handleChainStart({ name: "failing-agent" }, "hi", "chain-2");
-    const callbacks = Promise.all([
-      h.handleChainEnd("done", "chain-1"),
-      h.handleChainError(new Error("boom"), "chain-2"),
-    ]);
-    expect(await settlesWithin(callbacks, 50)).toBe(true);
+    // LangChain runs these inline, so they must not return a promise to await.
+    expect(h.handleChainEnd("done", "chain-1")).toBeUndefined();
+    expect(h.handleChainError(new Error("boom"), "chain-2")).toBeUndefined();
 
     const flushing = h.flush();
     expect(await settlesWithin(flushing, 50)).toBe(false);
