@@ -639,8 +639,7 @@ def _locked(callback: Callable[..., None]) -> Callable[..., None]:
     it finished once the lock is released, so a send never holds up another
     thread's callback.
 
-    ``_locked`` methods must not call each other: the inner call would deliver
-    while the outer one still holds the lock.
+    ``_locked`` methods must not call each other.
     """
 
     @functools.wraps(callback)
@@ -722,8 +721,9 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         self.eviction_interval = coerce_interval(eviction_interval)
         # LangChain calls one handler from many threads: requests that share
         # it, and the parallel branches of a sync run. Callbacks change this
-        # state only under the lock.
-        self._lock = threading.RLock()
+        # state only under the lock. It is not reentrant, so a nested
+        # ``_locked`` call deadlocks instead of delivering while it is held.
+        self._lock = threading.Lock()
         self._last_eviction: datetime | None = None
         self._runs: dict[str, StoredRun] = {}
         self._traces: dict[str, _StoredTrace] = {}
@@ -1535,11 +1535,9 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             self._finalize(trace_id, stored)
 
     def shutdown(self) -> None:
-        """Finalize open traces and reset integration state."""
+        """Finalize open traces, as ``flush()`` does. Runs that other threads
+        open meanwhile stay tracked, so they still end in a whole trace."""
         self.flush()
-        with self._lock:
-            self._runs.clear()
-            self._traces.clear()
 
 
 def langchain(**options: Any) -> LemmaLangChainCallbackHandler:

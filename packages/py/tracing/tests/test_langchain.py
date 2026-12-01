@@ -1554,6 +1554,23 @@ def test_a_callback_that_raises_still_delivers_the_traces_it_finished():
     assert [call["body"]["trace"]["name"] for call in calls] == ["stale"]
 
 
+def test_shutdown_keeps_a_run_another_thread_opens_during_its_flush(monkeypatch):
+    from uselemma_tracing import off_loop
+
+    calls = []
+    handler = langchain(api_key="key", project_id=PROJECT_ID, transport=make_transport(calls))
+    monkeypatch.setattr(
+        off_loop,
+        "wait_pending",
+        lambda: handler.on_chain_start({"name": "late"}, "hi", run_id="late"),
+    )
+
+    handler.shutdown()
+    handler.on_chain_end({"output": "ok"}, run_id="late")
+
+    assert [call["body"]["trace"]["name"] for call in calls] == ["late"]
+
+
 def test_a_delivery_does_not_block_other_threads_callbacks():
     sending, release = threading.Event(), threading.Event()
 
