@@ -163,9 +163,11 @@ Bindings, `ctx.waitUntil()`, and Node.js compatibility behave as they do in prod
     npx wrangler dev --var LEMMA_DEBUG:1
     ```
 
-    For a Pages project, run `npx wrangler pages dev --binding LEMMA_DEBUG=1`. The flag binds `LEMMA_DEBUG` whatever the local file or a declared `secrets` list holds, and nothing reaches a deploy. `lemmaFor()` above turns on debug mode when it’s `1`.
+    Add the flag to the command your project already uses, keeping its other flags such as `--env <name>`. For a Pages project, run `npx wrangler pages dev --binding LEMMA_DEBUG=1`. Either flag binds `LEMMA_DEBUG` over any value in `.dev.vars` or `.env`, whether or not `secrets.required` lists it, and no deploy includes it. `lemmaFor()` above turns on debug mode when it’s `1`.
 
-    The Cloudflare Vite plugin takes no `--var`. There, replace the `if` in `lemmaFor()` with a bare `enableDebugMode()` call for the run, and restore it afterwards. Don’t put `LEMMA_DEBUG` under `vars` or `secrets.required`: a var ships with the next deploy, and a required secret fails every deploy until it’s set.
+    The Cloudflare Vite plugin takes no `--var`. There, replace the `if` in `lemmaFor()` with a bare `enableDebugMode()` call for the run, and restore it afterwards.
+
+    Don’t put `LEMMA_DEBUG` under `vars` or `secrets.required`: the next deploy uploads a var, and a required secret fails every deploy until it’s set.
   </Step>
   <Step title="Check the log">
     Look for `trace sent` in the `wrangler dev` output. [Debug mode](/tracing/troubleshooting/debug-mode) explains the rest of the log.
