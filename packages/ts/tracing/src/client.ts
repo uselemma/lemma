@@ -738,7 +738,8 @@ export class NoopSpanHandle {
 export class TraceContext {
   private readonly spans: SdkTraceSpanPayload[] = [];
   private readonly spanHandles = new Map<string, SpanHandle>();
-  private traceOutput: unknown;
+  /** Boxed, so an output set to undefined still counts as set. */
+  private rootOutput: { value: unknown } | undefined;
   private traceError: string | null = null;
   readonly id: string;
 
@@ -749,7 +750,8 @@ export class TraceContext {
     this.options.name ??= "trace";
     this.options.id ??= crypto.randomUUID();
     this.id = this.options.id;
-    this.traceOutput = options.output;
+    this.rootOutput =
+      options.output === undefined ? undefined : { value: options.output };
   }
 
   input(value: unknown) {
@@ -758,8 +760,13 @@ export class TraceContext {
   }
 
   output(value: unknown) {
-    this.traceOutput = value;
+    this.rootOutput = { value };
     this.changed();
+  }
+
+  /** Whether the root output was set through options or `output()`. */
+  get hasOutput(): boolean {
+    return this.rootOutput !== undefined;
   }
 
   threadId(value: string | undefined) {
@@ -944,7 +951,7 @@ export class TraceContext {
         id: this.options.id,
         name: this.options.name ?? "trace",
         input: this.options.input,
-        output: this.traceOutput,
+        output: this.rootOutput?.value,
         metadata: this.options.metadata,
         thread_id: this.options.threadId,
         user_id: this.options.userId,
@@ -1223,7 +1230,7 @@ export class Lemma {
         throw error;
       }
 
-      if (traceOptions.output === undefined) {
+      if (!context.hasOutput) {
         context.output(result);
       }
       // Automatic delivery is outside the agent's try: a transport failure
