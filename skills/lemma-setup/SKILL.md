@@ -146,6 +146,8 @@ Follow the `lemma-tracing` skill with the Approach and Scope answers. If it isn'
 
 Ask the user before you run their agent. With `LEMMA_DEBUG=1` set, run it once through a path in scope (a test, a script, or a local request), and confirm the debug log shows `trace sent`. In a new organization, Lemma's setup modal then checks that first trace.
 
+When the agent runs on Cloudflare Workers or another non-Node runtime, send the first trace from that runtime, for example through `wrangler dev`, not from a Node test or script. Bindings, request lifetimes and Node.js compatibility behave as deployed only inside that runtime, so a Node run can pass while the deployed agent sends nothing. On Workers, put `LEMMA_DEBUG=1` in `.dev.vars` and call `enableDebugMode()` when the binding is set, since the SDK reads `process.env`, which the Worker may not fill from `.dev.vars`.
+
 If the user would rather not run it now, tell them the first trace appears under **Traces** in Lemma once the agent runs. In a new organization, Lemma's setup modal waits for that trace before it opens the dashboard.
 
 ## 6. Load the MCP server and record the agent's context

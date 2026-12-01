@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { Lemma, TraceContext } from "./client";
+import { disableDebugMode, enableDebugMode } from "./debug-mode";
 import {
   applyTurnJournal,
   assembleTurn,
@@ -272,13 +273,88 @@ describe("cross-process turn journal", () => {
     expect(body.trace.spans[1].ended_at ?? null).toBeNull();
   });
 
-  it("keeps turn.end() strict so ingest failures can be retried", async () => {
-    const fetchMock = vi.fn(async () => new Response("nope", { status: 503 }));
+  it("keeps turn.end() strict, and resends the same payload when it is called again", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("nope", { status: 503 }))
+      .mockResolvedValue(new Response("{}", { status: 201 }));
     const host = hostClient(fetchMock);
-    const turn = startTurn(host, { name: "agent-turn" });
-    await expect(turn.end({ output: "ok" })).rejects.toThrow(
-      "failed to ingest trace (503): nope",
+    const turn = startTurn(host, { name: "agent-turn", input: "hi" });
+    turn.recordTool({ name: "lookup", output: { ok: true } });
+    let failure: unknown;
+
+    try {
+      await turn.end({ output: "answer" });
+    } catch (error) {
+      failure = error;
+      expect(turn.isEnded).toBe(false);
+      await turn.end({
+        output: "changed",
+        durationMs: 5,
+        endedAt: new Date("2030-01-01T00:00:00.000Z"),
+      });
+    }
+    await turn.end();
+
+    expect(String(failure)).toContain("failed to ingest trace (503): nope");
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[1][1].body).toBe(
+      fetchMock.mock.calls[0][1].body,
     );
+    expect(jsonBody(fetchMock.mock.calls[1]).trace.output).toBe("answer");
+    expect(turn.isEnded).toBe(true);
+  });
+
+  it("does not log a change made before a retried turn.end() as undelivered", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("busy", { status: 503 }))
+      .mockResolvedValue(new Response("{}", { status: 201 }));
+    const turn = startTurn(hostClient(fetchMock), { name: "agent-turn" });
+    enableDebugMode();
+    try {
+      await turn.end({ output: "answer" }).catch(() => {});
+      turn.recordTool({ name: "late-tool" });
+      await turn.end();
+    } finally {
+      disableDebugMode();
+    }
+
+    expect(
+      log.mock.calls.some((call) => String(call[0]).includes("changed after")),
+    ).toBe(false);
+    expect(jsonBody(fetchMock.mock.calls[1]).trace.spans).toHaveLength(1);
+  });
+
+  it("sends once when turn.end() is called again while the first send runs", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const turn = startTurn(hostClient(fetchMock), { name: "agent-turn" });
+
+    const first = turn.end({ output: "answer" });
+    const second = turn.end({ output: "ignored" });
+
+    expect(second).toBe(first);
+    await second;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not leave an unhandled rejection when a failed turn.end() is not awaited", async () => {
+    const fetchMock = vi.fn(async () => new Response("busy", { status: 503 }));
+    const turn = startTurn(hostClient(fetchMock), { name: "agent-turn" });
+    const unhandled = vi.fn();
+    process.on("unhandledRejection", unhandled);
+    try {
+      void turn.end({ output: "answer" });
+      await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    } finally {
+      process.off("unhandledRejection", unhandled);
+    }
+
+    expect(unhandled).not.toHaveBeenCalled();
+    expect(turn.isEnded).toBe(false);
   });
 
   it("parses a versioned context token and rejects invalid ones", () => {
