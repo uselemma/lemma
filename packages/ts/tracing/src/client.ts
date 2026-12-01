@@ -31,6 +31,7 @@ import { reportDroppedTrace } from "./dropped-traces";
 import { readEnv } from "./env";
 import { describeError, failureMessage } from "./error-message";
 import { normalizeRelease } from "./release";
+import { stringifyTraceJson } from "./serialize";
 import {
   attachResultUsage,
   normalizeTokenUsage,
@@ -317,11 +318,7 @@ function serializeAttribute(value: unknown): unknown {
     typeof value === "boolean"
   )
     return value;
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
+  return stringifyTraceJson(value);
 }
 
 function addDefined(
@@ -507,6 +504,13 @@ function normalizeSpan(
     tool_name: options.toolName,
     ...(usage ? { usage } : {}),
   };
+}
+
+/** JSON for a built payload, which is a plain object and always serializes. */
+function payloadBody(payload: SdkTracePayload): string {
+  const body = stringifyTraceJson(payload);
+  if (body === undefined) throw new Error("trace payload is empty");
+  return body;
 }
 
 function warnNoop(message: string) {
@@ -1109,7 +1113,7 @@ export class Lemma {
     const payload = this.stampRelease(
       context.toPayload(this.projectId, startedAt, new Date()),
     );
-    const body = JSON.stringify(payload);
+    const body = payloadBody(payload);
     const url = `${this.baseUrl}${INGEST_PATH}`;
 
     let response: Response;
@@ -1592,7 +1596,7 @@ export class Lemma {
       const payload = this.stampRelease(
         context.toPayload(this.projectId, startedAt, endedAt),
       );
-      const body = JSON.stringify(payload);
+      const body = payloadBody(payload);
       lemmaDebug("client", "sending trace", {
         traceId: payload.trace.id,
         name: payload.trace.name,
