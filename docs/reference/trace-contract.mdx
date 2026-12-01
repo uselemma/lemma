@@ -179,7 +179,7 @@ Type is a discriminator. Setting `model` alone does not make a generation; set `
 
 ### Nesting
 
-Children nest through `parent_id`. In TypeScript, recording from a span handle sets the parent automatically. In Python, pass `parent_id` explicitly on `start_tool` / `start_generation` / `start_span` when the child belongs under another span.
+Children nest through `parent_id`. In TypeScript, recording from a span handle sets the parent automatically. In Python, pass `parent_id` explicitly on `start_tool` / `start_generation` / `start_span` when the child belongs under another span. In Go, starting from a span handle or from a context that holds a span sets the parent: see [Instrument a Go agent](/tracing/instrumentation/go).
 
 ```text
 support-agent              ← trace record
@@ -458,7 +458,7 @@ Every emitted span includes SDK provenance so Analytics can attribute coverage g
 
 | Attribute | Values | Set by |
 | --- | --- | --- |
-| `lemma.sdk.language` | `typescript` \| `python` | Core client |
+| `lemma.sdk.language` | `typescript` \| `python` \| `go` | Core client |
 | `lemma.sdk.integration` | `manual` \| `vercel-ai` \| `langchain` \| `openai-agents` \| `mastra` | Core defaults to `manual`; integrations override |
 
 These are Lemma-specific extensions (not OpenTelemetry GenAI canonical names).
