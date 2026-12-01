@@ -4,10 +4,11 @@ import {
   ingestFetchMock,
   jsonBody,
   LEMMA_PROJECT_ID,
+  timed,
   withFakeTimers,
 } from "../test-helpers";
 import { Lemma, TraceContext } from "./client";
-import { INGEST_MAX_ATTEMPTS } from "./delivery";
+import { INGEST_MAX_ATTEMPTS, INGEST_REQUEST_TIMEOUT_MS } from "./delivery";
 import { disableDebugMode, enableDebugMode } from "./debug-mode";
 
 describe("Lemma", () => {
@@ -1343,6 +1344,37 @@ describe("Lemma", () => {
     expect(result.ingestStatus).toBe("enqueued");
     expect(statusCalls).toBe(2);
     vi.useRealTimers();
+  });
+
+  it("debugSmokeTest names what ingest rejected in a 400", async () => {
+    const lemma = new Lemma({
+      apiKey: "sk_test_12345678",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      fetch: (async () =>
+        new Response(JSON.stringify({ detail: "span.name is required" }), {
+          status: 400,
+        })) as typeof fetch,
+    });
+
+    const result = await lemma.debugSmokeTest();
+
+    expect(result.ok).toBe(false);
+    expect(result.hints).toContain("span.name is required");
+  });
+
+  it("debugSmokeTest returns within the ingest timeout when a rejection's body stalls", async () => {
+    const stalledBody = new ReadableStream<Uint8Array>({ start() {} });
+    const lemma = new Lemma({
+      apiKey: "sk_test_12345678",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      fetch: (async () =>
+        new Response(stalledBody, { status: 400 })) as typeof fetch,
+    });
+
+    const { result, elapsedMs } = await timed(() => lemma.debugSmokeTest());
+
+    expect(result.ok).toBe(false);
+    expect(elapsedMs).toBeLessThanOrEqual(INGEST_REQUEST_TIMEOUT_MS);
   });
 
   it("debugSmokeTest is not ok when ingest-status check fails after ingest", async () => {

@@ -259,7 +259,7 @@ sandbox.end()
 turn.end(output=answer)
 ```
 
-`assembleTurn(token, journal)` / `assemble_turn(token, journal)` builds a `TraceContext` when you already have a journal and no live handle. Then `ingest()` once. `turn.end()` is strict so a failed send can be retried. In TypeScript, call `turn.end()` again to resend the same payload. Await it: a failed `end()` nobody awaits loses the trace. `ingest()` and `turn.end()` throw an `IngestError` with `status` and `retryable` when Lemma rejects the trace: drop an `IngestError` whose `retryable` is `false`, and retry the rest, network errors and timeouts included.
+`assembleTurn(token, journal)` / `assemble_turn(token, journal)` builds a `TraceContext` when you already have a journal and no live handle. Then `ingest()` once. `turn.end()` is strict so a failed send can be retried. In TypeScript, call `turn.end()` again to resend the same payload. Await it: a failed `end()` nobody awaits loses the trace. When Lemma rejects the trace, TypeScript's `ingest()` and `turn.end()` throw an `IngestError` with `status` and `retryable`: drop one whose `retryable` is `false`, and retry the rest, network errors and timeouts included.
 
 ## Native Contract Props
 

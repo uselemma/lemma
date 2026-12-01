@@ -154,7 +154,7 @@ describe("delivery", () => {
       400,
       JSON.stringify({ detail: "span.name is required" }),
     );
-    const result = await deliver(post, LOG, INGEST_MAX_ATTEMPTS);
+    const result = await deliver(post, LOG, BACKGROUND_DELIVERY);
     expect(post).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({
       ok: false,

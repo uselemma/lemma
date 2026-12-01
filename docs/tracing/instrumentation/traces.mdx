@@ -255,7 +255,7 @@ Automatic delivery fails open, so a Lemma outage can’t fail your application o
 
 Use `ingest()` when you need a failed send to raise so you can retry: it sends once and does not retry.
 
-In TypeScript, when Lemma rejects the trace, `ingest()` throws an `IngestError` with the HTTP `status`, the response `body`, and `retryable`, which is `true` for a 408, a 429, or a 5xx. Drop a trace that Lemma rejected for good, such as a 400 or a 413, and retry the rest. Any other failure, such as a network error or a timeout, is thrown unchanged:
+In TypeScript, when Lemma rejects the trace, `ingest()` throws an `IngestError` with the HTTP `status`, the response `body`, and `retryable`, which is `true` for a 408, a 429, or a 5xx. Log and drop a trace that Lemma rejected for good, such as a 400, a 401 or a 413, and retry the rest. Any other failure, such as a network error or a timeout, is thrown unchanged:
 
 ```typescript
 import { IngestError, type TraceContext } from "@uselemma/tracing";
@@ -264,7 +264,10 @@ async function sendTurn(context: TraceContext, startedAt: Date) {
   try {
     await lemma.ingest(context, { startedAt });
   } catch (error) {
-    if (error instanceof IngestError && !error.retryable) return;
+    if (error instanceof IngestError && !error.retryable) {
+      console.warn(`Lemma rejected the trace (${error.status}): ${error.body}`);
+      return;
+    }
     throw error;
   }
 }

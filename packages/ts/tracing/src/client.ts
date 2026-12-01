@@ -1166,10 +1166,17 @@ export class Lemma {
     const url = `${this.baseUrl}${INGEST_PATH}`;
 
     let response: Response;
+    let failureBody: string;
     try {
-      response = await withIngestTimeout((signal) =>
-        this.postIngest(body, signal),
-      );
+      ({ response, failureBody } = await withIngestTimeout(async (signal) => {
+        const response = await this.postIngest(body, signal);
+        // Read under the same timeout, so a stalled body can't hang the test.
+        const failureBody =
+          response.status === EXPECTED_INGEST_SUCCESS_STATUS
+            ? ""
+            : await response.text().catch(() => "");
+        return { response, failureBody };
+      }));
     } catch {
       hints.push("ingest request failed (network error)");
       return {
@@ -1185,10 +1192,7 @@ export class Lemma {
       ingestWarnings.push(
         `expected status ${EXPECTED_INGEST_SUCCESS_STATUS}, got ${response.status}`,
       );
-      const hint = ingestFailureHint(
-        response.status,
-        await response.text().catch(() => ""),
-      );
+      const hint = ingestFailureHint(response.status, failureBody);
       if (hint) hints.push(hint);
     }
     if (!responseHeaders["cf-ray"]) {
