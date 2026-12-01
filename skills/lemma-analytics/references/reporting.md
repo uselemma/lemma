@@ -47,7 +47,7 @@ Example:
 | A group named `""` | Rows without that field set, such as traces with no agent name. Label it "unnamed" |
 | Cost with `priced: false` | Lemma has no list price for that model; total excludes it |
 | `cost_lower_bound: true` | The estimate can be low; give `cost_lower_bound_reasons` |
-| Preset `state` isn't `populated` | The project has no analytics yet |
+| The `roi` view's `payload.state` isn't `populated` | The project has no analytics in the last 90 days |
 
 ## Missing telemetry
 
@@ -65,8 +65,10 @@ isn't sending that field. The ones analytics depends on:
 The right column is the SDK side, not query fields. For field names, use the
 catalog.
 
-To confirm, call the `window` view and read `coverage`: a `false` capability,
-or a low `observed / eligible` ratio for the window, names the gap.
+To confirm, call `get_project_analytics` with `view: "window"` and the
+question's `start_inclusive` and `end_exclusive`, then read `payload.coverage`:
+a `false` capability, or a low `observed / eligible` ratio for the window,
+names the gap.
 
 When a metric is empty for this reason, say which field is missing and offer
 `lemma-diagnostics` to confirm it, then `lemma-tracing` to add it. Don't
