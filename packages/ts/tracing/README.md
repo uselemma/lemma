@@ -387,7 +387,9 @@ chains, generations, tools, and retrievers keep typed parent IDs with orphan-saf
 fallback. Call `flush()` after a run to send its trace. It waits only for
 traces whose root run already ended, so concurrent traces on the same handler
 stay intact; call `shutdown()` before the process exits to also send traces
-still open.
+still open. A trace whose root never ends, such as an abandoned stream, is sent
+as a partial trace once it has been idle for `openTraceTtlMs` (default 2 hours;
+`null` disables).
 
 ```typescript
 import { ChatOpenAI } from "@langchain/openai";
