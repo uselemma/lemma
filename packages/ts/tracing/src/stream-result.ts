@@ -21,12 +21,17 @@ export type WrappedStream<T> = {
 export function wrapReturnedStream<T>(value: T): WrappedStream<T> | undefined {
   const kind = streamKind(value);
   if (!kind) return undefined;
-  // Every exit path reports its outcome through finish. It settles a
-  // promise, so the first report is the one that counts.
-  let finish!: (failure: StreamFailure) => void;
+  let settle!: (failure: StreamFailure) => void;
   const ended = new Promise<StreamFailure>((resolve) => {
-    finish = resolve;
+    settle = resolve;
   });
+  // Every exit path reports its outcome here; only the first one counts.
+  let finished = false;
+  const finish = (failure: StreamFailure) => {
+    if (finished) return;
+    finished = true;
+    settle(failure);
+  };
   const stream =
     kind === "readable"
       ? readableEndingWith(value as ReadableStream<unknown>, finish)
