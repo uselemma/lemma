@@ -15,6 +15,7 @@ describe("vercelAI", () => {
     });
 
     integration.onStart?.({
+      callId: "call-1",
       functionId: "support-agent",
       model: { provider: "openai", modelId: "gpt-4o" },
       prompt: "where is my order?",
@@ -37,7 +38,7 @@ describe("vercelAI", () => {
       performance: { responseTimeMs: 100, stepTimeMs: 100 },
     } as never);
 
-    await integration.onEnd?.({ text: "It arrives Friday." });
+    await integration.onEnd?.({ callId: "call-1", text: "It arrives Friday." });
     await integration.flush();
 
     const body = jsonBody(fetchMock.mock.calls[0]);
@@ -81,7 +82,7 @@ describe("vercelAI", () => {
       performance: { responseTimeMs: 10 },
     } as never);
 
-    await integration.onEnd?.({ text: "hi" });
+    await integration.onEnd?.({ callId: "call-1", text: "hi" });
     await integration.flush();
 
     const body = jsonBody(fetchMock.mock.calls[0]);
@@ -128,7 +129,7 @@ describe("vercelAI", () => {
       },
     } as never);
 
-    await integration.onEnd?.({ text: "hi" });
+    await integration.onEnd?.({ callId: "call-usage", text: "hi" });
     await integration.flush();
 
     const body = jsonBody(fetchMock.mock.calls[0]);
@@ -1120,6 +1121,7 @@ describe("vercelAI", () => {
     });
 
     integration.onStart?.({
+      callId: "call-1",
       functionId: "support-agent",
       model: { provider: "openai", modelId: "gpt-4o" },
       system: "Follow the playbook.",
@@ -1140,7 +1142,7 @@ describe("vercelAI", () => {
       text: "It arrives Friday.",
       performance: { responseTimeMs: 100, stepTimeMs: 100 },
     } as never);
-    await integration.onEnd?.({ text: "It arrives Friday." });
+    await integration.onEnd?.({ callId: "call-1", text: "It arrives Friday." });
     await integration.flush();
 
     const body = jsonBody(fetchMock.mock.calls[0]);
@@ -1165,6 +1167,7 @@ describe("vercelAI", () => {
     });
 
     integration.onStart?.({
+      callId: "call-1",
       functionId: "support-agent",
       model: { provider: "openai", modelId: "gpt-4o" },
       system: "Follow the playbook.",
@@ -1188,7 +1191,7 @@ describe("vercelAI", () => {
     } as never);
     integration.onStepStart?.({
       functionId: "support-agent",
-      callId: "call-2",
+      callId: "call-1",
       provider: "openai",
       modelId: "gpt-4o",
       stepNumber: 1,
@@ -1199,13 +1202,13 @@ describe("vercelAI", () => {
       ],
     } as never);
     integration.onStepEnd?.({
-      callId: "call-2",
+      callId: "call-1",
       stepNumber: 1,
       model: { provider: "openai", modelId: "gpt-4o" },
       text: "It arrives Friday.",
       performance: { responseTimeMs: 50, stepTimeMs: 50 },
     } as never);
-    await integration.onEnd?.({ text: "It arrives Friday." });
+    await integration.onEnd?.({ callId: "call-1", text: "It arrives Friday." });
     await integration.flush();
 
     const body = jsonBody(fetchMock.mock.calls[0]);
@@ -1239,6 +1242,7 @@ describe("vercelAI", () => {
     });
 
     integration.onStart?.({
+      callId: "call-1",
       functionId: "support-agent",
       model: { provider: "openai", modelId: "gpt-4o" },
       instructions: "Be brief.",
@@ -1259,7 +1263,7 @@ describe("vercelAI", () => {
       text: "Shipped.",
       performance: { responseTimeMs: 20, stepTimeMs: 20 },
     } as never);
-    await integration.onEnd?.({ text: "Shipped." });
+    await integration.onEnd?.({ callId: "call-1", text: "Shipped." });
     await integration.flush();
 
     const body = jsonBody(fetchMock.mock.calls[0]);
@@ -1283,6 +1287,7 @@ describe("vercelAI", () => {
     });
 
     integration.onStart?.({
+      callId: "call-1",
       functionId: "support-agent",
       model: { provider: "openai", modelId: "gpt-4o" },
       system: "Old playbook.",
@@ -1306,7 +1311,7 @@ describe("vercelAI", () => {
       text: "hi",
       performance: { responseTimeMs: 10, stepTimeMs: 10 },
     } as never);
-    await integration.onEnd?.({ text: "hi" });
+    await integration.onEnd?.({ callId: "call-1", text: "hi" });
     await integration.flush();
 
     const body = jsonBody(fetchMock.mock.calls[0]);
@@ -1394,6 +1399,7 @@ describe("vercelAI", () => {
       performance: { responseTimeMs: 12 },
     } as never);
     await integration.onEnd?.({
+      callId: "call-1",
       content: [
         { type: "text", text: "Looking up." },
         {
@@ -1418,49 +1424,33 @@ describe("vercelAI", () => {
     ]);
   });
 
-  it("fails fast on concurrent reuse and resets for sequential reuse", async () => {
+  it("warns once when AI SDK 6 runs overlap and resets for sequential reuse", async () => {
+    const warnings = captureWarnings();
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const integration = vercelAI({
       apiKey: "key",
       projectId: "10000000-0000-0000-0000-000000000001",
       fetch: fetchMock as typeof fetch,
     });
+    const model = { provider: "openai", modelId: "gpt-4o" };
 
-    integration.onStart?.({
-      functionId: "support-agent",
-      model: { provider: "openai", modelId: "gpt-4o" },
-      prompt: "first",
-    });
-    expect(() =>
-      integration.onStart?.({
-        functionId: "support-agent",
-        model: { provider: "openai", modelId: "gpt-4o" },
-        prompt: "overlap",
-      }),
-    ).toThrow(/already tracing a run/);
-
-    await integration.onFinish?.({
-      functionId: "support-agent",
-      model: { provider: "openai", modelId: "gpt-4o" },
-      text: "one",
-    });
+    integration.onStart?.({ model, prompt: "first" });
+    integration.onStart?.({ model, prompt: "overlap" });
+    integration.onStart?.({ model, prompt: "overlap again" });
+    await integration.onFinish?.({ model, text: "one" });
     await integration.flush();
 
-    integration.onStart?.({
-      functionId: "support-agent",
-      model: { provider: "openai", modelId: "gpt-4o" },
-      prompt: "second",
-    });
-    await integration.onFinish?.({
-      functionId: "support-agent",
-      model: { provider: "openai", modelId: "gpt-4o" },
-      text: "two",
-    });
+    integration.onStart?.({ model, prompt: "second" });
+    await integration.onFinish?.({ model, text: "two" });
     await integration.flush();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(jsonBody(fetchMock.mock.calls[0]).trace.input).toBe("first");
     expect(jsonBody(fetchMock.mock.calls[1]).trace.input).toBe("second");
+    expect(warnings).toHaveBeenCalledTimes(1);
+    expect(warnings.mock.calls[0][0]).toContain(
+      "AI SDK 6 sends no call ID, so the two runs' spans get mixed into one trace",
+    );
   });
 
   it("fail() ends the owned trace with a root error", async () => {
@@ -1568,9 +1558,8 @@ describe("vercelAI", () => {
       flushed = true;
     });
 
-    for (let i = 0; i < 10 && !resolveFetch; i++) {
-      await Promise.resolve();
-    }
+    // Delivery waits one macrotask for a caller's recordResult().
+    await new Promise((resolve) => setImmediate(resolve));
     expect(resolveFetch).toBeTypeOf("function");
     await Promise.resolve();
     expect(flushed).toBe(false);
@@ -1582,56 +1571,222 @@ describe("vercelAI", () => {
     await integration.shutdown();
   });
 
-  it("fails fast on concurrent v7 model calls without onStart", async () => {
-    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
-    const integration = vercelAI({
-      apiKey: "key",
-      projectId: "10000000-0000-0000-0000-000000000001",
-      fetch: fetchMock as typeof fetch,
+  describe("caller-side calls on a shared AI SDK 7 integration", () => {
+    const model = { provider: "openai", modelId: "gpt-4o" };
+
+    function shared() {
+      const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+      const integration = vercelAI({
+        apiKey: "key",
+        projectId: "10000000-0000-0000-0000-000000000001",
+        fetch: fetchMock as typeof fetch,
+      });
+      const traces = () =>
+        fetchMock.mock.calls.map((call) => jsonBody(call as unknown[]).trace);
+      return { integration, traces };
+    }
+
+    function run(
+      integration: ReturnType<typeof vercelAI>,
+      callId: string,
+      question: string,
+    ) {
+      integration.onStart?.({ callId, model, prompt: question } as never);
+      integration.onStepStart?.({
+        callId,
+        ...model,
+        stepNumber: 0,
+        messages: [{ role: "user", content: question }],
+      } as never);
+    }
+
+    function finish(
+      integration: ReturnType<typeof vercelAI>,
+      callId: string,
+      answer: string,
+    ) {
+      integration.onStepEnd?.({
+        callId,
+        stepNumber: 0,
+        model,
+        text: answer,
+        usage: { inputTokens: 1, outputTokens: 1 },
+      } as never);
+      return integration.onEnd?.({ callId, text: answer } as never);
+    }
+
+    it("sends a fail() no run reported as its own trace, leaving other runs intact", async () => {
+      const { integration, traces } = shared();
+
+      run(integration, "call-a", "question A");
+      await finish(integration, "call-a", "answer A");
+      await integration.flush();
+      run(integration, "call-b", "question B");
+      await integration.fail(new Error("A's post-processing failed"));
+      await finish(integration, "call-b", "answer B");
+      await integration.flush();
+
+      const [a, failure, b] = traces();
+      expect(a).toMatchObject({ input: "question A", output: "answer A" });
+      expect(failure).toMatchObject({
+        status: "ERROR",
+        error: "A's post-processing failed",
+      });
+      expect(b).toMatchObject({ input: "question B", output: "answer B" });
+      expect(b.status).toBeUndefined();
     });
 
-    integration.onLanguageModelCallStart?.({
-      callId: "call-1",
-      provider: "openai",
-      modelId: "gpt-4o",
-      messages: [{ role: "user", content: "one" }],
-    } as never);
+    it("routes fail() with an error AI SDK 7 reported to that run only", async () => {
+      const { integration, traces } = shared();
+      const error = new Error("provider down");
 
-    expect(() =>
-      integration.onLanguageModelCallStart?.({
-        callId: "call-2",
-        provider: "openai",
-        modelId: "gpt-4o",
-        messages: [{ role: "user", content: "two" }],
-      } as never),
-    ).toThrow(/already tracing a run/);
+      run(integration, "call-a", "question A");
+      run(integration, "call-b", "question B");
+      integration.onError?.({ callId: "call-a", error });
+      await integration.fail(error);
+      await finish(integration, "call-b", "answer B");
+      await integration.flush();
+
+      expect(traces()).toHaveLength(2);
+      const [a, b] = traces();
+      expect(a).toMatchObject({ input: "question A", status: "ERROR" });
+      expect(b).toMatchObject({ input: "question B", output: "answer B" });
+      expect(b.status).toBeUndefined();
+    });
+
+    it("stamps a result's usage on the run its callId names while others run", async () => {
+      const { integration, traces } = shared();
+
+      run(integration, "call-a", "question A");
+      run(integration, "call-b", "question B");
+      for (const callId of ["call-a", "call-b"]) {
+        integration.onStepEnd?.({
+          callId,
+          stepNumber: 0,
+          model,
+          text: "answer",
+        } as never);
+      }
+      const stamped = integration.recordResult({
+        steps: [{ callId: "call-a" }],
+        usage: { inputTokens: 111, outputTokens: 222 },
+      });
+      for (const callId of ["call-a", "call-b"]) {
+        await integration.onEnd?.({ callId, text: "answer" } as never);
+      }
+      await integration.flush();
+
+      const byInput = Object.fromEntries(
+        traces().map((trace) => [trace.input, trace.spans[0].usage]),
+      );
+      expect(stamped).toBe(1);
+      expect(byInput["question A"]).toMatchObject({
+        input_tokens: 111,
+        output_tokens: 222,
+      });
+      expect(byInput["question B"]).toBeUndefined();
+    });
+
+    it("ignores a fail() that repeats a stop or timeout another run already recorded", async () => {
+      const { integration, traces } = shared();
+      const stopA = new Error("user left A");
+      const timeoutB = new DOMException("timed out", "TimeoutError");
+
+      run(integration, "call-a", "question A");
+      run(integration, "call-b", "question B");
+      run(integration, "call-c", "question C");
+      integration.onAbort?.({ callId: "call-a", reason: stopA });
+      integration.onAbort?.({ callId: "call-b", reason: timeoutB });
+      await integration.flush();
+      await integration.fail(stopA);
+      await integration.fail(timeoutB);
+      await finish(integration, "call-c", "answer C");
+      await integration.flush();
+
+      const byInput = Object.fromEntries(
+        traces().map((trace) => [trace.input, trace]),
+      );
+      expect(traces()).toHaveLength(3);
+      expect(byInput["question A"].metadata).toEqual({
+        [CANCELLED_METADATA_KEY]: true,
+      });
+      expect(byInput["question B"]).toMatchObject({ status: "ERROR" });
+      expect(byInput["question C"]).toMatchObject({ output: "answer C" });
+    });
+
+    it("stamps a result's usage only on the run its callId names", async () => {
+      const { integration, traces } = shared();
+
+      run(integration, "call-a", "question A");
+      await finish(integration, "call-a", "answer A");
+      await integration.flush();
+      run(integration, "call-b", "question B");
+      integration.onStepEnd?.({
+        callId: "call-b",
+        stepNumber: 0,
+        model,
+        text: "answer B",
+      } as never);
+      const stamped = integration.recordResult({
+        steps: [{ callId: "call-a" }],
+        usage: { inputTokens: 111, outputTokens: 222 },
+      });
+      await integration.onEnd?.({ callId: "call-b", text: "answer B" } as never);
+      await integration.flush();
+
+      expect(stamped).toBe(0);
+      expect(traces()[1].spans[0].usage).toBeUndefined();
+    });
   });
 
-  it("fails fast on concurrent v7 step-zero starts", async () => {
+  it("keeps interleaved AI SDK 7 runs on one integration in separate traces", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const integration = vercelAI({
       apiKey: "key",
       projectId: "10000000-0000-0000-0000-000000000001",
       fetch: fetchMock as typeof fetch,
     });
+    const model = { provider: "openai", modelId: "gpt-4o" };
+    const runs = [
+      { callId: "call-a", question: "question A", answer: "answer A" },
+      { callId: "call-b", question: "question B", answer: "answer B" },
+    ];
 
-    integration.onStepStart?.({
-      callId: "call-1",
-      provider: "openai",
-      modelId: "gpt-4o",
-      stepNumber: 0,
-      messages: [{ role: "user", content: "one" }],
-    } as never);
-
-    expect(() =>
+    for (const { callId, question } of runs) {
+      integration.onStart?.({ callId, model, prompt: question } as never);
       integration.onStepStart?.({
-        callId: "call-2",
-        provider: "openai",
-        modelId: "gpt-4o",
+        callId,
+        ...model,
         stepNumber: 0,
-        messages: [{ role: "user", content: "two" }],
-      } as never),
-    ).toThrow(/already tracing a run/);
+        messages: [{ role: "user", content: question }],
+      } as never);
+      integration.onLanguageModelCallStart?.({ callId, ...model } as never);
+    }
+    for (const { callId, answer } of [...runs].reverse()) {
+      integration.onLanguageModelCallEnd?.({
+        callId,
+        ...model,
+        content: [{ type: "text", text: answer }],
+        performance: {},
+      } as never);
+      integration.onStepEnd?.({ callId, stepNumber: 0, model, text: answer } as never);
+      await integration.onEnd?.({ callId, text: answer } as never);
+    }
+    await integration.flush();
+
+    const traces = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+    expect(
+      traces
+        .map((trace) => [
+          trace.input,
+          trace.output,
+          trace.spans.map((span: { output?: unknown }) => span.output),
+        ])
+        .sort(),
+    ).toEqual([
+      ["question A", "answer A", ["answer A"]],
+      ["question B", "answer B", ["answer B"]],
+    ]);
   });
 
   it("does not throw for trailing tool callbacks during ending", async () => {
@@ -1686,9 +1841,8 @@ describe("vercelAI", () => {
     ).not.toThrow();
 
     const flushPromise = integration.flush();
-    for (let i = 0; i < 10 && !resolveFetch; i++) {
-      await Promise.resolve();
-    }
+    // Delivery waits one macrotask for a caller's recordResult().
+    await new Promise((resolve) => setImmediate(resolve));
     expect(resolveFetch).toBeTypeOf("function");
     resolveFetch?.(new Response("{}", { status: 201 }));
     await finishPromise;
@@ -1828,7 +1982,7 @@ describe("vercelAI", () => {
         finishReason: "error",
         performance: {},
       } as never);
-      await integration.onEnd?.({ text: "partial", finishReason: "error" });
+      await integration.onEnd?.({ callId: "call-1", text: "partial", finishReason: "error" });
       await integration.flush();
 
       const trace = jsonBody(fetchMock.mock.calls[0]).trace;
@@ -1853,7 +2007,7 @@ describe("vercelAI", () => {
         finishReason: "error",
         error: new Error("socket hang up"),
       } as never);
-      await integration.onEnd?.({ text: "partial" });
+      await integration.onEnd?.({ callId: "call-1", text: "partial" });
       await integration.flush();
 
       const [generation] = jsonBody(fetchMock.mock.calls[0]).trace.spans;
@@ -1875,10 +2029,15 @@ describe("vercelAI", () => {
         text: "partial",
         finishReason: "error",
       } as never);
-      await integration.onEnd?.({ text: "partial", finishReason: "error" });
+      await integration.onEnd?.({
+        callId: "call-1",
+        text: "partial",
+        finishReason: "error",
+      });
       await integration.fail(new Error("app gave up"));
       await integration.flush();
 
+      expect(fetchMock).toHaveBeenCalledTimes(1);
       const trace = jsonBody(fetchMock.mock.calls[0]).trace;
       expect(trace).toMatchObject({ status: "ERROR", error: "app gave up" });
       expect(trace.output).toBeUndefined();
@@ -1920,6 +2079,22 @@ describe("vercelAI", () => {
       } as never);
     }
 
+    it("ends a stopped run's open spans when the run ended, not at delivery", async () => {
+      const { integration, traces } = integrationWithIngest();
+
+      integration.onStart?.({ callId: "call-1", ...model, prompt: "q" } as never);
+      step(integration, 0);
+      integration.onAbort?.({ callId: "call-1", steps: [] });
+      const busyUntil = Date.now() + 30;
+      while (Date.now() < busyUntil) {
+        // Work on the event loop before the delivery macrotask.
+      }
+      await integration.flush();
+
+      const [trace] = traces();
+      expect(trace.spans[0].ended_at).toBe(trace.ended_at);
+    });
+
     it("keeps the last finished step as a stopped run's output", async () => {
       const { integration, traces } = integrationWithIngest();
 
@@ -1935,6 +2110,29 @@ describe("vercelAI", () => {
       expect(trace.spans.map((span: { output?: unknown }) => span.output)).toEqual([
         "first part",
         undefined,
+      ]);
+    });
+
+    it("drops a tool end that arrives after a stopped run was sent", async () => {
+      const { integration, traces } = integrationWithIngest();
+      const toolCall = { toolCallId: "tc1", toolName: "lookup", input: {} };
+
+      integration.onStart?.({ callId: "call-1", ...model, prompt: "q" } as never);
+      step(integration, 0);
+      integration.onToolExecutionStart?.({ callId: "call-1", toolCall } as never);
+      integration.onAbort?.({ callId: "call-1", steps: [] });
+      await integration.flush();
+      integration.onToolExecutionEnd?.({
+        callId: "call-1",
+        toolCall,
+        toolOutput: { type: "tool-result", output: "late" },
+      } as never);
+      await integration.shutdown();
+
+      expect(traces()).toHaveLength(1);
+      expect(traces()[0].spans.map((span: { type: string }) => span.type)).toEqual([
+        "generation",
+        "tool",
       ]);
     });
 
@@ -2032,6 +2230,36 @@ describe("vercelAI", () => {
         metadata: { [CANCELLED_METADATA_KEY]: true },
       });
       expect(second).toMatchObject({ input: "second", output: "second answer" });
+    });
+
+    it("sends nothing for a stop fail() reports after the only run was sent", async () => {
+      const { integration, traces } = integrationWithIngest();
+
+      integration.onStart?.({ callId: "call-1", ...model, prompt: "q" } as never);
+      await integration.onEnd?.({ callId: "call-1", text: "a" } as never);
+      await integration.flush();
+      await integration.fail(new DOMException("aborted", "AbortError"));
+      await integration.flush();
+
+      expect(traces()).toHaveLength(1);
+      expect(traces()[0].metadata).toEqual({});
+    });
+
+    it("ends a trace handle passed in when onAbort is the only event", async () => {
+      const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+      const lemma = new Lemma({
+        apiKey: "key",
+        projectId: "10000000-0000-0000-0000-000000000001",
+        fetch: fetchMock as typeof fetch,
+      });
+      const handle = lemma.trace("agent");
+      const integration = vercelAI({ trace: handle });
+
+      integration.onAbort?.({ callId: "call-1", steps: [] });
+      await integration.flush();
+
+      expect(handle.isEnded).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
     it("ends a trace handle passed in when fail() reports a stop before any event", async () => {
