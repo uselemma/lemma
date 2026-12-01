@@ -164,6 +164,37 @@ describe("openAIAgents through real Agents SDK", () => {
     ]);
   });
 
+  // Why forceFlush() yields a macrotask: when a streamed run's
+  // `result.completed` resolves, no processor has seen the trace end yet, so
+  // there is nothing to latch or await at that point.
+  it("agents-core ends a streamed run's trace only after result.completed resolves", async () => {
+    const events: string[] = [];
+    const probe = {
+      onTraceStart: async () => {},
+      onTraceEnd: async () => {
+        events.push("onTraceEnd");
+      },
+      onSpanStart: async () => {},
+      onSpanEnd: async () => {},
+      shutdown: async () => {},
+      forceFlush: async () => {},
+    };
+    setTracingDisabled(false);
+    setTraceProcessors([probe]);
+    const agent = new Agent({
+      name: "support-agent",
+      instructions: "Be brief.",
+      model: scriptedModel("streamed answer"),
+    });
+
+    const result = await run(agent, "hi", { stream: true });
+    await result.completed;
+    events.push("completed");
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect(events).toEqual(["completed", "onTraceEnd"]);
+  });
+
   // The SDK's default processor, BatchTraceProcessor, has a no-op onTraceEnd;
   // `earlier` stands in for one registered before Lemma's that settles on
   // microtasks.
