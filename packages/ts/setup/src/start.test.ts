@@ -192,9 +192,8 @@ describe("start", () => {
         prepare: async (app) => {
           await writeFile(join(app, "wrangler.toml"), 'name = "support"\n');
           await writeFile(join(app, ".env.local"), "LEMMA_API_KEY=old\n");
-          // Owner-only, so the only warnings are the ones under test.
           for (const [name, contents] of Object.entries(files)) {
-            await writeFile(join(app, name), contents, { mode: 0o600 });
+            await writeFile(join(app, name), contents);
           }
         },
         env: { LEMMA_API_KEY: "lemma_sk_shell" },
@@ -206,9 +205,13 @@ describe("start", () => {
       const beforeApproval = run.lines.slice(0, approve);
       const startLines = run.lines.splice(0);
       await expect(run.wait()).resolves.toEqual({ status: "approved" });
+      // A file's mode reads differently on Windows, so the warning about
+      // who can read the env file is left to its own tests.
       const warnings = new Set(
-        [...startLines, ...run.lines].filter((line) =>
-          line.startsWith("Warning:"),
+        [...startLines, ...run.lines].filter(
+          (line) =>
+            line.startsWith("Warning:") &&
+            !line.startsWith("Warning: other users on this machine can read"),
         ),
       );
       return { run, beforeApproval, warnings };
