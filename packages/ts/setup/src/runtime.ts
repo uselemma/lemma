@@ -75,10 +75,12 @@ function shellSource(
 }
 
 /**
- * A Worker's local file, what wins over it, and the note that says so. The
- * dev server reads `.dev.vars` when it exists, and `.env` and `.env.local`
- * otherwise. Setup creates `.dev.vars` only when there's no `.env`, since
- * that would stop `.env` reaching the Worker.
+ * A Worker's local file, what wins over it, and the notes that say which
+ * file setup uses. The dev server reads `.dev.vars` when it exists, and
+ * `.env` and `.env.local` otherwise. With `.dev.vars` nothing wins over it:
+ * wrangler reads no `.env` file and never the shell. Setup creates
+ * `.dev.vars` only when there's no `.env`, since that would stop `.env`
+ * reaching the Worker.
  */
 function workerLocalFile(input: {
   names: ReadonlySet<string>;
@@ -225,13 +227,18 @@ export async function detectRuntime(input: {
   if (OWN_DEV_SERVER.some((name) => names.has(name))) {
     return { ...DOTENV, secretCommand, notes: varsWarning };
   }
-  const local = workerLocalFile({ names, config, env });
+  const { envFile, overriding, notes } = workerLocalFile({
+    names,
+    config,
+    env,
+  });
   return {
-    ...local,
+    envFile,
+    overriding,
     secretCommand,
     notes: [
-      ...local.notes,
-      ...workerWarnings({ names, config, envFile: local.envFile, variables }),
+      ...notes,
+      ...workerWarnings({ names, config, envFile, variables }),
       ...varsWarning,
     ],
   };
