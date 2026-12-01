@@ -118,6 +118,14 @@ The TypeScript SDK sends the rest of a trace unchanged when one of its values ca
 - **Reference cycle**: the reference that closes the cycle
 - **Object whose `toJSON` or getter throws**: the whole object
 
+The TypeScript SDK also sends binary data, such as an image passed to a model, as its byte count, for example `"[binary 2048 bytes]"`, not its bytes. Binary data is any of:
+
+- A `Buffer`
+- Any typed array, `Float32Array` included
+- A `DataView`
+- An `ArrayBuffer` or `SharedArrayBuffer`
+- A `Blob`
+
 ### Delivery and retries
 
 Deliver **one complete trace** when the execution (agent turn) finishes. This is required; patching a trace over time is not currently supported. Treat `ingest` as a single delivery, not an incremental merge API.

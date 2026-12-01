@@ -2,7 +2,9 @@
  * JSON text for trace content. A value `JSON.stringify` rejects (a BigInt, a
  * reference cycle, or an object whose `toJSON` or getter throws) becomes
  * `"[unserializable: <type>]"`, so one bad value never drops the trace.
- * Every other value serializes as `JSON.stringify` writes it.
+ * Binary data (a Buffer, typed array, DataView, ArrayBuffer,
+ * SharedArrayBuffer or Blob) becomes `"[binary <n> bytes]"`. Every other value serializes as `JSON.stringify`
+ * writes it.
  */
 export function stringifyTraceJson(value: unknown): string | undefined {
   return JSON.stringify(toJsonSafe(value, "", []));
@@ -20,6 +22,22 @@ function typeName(value: unknown): string {
   } catch {
     return "Object";
   }
+}
+
+/**
+ * The byte count of binary data, or undefined for any other value. The tag
+ * check also covers ArrayBuffers from another realm.
+ */
+function binaryByteLength(value: unknown): number | undefined {
+  if (value === null || typeof value !== "object") return undefined;
+  if (ArrayBuffer.isView(value)) return value.byteLength;
+  const tag = Object.prototype.toString.call(value);
+  if (tag === "[object ArrayBuffer]" || tag === "[object SharedArrayBuffer]") {
+    const { byteLength } = value as { byteLength?: unknown };
+    if (typeof byteLength === "number") return byteLength;
+  }
+  if (typeof Blob !== "undefined" && value instanceof Blob) return value.size;
+  return undefined;
 }
 
 /**
@@ -49,7 +67,9 @@ function toJsonSafe(value: unknown, key: string, ancestors: object[]): unknown {
 
 /**
  * What `JSON.stringify` writes in place of `value`: the result of its
- * `toJSON(key)`, and a boxed primitive's own value.
+ * `toJSON(key)`, and a boxed primitive's own value. Binary data becomes its
+ * size, checked first: Buffer's toJSON would expand every byte into a number
+ * array.
  */
 function toJsonValue(value: unknown, key: string): unknown {
   if (
@@ -60,6 +80,8 @@ function toJsonValue(value: unknown, key: string): unknown {
   ) {
     return value;
   }
+  const bytes = binaryByteLength(value);
+  if (bytes !== undefined) return `[binary ${bytes} bytes]`;
   const toJSON = (value as { toJSON?: unknown }).toJSON;
   const json = typeof toJSON === "function" ? toJSON.call(value, key) : value;
   if (

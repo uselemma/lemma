@@ -1,3 +1,4 @@
+import { runInNewContext } from "node:vm";
 import { describe, expect, it } from "vitest";
 import {
   captureWarnings,
@@ -133,6 +134,81 @@ describe("stringifyTraceJson", () => {
   });
 });
 
+describe("binary values", () => {
+  it.each([
+    ["a Uint8Array", new Uint8Array(2048)],
+    ["a Buffer", Buffer.alloc(2048)],
+    ["an ArrayBuffer", new ArrayBuffer(2048)],
+    ["a SharedArrayBuffer", new SharedArrayBuffer(2048)],
+    [
+      "an ArrayBuffer from another realm",
+      runInNewContext("new ArrayBuffer(2048)"),
+    ],
+    ["a DataView", new DataView(new ArrayBuffer(2048))],
+    ["a Float64Array", new Float64Array(256)],
+    ["a Blob", new Blob([new Uint8Array(2048)])],
+  ])("replaces %s with its size", (_case, bytes) => {
+    expect(parsed({ image: bytes, type: "image" })).toEqual({
+      image: "[binary 2048 bytes]",
+      type: "image",
+    });
+  });
+
+  it("replaces only a value whose type can't be read, as a span output and as the root output", async () => {
+    const fetchMock = ingestFetchMock();
+    const lemma = lemmaWith(fetchMock);
+    const revoked = Proxy.revocable({}, {});
+    revoked.revoke();
+    const badTag = {
+      get [Symbol.toStringTag](): string {
+        throw new Error("no tag");
+      },
+    };
+
+    await lemma.trace("support-agent", async (trace) => {
+      trace.recordTool({ name: "lookup", output: revoked.proxy });
+      trace.recordTool({ name: "fetch", output: badTag });
+      trace.output(revoked.proxy);
+    });
+
+    const { trace } = jsonBody(fetchMock.mock.calls[0]);
+    expect(trace.output).toBe("[unserializable: Object]");
+    expect(trace.spans).toMatchObject([
+      { name: "lookup", output: "[unserializable: Object]" },
+      { name: "fetch", output: "[unserializable: Object]" },
+    ]);
+  });
+
+  it("writes a binary message field as JSON text, like any non-scalar", async () => {
+    const fetchMock = ingestFetchMock();
+    const lemma = lemmaWith(fetchMock);
+
+    await lemma.trace("vision-agent", async (trace) => {
+      trace.recordGeneration({
+        name: "describe",
+        llmInputMessages: [{ role: "user", image: new Uint8Array(16) }],
+      });
+    });
+
+    const span = jsonBody(fetchMock.mock.calls[0]).trace.spans[0];
+    expect(span.attributes["llm.input_messages.0.message.image"]).toBe(
+      '"[binary 16 bytes]"',
+    );
+  });
+
+  it("doesn't trust a spoofed ArrayBuffer tag", () => {
+    expect(
+      parsed({ [Symbol.toStringTag]: "ArrayBuffer", byteLength: "lots" }),
+    ).toEqual({ byteLength: "lots" });
+  });
+
+  it("measures a view by its own bytes, not its whole buffer", () => {
+    const view = new Uint8Array(new ArrayBuffer(4096), 1024, 16);
+
+    expect(parsed([view])).toEqual(["[binary 16 bytes]"]);
+  });
+});
+
 describe("trace delivery with an unserializable value", () => {
   it.each([
     ["a BigInt", { orderId: 123n }, { orderId: "[unserializable: BigInt]" }],
@@ -205,5 +281,38 @@ describe("trace delivery with an unserializable value", () => {
     expect(span.attributes["llm.input_messages.0.message.content"]).toBe(
       '[{"tokens":"[unserializable: BigInt]"}]',
     );
+  });
+});
+
+describe("trace delivery with binary values", () => {
+  it("sends an image input as its size in the span and its message attribute", async () => {
+    const fetchMock = ingestFetchMock();
+    const lemma = lemmaWith(fetchMock);
+    const image = new Uint8Array(64 * 1024).fill(137);
+    const messages = [{ role: "user", content: [{ type: "image", image }] }];
+
+    await lemma.trace("vision-agent", async (trace) => {
+      trace.recordGeneration({
+        name: "describe",
+        input: messages,
+        llmInputMessages: messages,
+        output: "a cat",
+      });
+      trace.recordTool({ name: "download", output: Buffer.from(image) });
+    });
+
+    const body = String((fetchMock.mock.calls[0][1] as RequestInit).body);
+    expect(body.length).toBeLessThan(4096);
+    const [generation, tool] = JSON.parse(body).trace.spans;
+    expect(generation.input).toEqual([
+      {
+        role: "user",
+        content: [{ type: "image", image: "[binary 65536 bytes]" }],
+      },
+    ]);
+    expect(generation.attributes["llm.input_messages.0.message.content"]).toBe(
+      '[{"type":"image","image":"[binary 65536 bytes]"}]',
+    );
+    expect(tool.output).toBe("[binary 65536 bytes]");
   });
 });
