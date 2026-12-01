@@ -34,6 +34,14 @@ Trace delivery is bounded to ten seconds and runs in a detached process after
 the Hermes turn ends. Failed deliveries remain in `~/.hermes/lemma/pending` for
 the next turn to retry, and never block the agent loop.
 
+Delivery runs on Node.js 20 or later. Setup records the path of the `node`
+that ran it, so delivery still starts when Hermes runs as a service whose PATH
+has no `node`. Set `NODE` to a node binary's absolute path to use another one.
+When delivery can't start because Node.js or the delivery runtime is missing,
+the plugin logs one warning through the `lemma` logger that names the fix, and
+completed turns wait in `pending`. Without stored credentials it logs one
+warning and drops completed turns until setup runs.
+
 Generated `scripts/` and `hermes-plugin/lemma/runtime/` are not committed.
 Build them with `pnpm --filter @uselemma/hermes build` before tests or pack.
 

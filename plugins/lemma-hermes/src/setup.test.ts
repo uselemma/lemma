@@ -4,10 +4,11 @@ import {
   readFile,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
@@ -16,7 +17,7 @@ import {
   resolveDataDir,
   writeDataDirLocation,
 } from "./credentials.js";
-import { installHermesPlugin, runSetup } from "./setup.js";
+import { installHermesPlugin, runSetup, stableNodePath } from "./setup.js";
 
 const directories: string[] = [];
 
@@ -98,6 +99,30 @@ describe("Hermes setup", () => {
       );
     }
     expect(resolveDataDir({ homeDir: dataDir, env: {} })).toBe(dataDir);
+    expect(
+      JSON.parse(await readFile(join(dataDir, "node.json"), "utf8")),
+    ).toEqual({ version: 1, path: stableNodePath() });
+  });
+
+  it("records the PATH node link rather than its resolved target", async (context) => {
+    const root = await mkdtemp(join(tmpdir(), "lemma-hermes-node-"));
+    directories.push(root);
+    const bin = join(root, "bin");
+    await mkdir(bin);
+    const binary = process.platform === "win32" ? "node.exe" : "node";
+    // Windows needs a privilege to create symlinks.
+    const linked = await symlink(process.execPath, join(bin, binary)).then(
+      () => true,
+      () => false,
+    );
+    if (!linked) context.skip();
+
+    expect(stableNodePath({ PATH: join(root, "missing") })).toBe(process.execPath);
+    expect(stableNodePath({ PATH: bin })).toBe(join(bin, binary));
+    // On Windows, a temp dir on another drive has no relative path.
+    const relativeBin = relative(process.cwd(), bin);
+    if (isAbsolute(relativeBin)) context.skip();
+    expect(stableNodePath({ PATH: relativeBin })).toBe(process.execPath);
   });
 
   it("reinstalls only the Lemma plugin directory", async () => {

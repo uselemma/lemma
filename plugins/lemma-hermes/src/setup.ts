@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
+import { realpathSync } from "node:fs";
 import { cp, mkdir, rm } from "node:fs/promises";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
@@ -8,6 +9,7 @@ import {
   resolveHermesHome,
   writeCredentials,
   writeDataDirLocation,
+  writeNodeLocation,
   type LemmaHermesCredentials,
   type StorageOptions,
 } from "./credentials.js";
@@ -190,6 +192,26 @@ async function launchBrowser(url: string): Promise<void> {
   });
 }
 
+/**
+ * The `node` on PATH that runs this setup. `process.execPath` is resolved
+ * through symlinks, and a package manager's versioned target (such as a
+ * Homebrew Cellar path) disappears on upgrade while the link survives.
+ */
+export function stableNodePath(env: NodeJS.ProcessEnv = process.env): string {
+  const running = realpathSync(process.execPath);
+  const binary = process.platform === "win32" ? "node.exe" : "node";
+  for (const directory of (env.PATH ?? "").split(delimiter)) {
+    if (!isAbsolute(directory)) continue;
+    const candidate = join(directory, binary);
+    try {
+      if (realpathSync(candidate) === running) return candidate;
+    } catch {
+      continue;
+    }
+  }
+  return process.execPath;
+}
+
 export function packagedPluginRoot(): string {
   return resolve(
     dirname(fileURLToPath(import.meta.url)),
@@ -290,6 +312,7 @@ export async function runSetup(
     };
     const dataDir = resolveDataDir(options);
     await writeCredentials(credentials, { ...options, dataDir });
+    await writeNodeLocation(stableNodePath(options.env), { ...options, dataDir });
     await (dependencies.persistDataDirLocation ?? writeDataDirLocation)(
       dataDir,
       options,

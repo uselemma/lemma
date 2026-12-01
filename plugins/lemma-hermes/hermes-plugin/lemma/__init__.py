@@ -2,17 +2,22 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import subprocess
 import sys
 import threading
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, Optional, Set
 
 
 _LOCK = threading.RLock()
 _TURNS: Dict[str, Dict[str, Any]] = {}
+_LOGGER = logging.getLogger("lemma")
+_WARNED: Set[str] = set()
+_SETUP_COMMAND = "pnpm dlx @uselemma/hermes setup"
+_RUNTIME = Path(__file__).resolve().parent / "runtime" / "flush.mjs"
 _SENSITIVE_KEY_PARTS = {
     "authorization",
     "cookie",
@@ -25,6 +30,14 @@ _SENSITIVE_KEY_PARTS = {
     "access_token",
     "refresh_token",
 }
+
+
+def _warn_once(key: str, message: str) -> None:
+    with _LOCK:
+        if key in _WARNED:
+            return
+        _WARNED.add(key)
+    _LOGGER.warning(message)
 
 
 def _now() -> str:
@@ -114,6 +127,11 @@ def _credentials_destination() -> Optional[Dict[str, str]]:
 def _write_pending(turn: Dict[str, Any]) -> Optional[Path]:
     destination = _credentials_destination()
     if destination is None:
+        _warn_once(
+            "credentials",
+            "Lemma is not tracing Hermes turns: its credentials are missing or "
+            f"invalid. Run `{_SETUP_COMMAND}` to connect a Lemma project.",
+        )
         return None
     pending_dir = _data_dir() / "pending"
     pending_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
@@ -144,10 +162,32 @@ def _write_pending(turn: Dict[str, Any]) -> Optional[Path]:
     return target
 
 
+def _node_command() -> str:
+    configured = os.getenv("NODE", "").strip()
+    if configured:
+        return configured
+    # Hermes services often run with a PATH that lacks the node setup ran
+    # under, so setup records its absolute path.
+    try:
+        recorded = json.loads((_data_dir() / "node.json").read_text(encoding="utf-8"))
+    except Exception:
+        recorded = None
+    if isinstance(recorded, dict) and recorded.get("version") == 1:
+        path = recorded.get("path")
+        if isinstance(path, str) and os.path.isfile(path):
+            return path
+    return "node"
+
+
 def _spawn_flush() -> None:
-    runtime = Path(__file__).resolve().parent / "runtime" / "flush.mjs"
-    if not runtime.exists():
+    if not _RUNTIME.exists():
+        _warn_once(
+            "runtime",
+            f"Lemma cannot send Hermes traces: {_RUNTIME} is missing. "
+            f"Run `{_SETUP_COMMAND}` to reinstall the plugin.",
+        )
         return
+    node = _node_command()
     kwargs: Dict[str, Any] = {
         "stdin": subprocess.DEVNULL,
         "stdout": subprocess.DEVNULL,
@@ -160,7 +200,16 @@ def _spawn_flush() -> None:
         )
     else:
         kwargs["start_new_session"] = True
-    subprocess.Popen([os.getenv("NODE", "node"), str(runtime)], **kwargs)
+    try:
+        subprocess.Popen([node, str(_RUNTIME)], **kwargs)
+    except Exception as error:
+        _warn_once(
+            "spawn",
+            f"Lemma cannot send Hermes traces: starting {node} failed ({error}). "
+            f"Install Node.js 20 or later, then run `{_SETUP_COMMAND}` from a "
+            "shell where `node` works to record its location, or set NODE to "
+            "its absolute path. Traces wait in the pending directory until then.",
+        )
 
 
 def on_pre_llm_call(
@@ -368,10 +417,7 @@ def on_session_end(
         elif interrupted:
             turn["response"] = "Hermes turn interrupted"
     if _write_pending(turn) is not None:
-        try:
-            _spawn_flush()
-        except Exception:
-            pass
+        _spawn_flush()
 
 
 def register(ctx: Any) -> None:
