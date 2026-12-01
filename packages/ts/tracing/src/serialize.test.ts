@@ -7,7 +7,7 @@ import {
   LEMMA_PROJECT_ID,
 } from "../test-helpers";
 import { Lemma } from "./client";
-import { stringifyTraceJson } from "./serialize";
+import { stringifyTraceJson, TRACE_STRING_MAX_LENGTH } from "./serialize";
 
 function parsed(value: unknown) {
   return JSON.parse(stringifyTraceJson(value) ?? "null");
@@ -280,6 +280,48 @@ describe("trace delivery with an unserializable value", () => {
     const span = jsonBody(fetchMock.mock.calls[0]).trace.spans[0];
     expect(span.attributes["llm.input_messages.0.message.content"]).toBe(
       '[{"tokens":"[unserializable: BigInt]"}]',
+    );
+  });
+});
+
+describe("long strings", () => {
+  it("keeps a string at the cap whole", () => {
+    const atCap = "x".repeat(TRACE_STRING_MAX_LENGTH);
+
+    expect(parsed({ text: atCap }).text).toBe(atCap);
+  });
+
+  it("cuts a longer string at the cap and says how much it dropped", () => {
+    const text = "x".repeat(TRACE_STRING_MAX_LENGTH + 10);
+
+    expect(parsed([text])[0]).toBe(
+      `${"x".repeat(TRACE_STRING_MAX_LENGTH)}…[truncated 10 chars]`,
+    );
+  });
+
+  it("doesn't split a surrogate pair at the cap", () => {
+    const text = `${"x".repeat(TRACE_STRING_MAX_LENGTH - 1)}😀tail`;
+
+    expect(parsed([text])[0]).toBe(
+      `${"x".repeat(TRACE_STRING_MAX_LENGTH - 1)}…[truncated 6 chars]`,
+    );
+  });
+
+  it("caps a huge tool output and keeps the trace small", async () => {
+    const fetchMock = ingestFetchMock();
+    const lemma = lemmaWith(fetchMock);
+
+    await lemma.trace("file-agent", async (trace) => {
+      trace.recordTool({
+        name: "read_file",
+        output: "x".repeat(20 * 1024 ** 2),
+      });
+    });
+
+    const body = String((fetchMock.mock.calls[0][1] as RequestInit).body);
+    expect(body.length).toBeLessThan(TRACE_STRING_MAX_LENGTH + 4096);
+    expect(JSON.parse(body).trace.spans[0].output).toMatch(
+      /…\[truncated 20905984 chars\]$/,
     );
   });
 });
