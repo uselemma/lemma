@@ -27,10 +27,7 @@ import {
 import { detectRuntime, type Runtime } from "./runtime.js";
 import type { SetupPaths } from "./setup-paths.js";
 
-/**
- * Everything setup decides before the one-time exchange, since the approved
- * key is returned once.
- */
+/** What `plan` settles before the one-time exchange. */
 export type SetupPlan = {
   runtime: Runtime;
   /** The remote environment the saved key stays in; null on a machine. */

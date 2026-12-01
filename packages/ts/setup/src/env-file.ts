@@ -53,7 +53,7 @@ function besideKeyValues(projectId: string, appEnv: AppEnv): EnvValues {
   return { [PROJECT_ID_VARIABLE]: projectId, ...appEnv.apiValues };
 }
 
-/** The values `besideKeyValues` sets, as `NAME=value`. */
+/** The variables `besideKeyValues` sets, as `NAME=value` assignments. */
 export function assignmentsBesideKey(
   projectId: string,
   appEnv: AppEnv,

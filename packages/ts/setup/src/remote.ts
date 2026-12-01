@@ -52,10 +52,10 @@ export function remoteKeyLines(input: {
   apiKeysPage: string;
 }): string[] {
   if (input.remote === null) return [];
-  const values = listed(
+  const assignments = listed(
     assignmentsBesideKey(input.projectId, input.appEnv),
   );
   return [
-    `${input.remote.name}: the new ingest key exists only in this environment. Create an ingest key for project ${input.projectId} under Developer → API keys at ${input.apiKeysPage}, and use it as ${API_KEY_VARIABLE}, with ${values}, on your own machine and in the deploy step below.`,
+    `${input.remote.name}: the new ingest key exists only in this environment. Create an ingest key for project ${input.projectId} under Developer → API keys at ${input.apiKeysPage}, and use it as ${API_KEY_VARIABLE}, with ${assignments}, on your own machine and in the deploy step below.`,
   ];
 }
