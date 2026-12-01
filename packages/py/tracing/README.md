@@ -46,7 +46,9 @@ answer = lemma.trace(
 ```
 
 `lemma.trace()` measures the trace from callback start to completion. Use
-`async_trace()` for async callbacks.
+`async_trace()` for async callbacks. An integer `thread_id` or `user_id`, such
+as a database primary key, is sent as a string; so is one read from LangChain
+or OpenAI Agents metadata.
 
 Set `LEMMA_RELEASE` to the deployed version, such as the commit SHA, to stamp
 it on every ingest payload; that needs no code. To reuse a variable your host
@@ -165,8 +167,10 @@ caller's application. The default transport times out a stalled socket after 10
 seconds. A network error, timeout, 408, 429, or 5xx is retried twice with
 backoff; when every attempt fails, or Lemma rejects the trace with another 4xx,
 the trace is dropped with a warning on the `uselemma_tracing` logger. The first
-drop names the trace ID and the reason; drops in the minute after a warning are
-counted, the next warning says how many, and `LEMMA_DEBUG=1` logs each one.
+drop names the trace ID and the reason, which for a 400 is what ingest
+rejected, such as `ingest returned 400 (project_id must be a UUID)`; drops in
+the minute after a warning are counted, the next warning says how many, and
+`LEMMA_DEBUG=1` logs each one.
 LangChain and OpenAI Agents flush through this path. `trace` and `async_trace`
 wait for delivery, retries included, before they return; `async_trace` waits on
 the SDK's own worker threads, so retries block neither the event loop nor its
@@ -376,6 +380,44 @@ Use native SDK keyword arguments for OpenInference-style fields:
 
 Use `attributes` for raw attributes that do not yet have a native SDK keyword.
 
+## How Values Are Sent
+
+Inputs, outputs, metadata, and attributes are sent as JSON:
+
+- pydantic models (v1 and v2) and dataclasses are sent as their fields; a
+  pydantic v2 model or pydantic dataclass is sent as `model_dump(mode="json")`
+  writes it, with any field value pydantic can't write as JSON sent by the
+  rules below
+- LangChain messages are sent as `{"role", "content"}`, plus `tool_calls`,
+  `tool_call_id`, and a tool message's `name` when they are set, the shape
+  generation spans use; LangChain documents are sent as
+  `{"page_content", "metadata"}`, plus `id` when it is set. Messages inside a
+  pydantic model, such as a LangGraph state model, are sent the way
+  `model_dump` writes them, by their declared type: annotate a message list as
+  `list[AnyMessage]`, not `list[BaseMessage]`, to keep an AI message's
+  `tool_calls`
+- datetimes, dates, and times are sent as ISO 8601 strings, enums as their
+  values, and sets as lists
+- bytes are sent as UTF-8 text, or as `"[binary <n> bytes]"` when they aren't
+  UTF-8
+- `NaN`, `inf`, and `-inf` are sent as `null`, as `JSON.stringify` does
+- any other object JSON can't represent is sent as `str(value)`
+- a string longer than 65,536 characters (code points), at any depth, keeps
+  its first 65,536 and ends with `…[truncated N chars]`, where `N` is how many
+  were cut, so one huge field can't push a trace past ingest's size limit. An
+  attribute sent as encoded JSON, such as `llm.tools`, is a string too: when
+  it's longer than the cap, it's cut as text and no longer parses as JSON
+- a value that can't be encoded at all, such as a reference cycle, an object
+  whose `str()` raises, or a pydantic model whose field serializer raises, is
+  sent as `"[unserializable: <type>]"`, and the rest of the trace is kept
+
+A field hidden from `repr()` (`field(repr=False)`, `Field(repr=False)`) is
+still sent. Keep a secret out of a trace with pydantic's `SecretStr` or
+`Field(exclude=True)`, or with `before_send`. A serializer marked
+`when_used="json"` applies only while pydantic can write the whole model as
+JSON. A model that can't be written that way, for example one that also holds
+non-UTF-8 bytes, is sent in Python mode, where that serializer doesn't run.
+
 ## Configuration
 
 | Option                      | Environment variable | Default                   |
@@ -438,7 +480,8 @@ markers in place, scrubbing only `preview` text if needed):
 `max_payload_bytes` replaces the largest `input` / `output` / `error` fields
 and oversized `metadata` / `attributes` values with an explicit marker
 (`__lemma_truncated__`, `kind`, `original_bytes`, plus `preview` or
-`item_count` / `key_count`). Structural keys are never replaced.
+`item_count` / `key_count`). `original_bytes` is the field's encoded size,
+after the string cap. Structural keys are never replaced.
 
 `deduplicate_span_content=True` replaces a span `input` that is
 byte-identical to its parent's `input` with
