@@ -1353,6 +1353,22 @@ class Lemma:
             lambda: self._deliver_automatic(ctx, started_at, ended_at), ctx.id
         )
 
+    def _deliver_automatic_until_deadline(
+        self,
+        ctx: TraceContext,
+        started_at: datetime,
+        ended_at: datetime,
+        timeout: float,
+    ) -> None:
+        """Automatic delivery for a sync caller on a loop thread that must not
+        return before its trace is sent: blocks up to ``timeout`` seconds, as
+        ``off_loop.run_until_deadline`` does."""
+        off_loop.run_until_deadline(
+            lambda: self._deliver_automatic(ctx, started_at, ended_at),
+            ctx.id,
+            timeout,
+        )
+
     def _deliver_automatic_without_blocking_loop(
         self,
         ctx: TraceContext,
