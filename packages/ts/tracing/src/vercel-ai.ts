@@ -208,8 +208,12 @@ type VercelAITelemetryHandlers = {
   onStepStart?: (
     event: VercelAIStepStartEvent | VercelAIV6StepStartEvent,
   ) => MaybePromise<void>;
-  onStepEnd?: (event: VercelAIStepEndEvent) => MaybePromise<void>;
-  onStepFinish?: (event: VercelAIV6StepFinishEvent) => MaybePromise<void>;
+  onStepEnd?: (
+    event: VercelAIStepEndEvent | VercelAIV6StepFinishEvent,
+  ) => MaybePromise<void>;
+  onStepFinish?: (
+    event: VercelAIStepEndEvent | VercelAIV6StepFinishEvent,
+  ) => MaybePromise<void>;
   onFinish?: (event: VercelAIV6FinishEvent) => MaybePromise<void>;
   onEnd?: (event: VercelAIEndEvent) => MaybePromise<void>;
   onToolCallFinish?: (
@@ -346,6 +350,13 @@ function isV7StepStart(
   event: VercelAIStepStartEvent | VercelAIV6StepStartEvent,
 ): event is VercelAIStepStartEvent {
   return "callId" in event && "provider" in event && "modelId" in event;
+}
+
+/** AI SDK 7 step results carry the operation's callId; v6 ones don't. */
+function isV7StepEnd(
+  event: VercelAIStepEndEvent | VercelAIV6StepFinishEvent,
+): event is VercelAIStepEndEvent {
+  return "callId" in event;
 }
 
 function stringifyContent(content: ReadonlyArray<unknown>): string {
@@ -1071,6 +1082,19 @@ export function vercelAI(
     });
   }
 
+  function endStep(event: VercelAIStepEndEvent | VercelAIV6StepFinishEvent) {
+    if (phase !== "active" && phase !== "ending") return;
+    if (isV7StepEnd(event)) {
+      endV7Generation(event);
+      return;
+    }
+    recordedV6Step = true;
+    const key = `step:${event.stepNumber}`;
+    const stored = v6Steps.get(key);
+    v6Steps.delete(key);
+    recordV6Generation(event, stored);
+  }
+
   function resolveToolParentId(callId?: string, toolCallId?: string) {
     return (
       (toolCallId && generationSpanIdsByToolCallId.get(toolCallId)) ||
@@ -1285,19 +1309,11 @@ export function vercelAI(
       if (stored) v6Steps.set(key, stored);
     },
 
-    onStepEnd(event) {
-      if (phase !== "active" && phase !== "ending") return;
-      endV7Generation(event);
-    },
-
-    onStepFinish(event) {
-      if (phase !== "active" && phase !== "ending") return;
-      recordedV6Step = true;
-      const key = `step:${event.stepNumber}`;
-      const stored = v6Steps.get(key);
-      v6Steps.delete(key);
-      recordV6Generation(event, stored);
-    },
+    // AI SDK 7 sends each step end to onStepEnd and to the deprecated
+    // onStepFinish; the first ends the step's open generation and the second
+    // finds nothing left to end.
+    onStepEnd: endStep,
+    onStepFinish: endStep,
 
     async onFinish(event) {
       if (phase === "idle") {
