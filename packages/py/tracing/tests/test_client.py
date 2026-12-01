@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 from datetime import datetime, timezone
+from decimal import Decimal
 
 import pytest
 
@@ -1373,3 +1374,29 @@ def test_a_400_drop_warning_names_what_ingest_rejected(caplog):
         lemma.trace("support-agent", lambda _trace: "ok")
 
     assert "ingest returned 400 (project_id must be a UUID)" in caplog.text
+
+
+def test_attribute_values_that_are_not_json_types_are_sent_json_encoded():
+    calls = []
+    lemma = Lemma(
+        api_key="key",
+        project_id=PROJECT_ID,
+        transport=lambda _url, _headers, body: calls.append(json.loads(body.decode()))
+        or (201, "{}"),
+    )
+
+    def run(trace):
+        trace.record_generation(
+            name="answer",
+            model="gpt-4o",
+            llm_invocation_parameters={"temperature": Decimal("0.2"), "seed": 7},
+            llm_prompt_template_variables=Decimal("1.5"),
+        )
+        return "ok"
+
+    lemma.trace("support-agent", run)
+
+    attributes = calls[0]["trace"]["spans"][0]["attributes"]
+    # JSON text, as the TypeScript SDK's JSON.stringify writes it.
+    assert attributes["llm.invocation_parameters"] == '{"temperature":"0.2","seed":7}'
+    assert attributes["llm.prompt_template.variables"] == '"1.5"'

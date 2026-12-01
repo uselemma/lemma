@@ -20,6 +20,7 @@ from .payload import (
     apply_before_send,
     apply_payload_cap,
     apply_span_content_dedup,
+    encode_payload,
 )
 from .serialize import dumps_json
 from .debug_delivery import (
@@ -1104,7 +1105,7 @@ class Lemma:
         ctx.output("ok")
         started_at = _now()
         payload = self._stamp_release(ctx.payload(self.project_id or "", started_at, _now()))
-        body = dumps_json(payload).encode()
+        body = encode_payload(payload)
         url = f"{self.base_url}{INGEST_PATH}"
 
         try:
@@ -1464,7 +1465,7 @@ class Lemma:
                 project_id=self.project_id,
             )
             return None
-        body = dumps_json(payload).encode()
+        body = encode_payload(payload)
         _lemma_debug(
             "client",
             "sending trace",

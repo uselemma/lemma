@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import math
+import sys
 
 import pytest
 
@@ -77,13 +78,21 @@ def test_an_object_that_cannot_be_encoded_degrades_to_a_placeholder():
 
 
 def test_keys_json_cannot_encode_are_stringified():
-    value = {("order", 1): "tuple", 2: "int", None: "none", True: "bool", "n": math.nan}
+    value = {
+        ("order", 1): "tuple",
+        2: "int",
+        None: "none",
+        True: "bool",
+        math.inf: "inf",
+        "n": math.nan,
+    }
 
     assert _parse_like_ingest(dumps_json(value)) == {
         "('order', 1)": "tuple",
         "2": "int",
         "null": "none",
         "true": "bool",
+        "Infinity": "inf",
         "n": None,
     }
 
@@ -94,6 +103,40 @@ def test_sort_keys_handles_mixed_key_types():
     )
 
     assert text == '{"(\'t\',)":3,"2":null,"b":1}'
+
+
+def test_a_container_that_fails_to_iterate_degrades_to_a_placeholder():
+    class BrokenDict(dict):
+        def items(self):
+            raise RuntimeError("closed")
+
+    class BrokenList(list):
+        def __iter__(self):
+            raise RuntimeError("closed")
+
+    decoded = _parse_like_ingest(
+        dumps_json(
+            {"a": BrokenDict(x=1), "b": BrokenList([1]), "n": math.nan, "kept": 1}
+        )
+    )
+
+    assert decoded == {
+        "a": "[unserializable: BrokenDict]",
+        "b": "[unserializable: BrokenList]",
+        "n": None,
+        "kept": 1,
+    }
+
+
+def test_nesting_past_the_recursion_limit_degrades_only_the_deep_part():
+    deep: list = [math.nan]
+    for _ in range(sys.getrecursionlimit() * 2):
+        deep = [deep]
+
+    decoded = _parse_like_ingest(dumps_json({"deep": deep, "kept": "yes"}))
+
+    assert decoded["kept"] == "yes"
+    assert "[unserializable: list]" in json.dumps(decoded["deep"])
 
 
 @pytest.mark.parametrize("value", [float("nan"), float("inf"), float("-inf")])

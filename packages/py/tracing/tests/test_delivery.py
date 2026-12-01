@@ -32,9 +32,9 @@ def _counting(response):
 
 
 def test_ingest_failure_hint():
-    assert "LEMMA_API_KEY" in ingest_failure_hint(401)
-    assert "rate limit" in ingest_failure_hint(429)
-    assert ingest_failure_hint(503) is None
+    assert "LEMMA_API_KEY" in ingest_failure_hint(401, "")
+    assert "rate limit" in ingest_failure_hint(429, "")
+    assert ingest_failure_hint(503, "") is None
 
 
 def test_ingest_failure_hint_for_a_400_is_the_ingest_detail():

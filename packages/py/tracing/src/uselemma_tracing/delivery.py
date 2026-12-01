@@ -74,7 +74,7 @@ def _failed_after(attempts: int, attempt: _SendFailed) -> DeliveryFailure:
     )
 
 
-def ingest_failure_hint(status: int, body: str = "") -> str | None:
+def ingest_failure_hint(status: int, body: str) -> str | None:
     if status == 400:
         # A 400 is never retried, so the warning carries the ``detail`` that
         # ingest returns naming what it rejected.

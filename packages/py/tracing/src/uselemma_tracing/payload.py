@@ -44,8 +44,14 @@ _CONTENT_KEYS = frozenset({"input", "output", "error"})
 _NESTED_CONTENT_MAPS = frozenset({"metadata", "attributes"})
 
 
+def encode_payload(value: Any) -> bytes:
+    """The ingest body encoding; ``encoded_size`` measures with it, so the
+    payload cap counts exactly the bytes that are sent."""
+    return dumps_json(value).encode()
+
+
 def encoded_size(value: Any) -> int:
-    return len(dumps_json(value).encode())
+    return len(encode_payload(value))
 
 
 def truncation_marker(value: Any, *, kind: str = "payload_cap") -> dict[str, Any]:

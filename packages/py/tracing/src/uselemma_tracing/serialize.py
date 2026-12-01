@@ -64,11 +64,11 @@ def _json_safe(value: Any, ancestors: set[int]) -> Any:
             }
         if isinstance(value, (list, tuple)):
             return [_json_safe(item, ancestors) for item in value]
-        try:
-            encoded = _encode_object(value)
-        except Exception:
-            return _placeholder(value)
-        return _json_safe(encoded, ancestors)
+        return _json_safe(_encode_object(value), ancestors)
+    except Exception:
+        # Encoding raised, iterating the container raised, or nesting reached
+        # the recursion limit (RecursionError): only this value degrades.
+        return _placeholder(value)
     finally:
         ancestors.discard(id(value))
 
@@ -77,12 +77,7 @@ def _json_key(key: Any) -> str:
     # Every key becomes a string, so ``sort_keys`` never compares mixed types.
     if isinstance(key, str):
         return key
-    if key is None or isinstance(key, int) or (
-        isinstance(key, float) and math.isfinite(key)
-    ):
-        # The text ``json.dumps`` writes for such a key.
+    if key is None or isinstance(key, (int, float)):
+        # The text ``json.dumps`` writes for such a key (``NaN`` for a NaN).
         return json.dumps(key)
-    try:
-        return str(key)
-    except Exception:
-        return _placeholder(key)
+    return str(key)
