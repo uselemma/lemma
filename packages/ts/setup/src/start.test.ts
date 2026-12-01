@@ -174,7 +174,7 @@ describe("start", () => {
     const DEV_VARS_NOTE =
       ".dev.vars: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .dev.vars and ignores .env files once .dev.vars exists, so setup uses .dev.vars in place of .env.";
     const DEPLOY =
-      "To give the deployed Worker these values, run `npx wrangler secret put LEMMA_API_KEY` and `npx wrangler secret put LEMMA_PROJECT_ID` in this directory, and enter each value when wrangler prompts for it. Each command deploys the change at once; with gradual deployments, use `npx wrangler versions secret put`. For a named Wrangler environment, add `--env <name>` to each.";
+      "To give the deployed Worker these values, run `npx wrangler secret put LEMMA_API_KEY` and `npx wrangler secret put LEMMA_PROJECT_ID` in this directory, and enter each value when wrangler prompts for it. Each command deploys the change at once; with gradual deployments, use `npx wrangler versions secret put`, then deploy the version with `npx wrangler versions deploy`. For a named Wrangler environment, add `--env <name>` to each.";
     const KEY_LINES = `LEMMA_API_KEY=${INGEST_KEY}\nLEMMA_PROJECT_ID=${PROJECT_ID}\n`;
 
     /**
@@ -331,7 +331,7 @@ describe("start", () => {
         ".env.staging": "LEMMA_PROJECT_ID=old\n",
       });
       expect(warnings).toContain(
-        "Warning: .env.staging also sets LEMMA_PROJECT_ID. With `--env staging`, wrangler loads it ahead of .env, so the app would keep those values. Remove LEMMA_PROJECT_ID from .env.staging.",
+        "Warning: .env.staging also sets LEMMA_PROJECT_ID. For environment staging (`--env staging` or `CLOUDFLARE_ENV=staging`), wrangler loads it ahead of .env, so the Worker would keep those values. Remove LEMMA_PROJECT_ID from .env.staging.",
       );
     });
   });

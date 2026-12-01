@@ -158,13 +158,13 @@ describe("the warning for a shadow", () => {
   it("names the wrangler environment a file applies to", () => {
     expect(
       shadowNote({
-        kind: "file",
+        kind: "environment-file",
         file: ".env.staging",
         environment: "staging",
         variables: ["LEMMA_PROJECT_ID"],
       }),
     ).toBe(
-      "Warning: .env.staging also sets LEMMA_PROJECT_ID. With `--env staging`, wrangler loads it ahead of .env, so the app would keep those values. Remove LEMMA_PROJECT_ID from .env.staging.",
+      "Warning: .env.staging also sets LEMMA_PROJECT_ID. For environment staging (`--env staging` or `CLOUDFLARE_ENV=staging`), wrangler loads it ahead of .env, so the Worker would keep those values. Remove LEMMA_PROJECT_ID from .env.staging.",
     );
   });
 

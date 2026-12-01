@@ -12,9 +12,9 @@ export type WranglerConfig = {
   pages: boolean;
   /**
    * `secrets` is declared at the top level or in an environment: wrangler
-   * then drops a local-file key that `secrets.required` doesn't list (and,
-   * from 4.107.1, that `vars` doesn't set), and lets the shell's environment
-   * win over `.env`.
+   * then drops a local-file key unless `secrets.required` lists it or, from
+   * 4.107.1, `vars` sets it, and lets the shell's environment win over
+   * `.env`.
    */
   declaresSecrets: boolean;
   /** The names set under `vars`, at the top level or in an environment. */

@@ -15,8 +15,9 @@ type SecretCommand = "wrangler secret put" | "wrangler pages secret put";
  * who lets the environment win, and when.
  */
 export type OverridingSource =
-  /** `environment`: the `--env` name the file applies to, if only one. */
-  | { kind: "file"; file: string; environment?: string }
+  | { kind: "file"; file: string }
+  /** A file wrangler loads only for the named environment. */
+  | { kind: "environment-file"; file: string; environment: string }
   | { kind: "environment"; keeps: string };
 
 /**
@@ -79,17 +80,24 @@ function hasDotEnvFile(names: ReadonlySet<string>): boolean {
   );
 }
 
-/**
- * A wrangler setting as wrangler reads it at startup: a non-empty value in
- * the shell, or else the app's `.env.local`, or else its `.env`.
- */
-type WranglerSetting = (name: string) => string | undefined;
+/** Wrangler's own switches that decide what reaches a Worker under `wrangler dev`. */
+type WranglerSwitches = {
+  /** `CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV`, true unless set to false. */
+  loadDevVarsFromDotEnv: boolean;
+  /** `CLOUDFLARE_INCLUDE_PROCESS_ENV`, false unless set to true. */
+  includeProcessEnv: boolean;
+};
 
-async function wranglerSettings(
+/**
+ * The switches as wrangler reads them at startup: a non-empty value in the
+ * shell, or else the app's `.env.local`, or else its `.env`, where a file's
+ * last assignment counts.
+ */
+async function wranglerSwitches(
   appDir: string,
   names: ReadonlySet<string>,
   env: NodeJS.ProcessEnv,
-): Promise<WranglerSetting> {
+): Promise<WranglerSwitches> {
   const files = await Promise.all(
     [".env.local", ".env"]
       .filter((name) => names.has(name))
@@ -99,9 +107,16 @@ async function wranglerSettings(
         ),
       ),
   );
-  return (name) =>
-    env[name] ||
-    files.map((assignments) => assignments.get(name)?.at(-1)).find(Boolean);
+  const value = (name: string) =>
+    (env[name] ||
+      files
+        .map((assignments) => assignments.get(name)?.at(-1))
+        .find((found) => found !== undefined))?.toLowerCase();
+  return {
+    loadDevVarsFromDotEnv:
+      value("CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV") !== "false",
+    includeProcessEnv: value("CLOUDFLARE_INCLUDE_PROCESS_ENV") === "true",
+  };
 }
 
 /**
@@ -110,11 +125,11 @@ async function wranglerSettings(
  */
 function shellSource(
   config: WranglerConfig,
-  setting: WranglerSetting,
+  switches: WranglerSwitches,
 ): OverridingSource[] {
   const keeps = config.declaresSecrets
     ? "With secrets declared in the Wrangler config, wrangler keeps what the environment sets over .env"
-    : setting("CLOUDFLARE_INCLUDE_PROCESS_ENV")?.toLowerCase() === "true"
+    : switches.includeProcessEnv
       ? "With CLOUDFLARE_INCLUDE_PROCESS_ENV=true, wrangler keeps what the environment sets over .env"
       : null;
   return keeps === null ? [] : [{ kind: "environment", keeps }];
@@ -131,9 +146,9 @@ function shellSource(
 function workerLocalFile(input: {
   names: ReadonlySet<string>;
   config: WranglerConfig;
-  setting: WranglerSetting;
+  switches: WranglerSwitches;
 }): Pick<Runtime, "envFile" | "overriding" | "notes"> {
-  const { names, config, setting } = input;
+  const { names, config, switches } = input;
   if (names.has(".dev.vars")) {
     return {
       envFile: ".dev.vars",
@@ -143,14 +158,12 @@ function workerLocalFile(input: {
       ],
     };
   }
-  if (
-    setting("CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV")?.toLowerCase() === "false"
-  ) {
+  if (!switches.loadDevVarsFromDotEnv) {
     return {
       envFile: ".dev.vars",
       overriding: [],
       notes: [
-        `.dev.vars: with CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false, ${DEV_SERVER} reads no .env file, so setup uses .dev.vars.`,
+        `.dev.vars: with CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false, ${DEV_SERVER} loads no .env file into the Worker, so setup uses .dev.vars.`,
       ],
     };
   }
@@ -167,10 +180,15 @@ function workerLocalFile(input: {
     envFile: ".env",
     overriding: [
       { kind: "file", file: ".env.local" },
-      ...shellSource(config, setting),
-      ...config.environments.flatMap((environment) =>
+      ...shellSource(config, switches),
+      // `wrangler pages dev` takes no `--env`, so it reads no such file.
+      ...(config.pages ? [] : config.environments).flatMap((environment) =>
         [`.env.${environment}.local`, `.env.${environment}`].map(
-          (file): OverridingSource => ({ kind: "file", file, environment }),
+          (file): OverridingSource => ({
+            kind: "environment-file",
+            file,
+            environment,
+          }),
         ),
       ),
     ],
@@ -306,7 +324,7 @@ export async function detectRuntime(input: {
   const { envFile, overriding, notes } = workerLocalFile({
     names,
     config,
-    setting: await wranglerSettings(appDir, names, env),
+    switches: await wranglerSwitches(appDir, names, env),
   });
   return {
     envFile,
@@ -335,5 +353,5 @@ export function deployStep(
   const prompt = `in this directory, and enter each value when wrangler prompts for it`;
   return secretCommand === "wrangler pages secret put"
     ? `To give the Pages project these values, run ${commands} ${prompt}. They reach deployments made after you set them, so redeploy; add \`--env preview\` for preview deployments.`
-    : `To give the deployed Worker these values, run ${commands} ${prompt}. Each command deploys the change at once; with gradual deployments, use \`npx wrangler versions secret put\`. For a named Wrangler environment, add \`--env <name>\` to each.`;
+    : `To give the deployed Worker these values, run ${commands} ${prompt}. Each command deploys the change at once; with gradual deployments, use \`npx wrangler versions secret put\`, then deploy the version with \`npx wrangler versions deploy\`. For a named Wrangler environment, add \`--env <name>\` to each.`;
 }
