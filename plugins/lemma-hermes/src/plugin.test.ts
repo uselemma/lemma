@@ -295,7 +295,7 @@ notices = [
 for kind, notice_id, credential_id, records in notices:
     (data_dir / "notice.json").write_text(json.dumps({"version": 1, "kind": kind, "id": notice_id, "credentialId": credential_id, "message": f"notice {notice_id}", "dropRecords": records}))
     module.on_pre_llm_call(session_id="session-1", turn_id=notice_id, user_message="Fix it")
-    print("FILES " + " ".join(sorted(str(path.relative_to(data_dir)) for path in data_dir.rglob("*.json"))))
+    print("FILES " + " ".join(sorted(path.relative_to(data_dir).as_posix() for path in data_dir.rglob("*.json"))))
 `;
       const result = await run("python3", ["-c", script, pluginRoot, dataDir], {
         env: { ...process.env, LEMMA_HERMES_DATA_DIR: dataDir },
