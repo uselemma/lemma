@@ -157,6 +157,10 @@ try {
 
 Passing the request’s signal as `abortSignal` stops the run when the user presses **Stop** or disconnects. Pass `lemmaTelemetry.withAbortSignal(request.signal)` in `telemetry.integrations` in place of `lemmaTelemetry`, not next to it. Lemma then records the stop whatever its reason, unless it’s a `TimeoutError`. The loop then ends with an `abort` part or throws the reason, and neither needs handling for Lemma: see [How Lemma records a stopped run](#how-lemma-records-a-stopped-run).
 
+Apart from `shutdown()`, an AI SDK v7 run ends when the AI SDK sends a terminal event (`onEnd`, `onAbort`, or `onError`) or when the signal passed to `withAbortSignal()` aborts. `streamText` sends `onEnd` only when its stream is read to the end, and `onAbort` only when a read finds the call’s signal aborted. A stream your code stops reading or never reads can get neither. A stream whose provider stalls with nothing aborting the call, or whose body fails mid-stream, gets neither.
+
+Unless the signal passed to `withAbortSignal()` aborts, a run with no terminal event stays open on the integration, unsent and held in memory, until `shutdown()` ends it. On a shared integration, that’s process teardown. Read every stream to its end: when your framework reads the response, as with `toUIMessageStreamResponse()`, call `result.consumeStream()` without awaiting it before you return the response. Passing the request’s signal to `withAbortSignal()` also ends the run when the client disconnects.
+
 ## What Lemma records
 
 | AI SDK event | Lemma record |
@@ -213,7 +217,7 @@ try {
 }
 ```
 
-The example creates its integration per request, so `shutdown()` ends only that request’s run. On an integration shared across requests, call `shutdown()` only at process teardown: it ends every run still in flight.
+The example creates its integration per request, so `shutdown()` ends only that request’s run. On an integration shared across requests, call `shutdown()` only at process teardown: it ends every run still in flight, including the run of an AI SDK v7 stream that never ended, as described in [Streaming](#streaming).
 
 ## How Lemma records a stopped run
 
