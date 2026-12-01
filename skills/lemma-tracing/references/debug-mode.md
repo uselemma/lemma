@@ -229,7 +229,7 @@ Use debug mode like this:
 2. Inspect the call to `lemma.trace(...)` and verify `input` is set.
 3. Verify the callback returns the user-visible final answer, or calls `trace.output(...)`.
 4. For streaming, verify final output is set from the terminal event before the handle ends.
-5. A TypeScript callback trace that returns a plain, unlocked `ReadableStream` or a native async generator stays open until the stream is read to the end, cancelled, or fails (`trace stays open until the returned stream ends`). Any other streaming result, such as a `streamText()` result, a `Response`, a LangChain stream or an OpenAI SDK stream, ends the trace on return; later work logs `trace changed after it was sent; not delivered`. Use `vercelAI()` or a trace handle ended from `onFinish` there.
+5. A TypeScript callback trace that returns a plain, unlocked `ReadableStream` or a native async generator stays open until the stream is read to the end, cancelled, or fails (`trace stays open until the returned stream ends`). Any other streaming result, such as a `streamText()` result, a `Response`, a LangChain stream or an OpenAI SDK stream, ends the trace on return; later work logs `trace changed after its final payload was built; not delivered`. Use `vercelAI()` or a trace handle ended from `onFinish` there.
 
 Correct callback shape:
 
