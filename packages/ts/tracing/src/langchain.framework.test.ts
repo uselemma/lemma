@@ -200,18 +200,17 @@ describe("langChain flush on a shared handler", () => {
   it("each request's flush sends only its own trace when runs overlap", async () => {
     const fetchMock = ingestFetchMock();
     const h = handler(fetchMock, { agentName: "support-agent" });
-    const sleep = (ms: number) =>
-      new Promise((resolve) => setTimeout(resolve, ms));
-    const step = (name: string, ms: number) =>
+    const slowRetrieve = gate();
+    const step = (name: string, hold?: Promise<void>) =>
       RunnableLambda.from(async (x: string) => {
-        await sleep(ms);
+        await hold;
         return `${x}>${name}`;
       }).withConfig({ runName: name });
-    async function callAgent(userMessage: string, ms: number) {
+    async function callAgent(userMessage: string, hold?: Promise<void>) {
       const agent = RunnableLambda.from(
         async (x: string, config?: RunnableConfig) => {
-          const retrieved = await step("retrieve", ms).invoke(x, config);
-          return step("answer", ms).invoke(retrieved, config);
+          const retrieved = await step("retrieve", hold).invoke(x, config);
+          return step("answer").invoke(retrieved, config);
         },
       ).withConfig({ runName: "agent" });
       const out = await agent.invoke(userMessage, { callbacks: [h] });
@@ -219,21 +218,23 @@ describe("langChain flush on a shared handler", () => {
       return out;
     }
 
-    await Promise.all([callAgent("fast", 5), callAgent("slow", 60)]);
+    const slow = callAgent("slow", slowRetrieve.opened);
+    // The slow run is still inside its retrieve step when the fast one flushes.
+    await callAgent("fast");
+    slowRetrieve.open();
+    await slow;
 
-    const traces = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+    const traces: {
+      input: string;
+      output: string;
+      spans: { name: string; ended_at?: string }[];
+    }[] = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
     expect(
-      traces.map(
-        (t: {
-          input: string;
-          output: string;
-          spans: { name: string; ended_at?: string }[];
-        }) => ({
-          input: t.input,
-          output: t.output,
-          spans: t.spans.map((span) => `${span.name}:${Boolean(span.ended_at)}`),
-        }),
-      ),
+      traces.map((t) => ({
+        input: t.input,
+        output: t.output,
+        spans: t.spans.map((span) => `${span.name}:${Boolean(span.ended_at)}`),
+      })),
     ).toEqual([
       {
         input: "fast",

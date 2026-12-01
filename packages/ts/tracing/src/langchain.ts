@@ -1291,11 +1291,7 @@ export class LemmaLangChainCallbackHandler {
     }
 
     // Final answer generation under a deferred owned LLM — close that root.
-    const deferred = this.deferredOwnerFor(run.owningTraceId);
-    if (deferred) {
-      this.runs.delete(deferred.rootRunId);
-      this.maybeFinalizeOwner(deferred);
-    }
+    this.finalizeDeferredOwner(run.owningTraceId);
   }
 
   private finalizeDeferredOwner(owningTraceId: string, rootError?: string) {
@@ -1545,9 +1541,9 @@ export class LemmaLangChainCallbackHandler {
     // An owned LLM that ended with tool_calls has ended its root run; its
     // trace was held open only so later callbacks could nest under it.
     for (const run of Array.from(this.runs.values())) {
-      if (!run.ownsTrace || !run.deferFinalize) continue;
-      this.runs.delete(run.rootRunId);
-      this.maybeFinalizeOwner(run);
+      if (run.ownsTrace && run.deferFinalize) {
+        this.finalizeDeferredOwner(run.owningTraceId);
+      }
     }
     await Promise.all(this.pending);
   }

@@ -360,9 +360,9 @@ other OpenAI Agents spans are preserved as regular spans.
 
 Put conversation identity on the OpenAI Agents trace (`groupId` → `thread_id`,
 metadata `userId` → `user_id`). Call `forceFlush()` after a run to send its
-trace. It waits only for runs that already ended, so concurrent runs on the
+trace. It waits only for traces that already ended, so concurrent traces on the
 same processor stay intact; call `shutdown()` before the process exits to also
-send runs still open.
+send traces still open.
 
 Function spans stay nested under their OpenAI parent span. To verify nesting
 locally, enable debug mode and check that the tool span log includes the
@@ -383,9 +383,10 @@ Pass `langChain()` as a LangChain callback handler. Each root run (chain, standa
 LLM/tool/retriever) owns one Lemma trace with current-turn input, final output or
 root error, promoted `threadId` / `userId`, and real wall-clock bounds. Nested
 chains, generations, tools, and retrievers keep typed parent IDs with orphan-safe
-fallback. Call `flush()` after a run to send its trace. It waits only for runs
-that already ended, so concurrent runs on the same handler stay intact; call
-`shutdown()` before the process exits to also send runs still open.
+fallback. Call `flush()` after a run to send its trace. It waits only for
+traces whose root run already ended, so concurrent traces on the same handler
+stay intact; call `shutdown()` before the process exits to also send traces
+still open.
 
 ```typescript
 import { ChatOpenAI } from "@langchain/openai";

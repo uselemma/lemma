@@ -491,8 +491,8 @@ export function openAIAgents(
     }
   }
 
-  // Deliver a trace exactly once and drop it, so a later shutdown/forceFlush (or
-  // a duplicate onTraceEnd) can't re-send a completed trace and duplicate its
+  // Deliver a trace exactly once and drop it, so a later shutdown (or a
+  // duplicate onTraceEnd) can't re-send a completed trace and duplicate its
   // spans. Sending happens only here, via the handle's terminal end().
   async function finalizeTrace(traceId: string, stored: StoredTrace) {
     traces.delete(traceId);
@@ -526,14 +526,6 @@ export function openAIAgents(
       output: stored.rootOutput,
       ...timing,
     });
-  }
-
-  async function finalizeAll() {
-    await Promise.all(
-      Array.from(traces.entries(), ([traceId, stored]) =>
-        finalizeTrace(traceId, stored),
-      ),
-    );
   }
 
   return {
@@ -571,10 +563,17 @@ export function openAIAgents(
     // traces whose onTraceEnd fired. Shutdown also finalizes the open ones
     // (a one-time terminal send for traces that never received onTraceEnd).
     shutdown: async () => {
-      await finalizeAll();
+      await Promise.all(
+        Array.from(traces.entries(), ([traceId, stored]) =>
+          finalizeTrace(traceId, stored),
+        ),
+      );
       await Promise.all(pending);
     },
     forceFlush: async () => {
+      // A streamed run ends its trace on microtasks after `result.completed`
+      // resolves; one macrotask lets that onTraceEnd add its send to `pending`.
+      await new Promise<void>((resolve) => scheduleMacrotask(resolve));
       await Promise.all(pending);
     },
   };

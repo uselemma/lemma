@@ -128,12 +128,12 @@ Soft tool failures (`isError` / `is_error` / Mastra `error: true`) mark the tool
 
 ## Flush and shutdown
 
-In TypeScript, `forceFlush()` waits until every run that already ended is sent. Runs still in flight stay open, so when concurrent requests share one processor, one request’s flush doesn’t cut short another’s run. `shutdown()` also sends the traces still open, once each: call it before the process exits.
+In TypeScript, `forceFlush()` waits until every trace that already ended (each `run()`, or each `withTrace()` block) is sent. Traces still in flight stay open, so when concurrent requests share one processor, one request’s flush doesn’t cut short another’s trace. `shutdown()` also sends the traces still open, once each: call it before the process exits.
 
 ```typescript
 const processor = openAIAgents();
 addTraceProcessor(processor);
-// After each run:
+// After each trace ends:
 await processor.forceFlush();
 // Before the process exits:
 await processor.shutdown();

@@ -591,7 +591,7 @@ describe("openAIAgents", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("does not resend after shutdown when a late onTraceEnd arrives", async () => {
+  it("shutdown sends a trace that never received onTraceEnd once, and a late onTraceEnd does not resend it", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const processor = openAIAgents({
       apiKey: "key",
@@ -618,6 +618,9 @@ describe("openAIAgents", () => {
         output: [{ role: "assistant", content: "hello" }],
       },
     });
+    await processor.forceFlush();
+    expect(fetchMock).not.toHaveBeenCalled();
+
     await processor.shutdown();
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
@@ -668,23 +671,6 @@ describe("openAIAgents", () => {
     expect(slow).toMatchObject({ name: "slow", output: "slow answer" });
     expect(slow.spans).toHaveLength(1);
     expect(slow.spans[0].ended_at).toBeTruthy();
-  });
-
-  it("shutdown sends traces that never received onTraceEnd", async () => {
-    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
-    const processor = openAIAgents({
-      apiKey: "key",
-      projectId: "10000000-0000-0000-0000-000000000001",
-      fetch: fetchMock as typeof fetch,
-    });
-
-    await processor.onTraceStart({ traceId: "trace_open", name: "agent" });
-    await processor.forceFlush();
-    expect(fetchMock).not.toHaveBeenCalled();
-
-    await processor.shutdown();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(jsonBody(fetchMock.mock.calls[0]).trace.name).toBe("agent");
   });
 
   it("records response spans from live response payloads", async () => {

@@ -50,7 +50,7 @@ export async function callAgent(userMessage: string, conversationId: string) {
 }
 ```
 
-`flush()` waits until every run that already ended is sent. Runs still in flight stay open, so when concurrent requests share one handler, one request’s flush doesn’t cut short another’s run. `shutdown()` also sends the traces still open: call it before the process exits.
+`flush()` waits until every trace whose root run already ended is sent. Traces still in flight stay open, so when concurrent requests share one handler, one request’s flush doesn’t cut short another’s trace. `shutdown()` also sends the traces still open: call it before the process exits.
 
 ## Python
 
