@@ -164,6 +164,37 @@ describe("Lemma", () => {
     });
   });
 
+  it("logs the first change to a trace after it was sent, in debug mode", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const fetchMock = ingestFetchMock();
+    const lemma = new Lemma({
+      apiKey: "key",
+      projectId: LEMMA_PROJECT_ID,
+      fetch: fetchMock as typeof fetch,
+    });
+    let context: TraceContext | undefined;
+    enableDebugMode();
+    try {
+      await lemma.trace("chat", async (trace) => {
+        context = trace;
+        return "answer";
+      });
+      context?.recordTool({ name: "late-tool" });
+      context?.recordTool({ name: "later-tool" });
+    } finally {
+      disableDebugMode();
+    }
+
+    const late = log.mock.calls.filter(
+      (call) =>
+        call[0] ===
+        "[LEMMA:client] trace changed after its final payload was built; not delivered",
+    );
+    expect(late).toHaveLength(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(jsonBody(fetchMock.mock.calls[0]).trace.spans).toEqual([]);
+  });
+
   it("emits wire usage + GenAI attributes from recordGeneration", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const lemma = new Lemma({

@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 
 import { Lemma, TraceContext } from "./client";
+import { disableDebugMode, enableDebugMode } from "./debug-mode";
 import {
   applyTurnJournal,
   assembleTurn,
@@ -303,6 +304,28 @@ describe("cross-process turn journal", () => {
     );
     expect(jsonBody(fetchMock.mock.calls[1]).trace.output).toBe("answer");
     expect(turn.isEnded).toBe(true);
+  });
+
+  it("does not log a change made before a retried turn.end() as undelivered", async () => {
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(new Response("busy", { status: 503 }))
+      .mockResolvedValue(new Response("{}", { status: 201 }));
+    const turn = startTurn(hostClient(fetchMock), { name: "agent-turn" });
+    enableDebugMode();
+    try {
+      await turn.end({ output: "answer" }).catch(() => {});
+      turn.recordTool({ name: "late-tool" });
+      await turn.end();
+    } finally {
+      disableDebugMode();
+    }
+
+    expect(
+      log.mock.calls.some((call) => String(call[0]).includes("changed after")),
+    ).toBe(false);
+    expect(jsonBody(fetchMock.mock.calls[1]).trace.spans).toHaveLength(1);
   });
 
   it("sends once when turn.end() is called again while the first send runs", async () => {

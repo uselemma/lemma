@@ -34,6 +34,7 @@ import { readEnv } from "./env";
 import { describeError, failureMessage } from "./error-message";
 import { normalizeRelease } from "./release";
 import { stringifyTraceJson } from "./serialize";
+import { holdTraceForStream } from "./stream-result";
 import {
   attachResultUsage,
   normalizeTokenUsage,
@@ -747,6 +748,8 @@ export class TraceContext {
   /** Boxed, so an output set to undefined still counts as set. */
   private rootOutput: { value: unknown } | undefined;
   private traceError: string | null = null;
+  /** Set by {@link markPayloadFinal}; cleared by the first change after it. */
+  private sent = false;
   readonly id: string;
 
   constructor(
@@ -821,7 +824,29 @@ export class TraceContext {
   }
 
   changed() {
+    if (this.sent) {
+      this.sent = false;
+      lemmaDebug(
+        "client",
+        "trace changed after its final payload was built; not delivered",
+        {
+          traceId: this.id,
+        },
+      );
+    }
     this.onChange?.();
+  }
+
+  /**
+   * Marks that this trace's payload won't be built again: an automatic send
+   * builds it once and never rebuilds it, and a strict send can be retried
+   * with a rebuilt payload until it succeeds. Debug mode then logs the first
+   * later change, which isn't delivered.
+   *
+   * @internal
+   */
+  markPayloadFinal() {
+    this.sent = true;
   }
 
   setChangeHandler(onChange: () => void) {
@@ -1188,6 +1213,13 @@ export class Lemma {
 
   trace(): TraceHandle;
   trace(options: TraceOptions | string): TraceHandle;
+  /**
+   * Run `fn` inside a trace and send the trace when it settles, then resolve
+   * with its result. When `fn` returns a plain, unlocked `ReadableStream` or
+   * a native async generator, this resolves at once with a wrapper of the
+   * same type, and the trace is sent once the wrapper is read to the end,
+   * cancelled, or fails.
+   */
   trace<T>(
     options: TraceOptions | string,
     fn: (trace: TraceContext) => T | Promise<T>,
@@ -1246,6 +1278,15 @@ export class Lemma {
         throw error;
       }
 
+      const held = holdTraceForStream(result, context, () =>
+        this.flushTraceAutomatic(
+          context,
+          startedAt,
+          new Date(),
+          BACKGROUND_DELIVERY,
+        ),
+      );
+      if (held) return held.stream;
       if (!context.hasOutput) {
         context.output(result);
       }
@@ -1291,6 +1332,7 @@ export class Lemma {
       STRICT_DELIVERY,
     );
     if (failure) throw failure.error;
+    context.markPayloadFinal();
   }
 
   recordSpan(options: DetachedSpanOptions): SpanHandle | NoopSpanHandle {
@@ -1561,7 +1603,10 @@ export class Lemma {
     endedAt: Date,
     budget: DeliveryBudget,
   ) {
-    const failure = await this.sendTrace(context, startedAt, endedAt, budget);
+    const sending = this.sendTrace(context, startedAt, endedAt, budget);
+    // Built by now, and never resent, so a later change isn't delivered.
+    context.markPayloadFinal();
+    const failure = await sending;
     if (failure) reportDroppedTrace(context.id, failure.cause);
   }
 
