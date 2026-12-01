@@ -66,10 +66,12 @@ export async function plan(input: {
       env: environment.env,
       run: environment.run,
     }),
-    // A Worker loads neither `.env.local` nor the shell's environment.
-    runtime.envFile === ".env"
-      ? findShadows({ appDir, env: environment.env, appEnv })
-      : [],
+    findShadows({
+      appDir,
+      env: environment.env,
+      appEnv,
+      overriding: runtime.overriding,
+    }),
   ]);
   return { runtime, env, example, mcp, appEnv, shadows };
 }

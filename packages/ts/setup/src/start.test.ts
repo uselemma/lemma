@@ -168,50 +168,112 @@ describe("start", () => {
     expect(printed(run)).not.toContain("lemma_sk_old");
   });
 
-  it("writes .dev.vars for a Cloudflare Worker, says so before approval, and gives the wrangler secret steps", async () => {
-    const run = await setUp({
-      api: { polls: [approvedWithKey] },
-      envInGit: "not-ignored",
-      prepare: async (app) => {
-        await writeFile(join(app, "wrangler.toml"), 'name = "support"\n');
-        await writeFile(join(app, ".env"), "OTHER=1\n");
-        await writeFile(join(app, ".env.local"), "LEMMA_API_KEY=old\n");
-      },
-      env: { LEMMA_API_KEY: "lemma_sk_shell" },
-    });
-    await run.start();
-    const note =
+  describe("a Cloudflare Worker", () => {
+    const DEV_VARS_NOTE =
       ".dev.vars: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .dev.vars and ignores .env files once .dev.vars exists, so setup uses .dev.vars in place of .env.";
-    expect(run.lines.indexOf(note)).toBeGreaterThanOrEqual(0);
-    expect(run.lines.indexOf(note)).toBeLessThan(
-      run.lines.findIndex((line) => line.startsWith("Approve connecting")),
-    );
-    const startLines = run.lines.splice(0);
-    await expect(run.wait()).resolves.toEqual({ status: "approved" });
-    expect(await readFile(join(run.app, ".dev.vars"), "utf8")).toBe(
-      `LEMMA_API_KEY=${INGEST_KEY}\nLEMMA_PROJECT_ID=${PROJECT_ID}\n`,
-    );
-    expect(await readFile(join(run.app, ".env"), "utf8")).toBe("OTHER=1\n");
-    expect(run.lines).toEqual(
-      expect.arrayContaining([
-        note,
-        "Once setup creates .dev.vars, .env and .env.local stop reaching the Worker: copy the variables the Worker reads from there to .dev.vars, leaving out the Lemma variables setup writes.",
-        ".dev.vars: created with LEMMA_API_KEY and LEMMA_PROJECT_ID, readable only by you.",
-        "Warning: git does not ignore .dev.vars. Add .dev.vars to .gitignore before you commit, so the key stays out of the repository.",
-        "To give the deployed Worker these values, run `npx wrangler secret put LEMMA_API_KEY` and `npx wrangler secret put LEMMA_PROJECT_ID` in this directory, and enter each value when wrangler prompts for it. Each command deploys the change at once; with gradual deployments, use `npx wrangler versions secret put`. For a named Wrangler environment, add `--env <name>` to each.",
-      ]),
-    );
-    expect(printed(run)).not.toContain("deployment's environment variables");
-    // The Worker loads neither .env.local nor the shell's environment, so
-    // neither LEMMA_API_KEY there gets a shadow warning.
-    const warnings = [...startLines, ...run.lines].filter((line) =>
-      line.startsWith("Warning:"),
-    );
-    expect(new Set(warnings)).toEqual(
-      new Set([
-        "Warning: git does not ignore .dev.vars. Add .dev.vars to .gitignore before you commit, so the key stays out of the repository.",
-      ]),
-    );
+    const DEPLOY =
+      "To give the deployed Worker these values, run `npx wrangler secret put LEMMA_API_KEY` and `npx wrangler secret put LEMMA_PROJECT_ID` in this directory, and enter each value when wrangler prompts for it. Each command deploys the change at once; with gradual deployments, use `npx wrangler versions secret put`. For a named Wrangler environment, add `--env <name>` to each.";
+    const KEY_LINES = `LEMMA_API_KEY=${INGEST_KEY}\nLEMMA_PROJECT_ID=${PROJECT_ID}\n`;
+
+    /**
+     * Runs start and wait in a Worker app with `files` beside its Wrangler
+     * config, a stale key in `.env.local` and in the shell, and git that
+     * ignores nothing.
+     */
+    async function workerRun(files: Record<string, string>) {
+      const run = await setUp({
+        api: { polls: [approvedWithKey] },
+        envInGit: "not-ignored",
+        prepare: async (app) => {
+          await writeFile(join(app, "wrangler.toml"), 'name = "support"\n');
+          await writeFile(join(app, ".env.local"), "LEMMA_API_KEY=old\n");
+          // Owner-only, so the only warnings are the ones under test.
+          for (const [name, contents] of Object.entries(files)) {
+            await writeFile(join(app, name), contents, { mode: 0o600 });
+          }
+        },
+        env: { LEMMA_API_KEY: "lemma_sk_shell" },
+      });
+      await run.start();
+      const approve = run.lines.findIndex((line) =>
+        line.startsWith("Approve connecting"),
+      );
+      const beforeApproval = run.lines.slice(0, approve);
+      const startLines = run.lines.splice(0);
+      await expect(run.wait()).resolves.toEqual({ status: "approved" });
+      const warnings = new Set(
+        [...startLines, ...run.lines].filter((line) =>
+          line.startsWith("Warning:"),
+        ),
+      );
+      return { run, beforeApproval, warnings };
+    }
+
+    it("writes .dev.vars when it exists, leaves .env alone, and gives the wrangler secret steps", async () => {
+      const { run, beforeApproval, warnings } = await workerRun({
+        ".dev.vars": "OTHER=1\n",
+        ".env": "OTHER=2\n",
+      });
+      expect(beforeApproval).toContain(DEV_VARS_NOTE);
+      expect(await readFile(join(run.app, ".dev.vars"), "utf8")).toBe(
+        `OTHER=1\n${KEY_LINES}`,
+      );
+      expect(await readFile(join(run.app, ".env"), "utf8")).toBe("OTHER=2\n");
+      expect(run.lines).toContain(DEPLOY);
+      expect(printed(run)).not.toContain("deployment's environment variables");
+      // With .dev.vars, wrangler reads neither .env.local nor the shell.
+      expect(warnings).toEqual(
+        new Set([
+          "Warning: git does not ignore .dev.vars. Add .dev.vars to .gitignore before you commit, so the key stays out of the repository.",
+        ]),
+      );
+    });
+
+    it("writes .env when only .env exists, so its other variables keep reaching the Worker, and warns about .env.local but not the shell", async () => {
+      const { run, beforeApproval, warnings } = await workerRun({
+        ".env": "OTHER=1\n",
+      });
+      expect(beforeApproval).toContain(
+        ".env: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .env while there's no .dev.vars, so setup writes .env and the app's other variables there keep reaching the Worker.",
+      );
+      expect(await readFile(join(run.app, ".env"), "utf8")).toBe(
+        `OTHER=1\n${KEY_LINES}`,
+      );
+      await expect(readFile(join(run.app, ".dev.vars"))).rejects.toThrow();
+      expect(run.lines).toContain(DEPLOY);
+      // Wrangler merges .env.local over .env, and never reads the shell.
+      expect(warnings).toEqual(
+        new Set([
+          "Warning: .env.local also sets LEMMA_API_KEY. The app's dev server loads it ahead of .env, so the app would keep those values. Remove LEMMA_API_KEY from .env.local.",
+          "Warning: git does not ignore .env. Add .env to .gitignore before you commit, so the key stays out of the repository.",
+        ]),
+      );
+    });
+
+    it("creates .dev.vars when neither file exists, saying .env.local stops reaching the Worker", async () => {
+      const { run, beforeApproval, warnings } = await workerRun({});
+      expect(beforeApproval).toEqual(
+        expect.arrayContaining([
+          DEV_VARS_NOTE,
+          "Once setup creates .dev.vars, .env.local stops reaching the Worker: copy the variables the Worker reads from there to .dev.vars, leaving out the Lemma variables setup writes.",
+        ]),
+      );
+      expect(await readFile(join(run.app, ".dev.vars"), "utf8")).toBe(
+        KEY_LINES,
+      );
+      await expect(readFile(join(run.app, ".env"))).rejects.toThrow();
+      expect(run.lines).toEqual(
+        expect.arrayContaining([
+          ".dev.vars: created with LEMMA_API_KEY and LEMMA_PROJECT_ID, readable only by you.",
+          DEPLOY,
+        ]),
+      );
+      expect(warnings).toEqual(
+        new Set([
+          "Warning: git does not ignore .dev.vars. Add .dev.vars to .gitignore before you commit, so the key stays out of the repository.",
+        ]),
+      );
+    });
   });
 
   it("skips an .env.example that is not a file, saying so at start and wait, and never fails for it", async () => {

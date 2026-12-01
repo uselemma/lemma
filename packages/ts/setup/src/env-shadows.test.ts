@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { lemmaApiUrl } from "./api.js";
 import { appEnvFor } from "./env-file.js";
 import { findShadows, shadowNote } from "./env-shadows.js";
+import { DOTENV_OVERRIDING, WORKER_OVERRIDING } from "./runtime.js";
 import { posix, temporaryDirectories } from "./testing/temp.js";
 
 const tempDir = temporaryDirectories("lemma-setup-shadows-");
@@ -19,8 +20,9 @@ function shadowsIn(
   appDir: string,
   env: NodeJS.ProcessEnv = {},
   appEnv = PRODUCTION,
+  overriding = DOTENV_OVERRIDING,
 ) {
-  return findShadows({ appDir, env, appEnv });
+  return findShadows({ appDir, env, appEnv, overriding });
 }
 
 describe("Lemma variables that shadow .env", () => {
@@ -96,6 +98,23 @@ describe("Lemma variables that shadow .env", () => {
     await expect(shadowsIn(appDir)).resolves.toEqual([]);
   });
 
+  it("checks only the sources a Worker's env file loses to", async () => {
+    const appDir = await tempDir();
+    await writeFile(join(appDir, ".env.local"), "LEMMA_API_KEY=lemma_sk_old\n");
+    await writeFile(join(appDir, ".env.development"), "LEMMA_API_KEY=x\n");
+    const shell = { LEMMA_API_KEY: "lemma_sk_shell" };
+    // Wrangler merges `.env.local` over `.env`, and never reads the shell.
+    await expect(
+      shadowsIn(appDir, shell, PRODUCTION, WORKER_OVERRIDING[".env"]),
+    ).resolves.toEqual([
+      { kind: "file", file: ".env.local", variables: ["LEMMA_API_KEY"] },
+    ]);
+    // With `.dev.vars`, wrangler reads no `.env` file at all.
+    await expect(
+      shadowsIn(appDir, shell, PRODUCTION, WORKER_OVERRIDING[".dev.vars"]),
+    ).resolves.toEqual([]);
+  });
+
   it.skipIf(!posix)("reads a symlinked .env.local", async () => {
     const appDir = await tempDir();
     await writeFile(join(appDir, "shared.env"), "LEMMA_API_KEY=lemma_sk_x\n");
@@ -114,7 +133,7 @@ describe("the warning for a shadow", () => {
       variables: ["LEMMA_API_KEY", "LEMMA_PROJECT_ID"],
     });
     expect(note).toBe(
-      "Warning: .env.local also sets LEMMA_API_KEY and LEMMA_PROJECT_ID. In development Next.js and Vite-based frameworks load it ahead of .env, so the app would keep those values. Remove LEMMA_API_KEY and LEMMA_PROJECT_ID from .env.local.",
+      "Warning: .env.local also sets LEMMA_API_KEY and LEMMA_PROJECT_ID. The app's dev server loads it ahead of .env, so the app would keep those values. Remove LEMMA_API_KEY and LEMMA_PROJECT_ID from .env.local.",
     );
   });
 
