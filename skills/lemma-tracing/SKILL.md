@@ -67,6 +67,7 @@ Use docs in this order:
    - Step-by-step agent instrumentation: `https://docs.uselemma.ai/tracing/instrumentation/instrument-an-agent.md`
    - Traces and handles: `https://docs.uselemma.ai/tracing/instrumentation/traces.md`
    - Cross-process turns: `https://docs.uselemma.ai/tracing/instrumentation/cross-process-turns.md`
+   - Cloudflare Workers and Durable Objects: `https://docs.uselemma.ai/tracing/instrumentation/serverless-and-edge.md`
    - Generations: `https://docs.uselemma.ai/tracing/instrumentation/generations.md`
    - Tool calls: `https://docs.uselemma.ai/tracing/instrumentation/tool-calls.md`
    - Spans: `https://docs.uselemma.ai/tracing/instrumentation/spans.md`
@@ -117,6 +118,12 @@ Ask one focused clarification question only when the agent boundary or finalizat
 - Use `startSpan`, `startTool`, and `startGeneration` when you need a handle before the work finishes.
 - Use `traceId` and `parentSpanId` for detached recording by ID in the **same** process.
 - For a host and sandbox that are one user turn, use `startTurn` / `attachTurn` / `apply` (Python `start_turn` / `attach_turn`). The child records a journal with no API key; the host `ingest()`s once.
+- On Cloudflare Workers and Durable Objects (TypeScript), follow [Send traces from Cloudflare Workers and Durable Objects](https://docs.uselemma.ai/tracing/instrumentation/serverless-and-edge.md). In short:
+  - Node.js compatibility is required (a compatibility date of 2024-09-23 or later, plus the `nodejs_compat` flag when the compatibility date is before 2026-08-04).
+  - Build the client from the handler's `env` bindings, not `process.env`. Up to `@uselemma/tracing` 7.14.0, also pass `fetch: (input, init) => fetch(input, init)`, or the SDK drops every trace with `Illegal invocation`.
+  - Pass a `trace.end()` that runs after the response to `ctx.waitUntil(...)`.
+  - For a Durable Object run that outlives its request, store each step with a stable span `id` and the run's start and end times, then `ingest()` once in the alarm that finishes it.
+  - Verify from the Worker (`wrangler dev`), never from a Node test or script.
 - Prefer native contract props such as `toolParameters`, `llmInputMessages`, `llmInvocationParameters`, and `model`; use raw `attributes` only as an escape hatch.
 - Redact secrets and sensitive payloads before recording inputs or outputs.
 

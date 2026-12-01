@@ -1,0 +1,120 @@
+---
+title: "Send traces from Cloudflare Workers and Durable Objects"
+sidebarTitle: "Cloudflare Workers"
+description: "Configure the TypeScript SDK on Cloudflare Workers and Durable Objects, and keep trace delivery running after the response"
+meta:
+  contentType: "How-to"
+  goal: "Deliver complete traces from a Cloudflare Worker or Durable Object"
+  audience: "Engineers running a TypeScript agent on Cloudflare Workers"
+---
+
+The TypeScript SDK runs on Cloudflare Workers and in Durable Objects. Give the Worker Node.js compatibility, build the client from its bindings, and pass any delivery that finishes after the response to `ctx.waitUntil()`. When a Durable Object run outlives its request, build its trace when the run ends and send it with `ingest()`.
+
+## Turn on Node.js compatibility
+
+The SDK’s entry point imports `node:crypto`, so the Worker needs Node.js compatibility, or it fails to start. Use a compatibility date of 2024-09-23 or later. With a compatibility date before 2026-08-04, also add the `nodejs_compat` flag to your Wrangler config; from that compatibility date on, it’s on by default:
+
+```toml
+compatibility_date = "2025-09-01"
+compatibility_flags = ["nodejs_compat"]
+```
+
+In `wrangler.jsonc`, the same settings are `"compatibility_date"` and `"compatibility_flags"`.
+
+## Pass credentials from the Worker’s bindings
+
+Store the key as a secret with `wrangler secret put LEMMA_API_KEY`, and the project ID and release as vars. For `wrangler dev`, put the same names in `.dev.vars`. Build the client from the handler’s `env`, so it doesn’t depend on whether the runtime fills `process.env`:
+
+```typescript
+import { enableDebugMode, Lemma } from "@uselemma/tracing";
+
+type Env = {
+  LEMMA_API_KEY: string;
+  LEMMA_PROJECT_ID: string;
+  LEMMA_RELEASE?: string;
+  LEMMA_DEBUG?: string;
+};
+
+function lemmaFor(env: Env) {
+  if (env.LEMMA_DEBUG === "1") enableDebugMode();
+  return new Lemma({
+    apiKey: env.LEMMA_API_KEY,
+    projectId: env.LEMMA_PROJECT_ID,
+    release: env.LEMMA_RELEASE,
+  });
+}
+```
+
+The client sends through the Worker’s own `fetch`, so you don’t pass one. Up to `@uselemma/tracing` 7.14.0, pass `fetch: (input, init) => fetch(input, init)` as well: those versions call the Worker’s `fetch` in a way the runtime rejects, and the SDK drops every trace.
+
+## Keep delivery running after the response
+
+The Workers runtime cancels work that’s still running after the response, unless you pass it to `ctx.waitUntil()`. `await lemma.trace(...)` delivers before it returns, so it needs nothing extra. To send the response first, end a trace handle and pass the `end()` promise to `ctx.waitUntil()`. When the agent throws, record the error with `trace.fail()` and end the trace the same way before you rethrow:
+
+```typescript
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    const { message } = await request.json<{ message: string }>();
+    const trace = lemmaFor(env).trace({
+      name: "support-agent",
+      input: message,
+    });
+    try {
+      const answer = await runAgent(message, trace);
+      ctx.waitUntil(trace.end({ output: answer }));
+      return Response.json({ answer });
+    } catch (error) {
+      trace.fail(error);
+      ctx.waitUntil(trace.end());
+      throw error;
+    }
+  },
+};
+```
+
+## Trace a Durable Object run that outlives its request
+
+A Durable Object can keep an agent run going across requests and alarms, after the request that started it has ended. Store the run in the object’s storage as it happens, then build one trace when it finishes and send it with [`ingest()`](/tracing/instrumentation/traces#send-a-trace-you-built-yourself). The stored run holds:
+
+- **Identity**: a stable `id`, the `input`, and the `threadId`
+- **Steps**: one record per tool call, with its `name`, a stable span `id`, `input`, `output`, `startedAt`, and `endedAt`
+- **Outcome**: the `answer`, or the `error` when the run failed
+- **Timing**: `startedAt` and `endedAt` as ISO strings
+
+```typescript
+import { Lemma, TraceContext } from "@uselemma/tracing";
+
+async function sendRun(lemma: Lemma, run: StoredRun) {
+  const trace = new TraceContext({
+    id: run.id,
+    name: "support-agent",
+    input: run.input,
+    threadId: run.threadId,
+  });
+  for (const step of run.steps) trace.recordTool(step);
+  if (run.error) trace.fail(run.error);
+  else trace.output(run.answer);
+  await lemma.ingest(trace, {
+    startedAt: new Date(run.startedAt),
+    endedAt: new Date(run.endedAt),
+  });
+}
+```
+
+`ingest()` sends once and throws when the send fails, so keep the stored run until it succeeds. Await `sendRun()` in the alarm handler that finishes the run: Cloudflare retries an alarm that throws. When the run’s `endedAt` is already stored, have the alarm call only `sendRun()`. The retry then resends the same payload from storage, and Lemma skips spans it already stored.
+
+## Send the first trace from the Worker
+
+Bindings, `ctx.waitUntil()`, and Node.js compatibility behave as they do in production only inside the Workers runtime, so a Node test or script can pass while the deployed Worker sends nothing. Send the first trace from the Worker itself:
+
+<Steps>
+  <Step title="Turn on debug mode">
+    Add `LEMMA_DEBUG=1` to `.dev.vars`, next to the credentials. `lemmaFor()` above turns on debug mode when it’s set.
+  </Step>
+  <Step title="Run the Worker">
+    Start the Worker with `wrangler dev`, and send it a request that runs the agent.
+  </Step>
+  <Step title="Check the log">
+    Look for `trace sent` in the `wrangler dev` output. [Debug mode](/tracing/troubleshooting/debug-mode) explains the rest of the log.
+  </Step>
+</Steps>

@@ -28,6 +28,7 @@ import {
   withIngestTimeout,
 } from "./delivery";
 import { reportDroppedTrace } from "./dropped-traces";
+import { readEnv } from "./env";
 import { describeError, failureMessage } from "./error-message";
 import { normalizeRelease } from "./release";
 import {
@@ -1031,24 +1032,30 @@ export class Lemma {
 
   constructor(options: LemmaClientOptions = {}) {
     this.apiKey = required(
-      options.apiKey ?? process.env.LEMMA_API_KEY,
+      options.apiKey ?? readEnv(() => process.env.LEMMA_API_KEY),
       "LEMMA_API_KEY",
     );
     this.projectId = required(
-      options.projectId ?? process.env.LEMMA_PROJECT_ID,
+      options.projectId ?? readEnv(() => process.env.LEMMA_PROJECT_ID),
       "LEMMA_PROJECT_ID",
     );
     this.baseUrl = (
       options.baseUrl ??
-      (process.env.LEMMA_BASE_URL?.trim() || PRODUCTION_BASE_URL)
+      (readEnv(() => process.env.LEMMA_BASE_URL)?.trim() || PRODUCTION_BASE_URL)
     ).replace(/\/+$/, "");
-    this.fetchImpl = options.fetch ?? fetch;
+    // Workers' fetch throws "Illegal invocation" when it is called with a
+    // receiver other than the global object, so neither the global nor a
+    // passed-in fetch is called as a method of this client. The global is
+    // read per call, so a fetch that instrumentation installs after the
+    // client is built is the one used.
+    const customFetch = options.fetch;
+    this.fetchImpl = (input, init) => (customFetch ?? fetch)(input, init);
     this.baseHeaders = {
       "User-Agent": options.userAgent ?? SDK_USER_AGENT,
       Authorization: `Bearer ${this.apiKey}`,
     };
     this.release = normalizeRelease(
-      options.release ?? process.env.LEMMA_RELEASE,
+      options.release ?? readEnv(() => process.env.LEMMA_RELEASE),
     );
     this.logInitConfigOnce();
   }

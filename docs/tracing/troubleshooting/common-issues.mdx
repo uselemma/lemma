@@ -381,7 +381,17 @@ support-agent
 
 **Fix:** `await lemma.trace(...)` inside the handler and keep trace recording inside the callback. The SDK sends the completed payload before `lemma.trace()` resolves.
 
+On Cloudflare Workers, pass the `trace.end()` promise to `ctx.waitUntil()` when the trace ends after the response. See [Send traces from Cloudflare Workers and Durable Objects](/tracing/instrumentation/serverless-and-edge).
+
 **Debug with Debug mode:** check whether the ingest log appears before the function returns. If it appears after the response is sent, or never appears, await the trace promise and avoid detached background recording unless you explicitly end the trace handle.
+
+## Cloudflare Workers drop every trace with “Illegal invocation”
+
+**Cause:** `@uselemma/tracing` 7.14.0 and earlier call the Worker’s `fetch` in a way the Workers runtime rejects. Every send fails with `TypeError: Illegal invocation`, and the SDK logs `dropped trace … after 3 attempts`. Node accepts the same call, so tests and scripts pass.
+
+**Fix:** upgrade `@uselemma/tracing` past 7.14.0. Until you can, pass `fetch: (input, init) => fetch(input, init)` to `new Lemma()`. See [Send traces from Cloudflare Workers and Durable Objects](/tracing/instrumentation/serverless-and-edge).
+
+**Debug with Debug mode:** run the Worker with `wrangler dev` and debug mode on. A `trace ingest failed` line with `Illegal invocation` confirms the cause.
 
 ## Traces render but there are no issues
 
