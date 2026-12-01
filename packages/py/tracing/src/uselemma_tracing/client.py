@@ -20,8 +20,10 @@ from .payload import (
     apply_before_send,
     apply_payload_cap,
     apply_span_content_dedup,
-    dumps_payload,
+    encode_payload,
+    id_string,
 )
+from .serialize import dumps_json
 from .debug_delivery import (
     EXPECTED_INGEST_SUCCESS_STATUS,
     INGEST_PATH,
@@ -144,12 +146,9 @@ def _debug_span_summary(
 
 
 def _serialize_attribute(value: Any) -> Any:
-    if value is None or isinstance(value, str | int | float | bool):
+    if value is None or isinstance(value, (str, int, float, bool)):
         return value
-    try:
-        return json.dumps(value, separators=(",", ":"))
-    except TypeError:
-        return str(value)
+    return dumps_json(value, separators=(",", ":"))
 
 
 def _add_defined(attributes: dict[str, Any], key: str, value: Any) -> None:
@@ -975,8 +974,8 @@ class TraceContext:
                 "input": self.input,
                 "output": self.output_value,
                 "metadata": self.metadata,
-                "thread_id": self.thread_id,
-                "user_id": self.user_id,
+                "thread_id": id_string(self.thread_id),
+                "user_id": id_string(self.user_id),
                 "started_at": _iso(started_at),
                 "ended_at": _iso(ended_at),
                 "duration_ms": self.duration_ms
@@ -1107,11 +1106,11 @@ class Lemma:
         ctx.output("ok")
         started_at = _now()
         payload = self._stamp_release(ctx.payload(self.project_id or "", started_at, _now()))
-        body = dumps_payload(payload).encode()
+        body = encode_payload(payload)
         url = f"{self.base_url}{INGEST_PATH}"
 
         try:
-            status, _text, headers = self._post_ingest(body)
+            status, text, headers = self._post_ingest(body)
         except OSError:
             hints.append("ingest request failed (network error)")
             return {
@@ -1126,7 +1125,7 @@ class Lemma:
             ingest_warnings.append(
                 f"expected status {EXPECTED_INGEST_SUCCESS_STATUS}, got {status}"
             )
-            hint = ingest_failure_hint(status)
+            hint = ingest_failure_hint(status, text)
             if hint:
                 hints.append(hint)
         if "cf-ray" not in response_headers:
@@ -1467,7 +1466,7 @@ class Lemma:
                 project_id=self.project_id,
             )
             return None
-        body = dumps_payload(payload).encode()
+        body = encode_payload(payload)
         _lemma_debug(
             "client",
             "sending trace",

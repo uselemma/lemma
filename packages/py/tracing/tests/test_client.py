@@ -3,15 +3,18 @@ from __future__ import annotations
 import json
 import os
 from datetime import datetime, timezone
+from decimal import Decimal
 
 import pytest
 
+from helpers import make_transport
 from uselemma_tracing.client import Lemma, SpanHandle, TraceContext
 from uselemma_tracing.delivery import (
     INGEST_MAX_ATTEMPTS,
     INGEST_REQUEST_TIMEOUT_SECONDS,
 )
 from uselemma_tracing.debug_mode import disable_debug_mode, enable_debug_mode
+from uselemma_tracing.serialize import TRACE_STRING_MAX_LENGTH
 
 PROJECT_ID = "10000000-0000-0000-0000-000000000001"
 
@@ -1238,6 +1241,37 @@ def test_max_payload_bytes_truncates_before_transport():
     assert payload["trace"]["spans"][0]["name"] == "hook"
 
 
+def test_ingest_body_cuts_every_long_string_field():
+    calls = []
+    lemma = Lemma(api_key="key", project_id=PROJECT_ID, transport=make_transport(calls))
+    document = "d" * (TRACE_STRING_MAX_LENGTH + 5)
+    cut = "d" * TRACE_STRING_MAX_LENGTH + "…[truncated 5 chars]"
+
+    def run(trace):
+        trace.record_tool(
+            name="read_file",
+            input={"path": "big.txt"},
+            output=document,
+            metadata={"preview": document},
+        )
+        trace.record_generation(
+            name="summarize",
+            model="gpt-4o",
+            llm_input_messages=[{"role": "user", "content": document}],
+        )
+        return "summary"
+
+    lemma.trace("reader", run, input=document)
+
+    trace = calls[0]["body"]["trace"]
+    tool, generation = trace["spans"]
+    assert trace["input"] == cut
+    assert trace["output"] == "summary"
+    assert tool["output"] == cut
+    assert tool["metadata"] == {"preview": cut}
+    assert generation["attributes"]["llm.input_messages.0.message.content"] == cut
+
+
 def test_deduplicate_span_content_stores_parent_reference():
     calls = []
     history = [{"role": "user", "content": "same"}]
@@ -1274,3 +1308,109 @@ def test_deduplicate_span_content_stores_parent_reference():
 def test_rejects_non_positive_max_payload_bytes():
     with pytest.raises(ValueError, match="max_payload_bytes"):
         Lemma(api_key="key", project_id=PROJECT_ID, max_payload_bytes=0)
+
+
+def test_trace_with_non_finite_numbers_is_delivered_with_them_as_null():
+    calls = []
+    lemma = Lemma(api_key="key", project_id=PROJECT_ID, transport=make_transport(calls))
+
+    def run(trace):
+        trace.record_generation(
+            name="score",
+            model="gpt-4o",
+            output={"confidence": float("inf")},
+            llm_invocation_parameters={"temperature": float("nan")},
+        )
+        trace.record_tool(
+            name="query_sheet",
+            output=[{"revenue": float("nan")}, {"revenue": 12.5}],
+            attributes={"rows.mean": float("-inf")},
+        )
+        return {"score": float("nan")}
+
+    lemma.trace("analyst", run, metadata={"threshold": float("inf")})
+
+    trace = calls[0]["body"]["trace"]
+    generation, tool = trace["spans"]
+    assert trace["output"] == {"score": None}
+    assert trace["metadata"] == {"threshold": None}
+    assert generation["output"] == {"confidence": None}
+    assert json.loads(generation["attributes"]["llm.invocation_parameters"]) == {
+        "temperature": None
+    }
+    assert tool["output"] == [{"revenue": None}, {"revenue": 12.5}]
+    assert tool["attributes"]["rows.mean"] is None
+
+
+def test_trace_with_an_unencodable_value_keeps_every_other_field():
+    calls = []
+    lemma = Lemma(
+        api_key="key",
+        project_id=PROJECT_ID,
+        transport=make_transport(calls),
+        deduplicate_span_content=True,
+    )
+    document: dict = {"id": "doc-1"}
+    document["parent"] = document
+
+    def run(trace):
+        agent = trace.start_span(name="agent", input=document)
+        trace.record_tool(
+            name="load_document", parent_id=agent.id, input=document, output=document
+        )
+        trace.record_generation(
+            name="answer", model="gpt-4o", llm_invocation_parameters=document
+        )
+        agent.end()
+        return "done"
+
+    lemma.trace("reader", run, input={("order", 1843): "lookup"})
+
+    trace = calls[0]["body"]["trace"]
+    agent, tool, generation = trace["spans"]
+    assert trace["input"] == {"('order', 1843)": "lookup"}
+    assert trace["output"] == "done"
+    assert agent["input"] == {"id": "doc-1", "parent": "[unserializable: dict]"}
+    assert tool["input"]["__lemma_deduplicated__"] is True
+    assert tool["output"] == {"id": "doc-1", "parent": "[unserializable: dict]"}
+    assert json.loads(generation["attributes"]["llm.invocation_parameters"]) == {
+        "id": "doc-1",
+        "parent": "[unserializable: dict]",
+    }
+
+
+def test_a_400_drop_warning_names_what_ingest_rejected(caplog):
+    lemma = Lemma(
+        api_key="key",
+        project_id=PROJECT_ID,
+        transport=lambda _url, _headers, _body: (
+            400,
+            '{"detail":"project_id must be a UUID"}',
+        ),
+    )
+
+    with caplog.at_level("WARNING", logger="uselemma_tracing"):
+        lemma.trace("support-agent", lambda _trace: "ok")
+
+    assert "ingest returned 400 (project_id must be a UUID)" in caplog.text
+
+
+def test_attribute_values_that_are_not_json_types_are_sent_json_encoded():
+    calls = []
+    lemma = Lemma(api_key="key", project_id=PROJECT_ID, transport=make_transport(calls))
+
+    def run(trace):
+        trace.record_generation(
+            name="answer",
+            model="gpt-4o",
+            llm_invocation_parameters={"temperature": Decimal("0.2"), "seed": 7},
+            llm_prompt_template_variables=Decimal("1.5"),
+        )
+        return "ok"
+
+    lemma.trace("support-agent", run)
+
+    attributes = calls[0]["body"]["trace"]["spans"][0]["attributes"]
+    # JSON text, as the TypeScript SDK's JSON.stringify writes it.
+    assert attributes["llm.invocation_parameters"] == '{"temperature":"0.2","seed":7}'
+    assert attributes["llm.prompt_template.variables"] == '"1.5"'

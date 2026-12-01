@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+from .serialize import dumps_json
+
 
 def tool_result_error(output: Any) -> str | None:
     """Return an error message for MCP/Mastra-style tool failure payloads.
@@ -33,10 +35,7 @@ def tool_result_error(output: Any) -> str | None:
         encoded = _encoded_payload_error(record)
         if encoded:
             return encoded
-        try:
-            return json.dumps(record, default=str)
-        except TypeError:
-            return "Tool returned an error result"
+        return dumps_json(record)
 
     return _encoded_payload_error(record)
 
