@@ -88,7 +88,7 @@ For a Worker, `start` and `wait` check only what wrangler loads ahead of or in p
 - **The environment**: when setup writes `.env` and the Wrangler config declares `secrets` or `CLOUDFLARE_INCLUDE_PROCESS_ENV` is `true`. Otherwise wrangler doesn’t read it
 - **`.dev.vars.<environment>`**: wrangler loads it in place of the file setup writes for that environment, so `start` and `wait` warn whenever one exists and say to add the variables to it too
 
-When a Worker’s Wrangler config declares `secrets`, `start` and `wait` warn to add the variables setup writes to `secrets.required`, since wrangler loads only the keys listed there.
+When a Worker’s Wrangler config declares `secrets`, `start` and `wait` warn to add the variables setup writes to `secrets.required`, since wrangler then loads only the keys listed there or set under `vars`.
 
 With any Wrangler config, `wait` ends with an `npx wrangler secret put` command for each variable, in place of the line that says to add the variables to your deployment’s environment variables or secrets. For a Pages project it gives `npx wrangler pages secret put` instead, and says to redeploy, since Pages secrets reach only later deployments. When the config’s `vars` sets a variable setup writes, `start` and `wait` warn to remove it, and to redeploy first if your deployment has it, before you run the secret commands: wrangler refuses a secret whose name a var uses, and deploying the var deletes the secret.
 
