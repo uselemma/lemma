@@ -41,7 +41,7 @@ LEMMA_DEBUG=1
 
 `LEMMA_DEBUG=true` is also accepted for backwards compatibility.
 
-Make sure the variable is set in the same runtime that serves traffic. In Next.js, serverless, workers, queues, and job processors, local shell variables often do not apply to the deployed process.
+Make sure the variable is set in the same runtime that serves traffic. In Next.js, serverless, workers, queues, and job processors, local shell variables often do not apply to the deployed process. For a Cloudflare Worker under `wrangler dev`, bind it for the run with `npx wrangler dev --var LEMMA_DEBUG:1`, or call `enableDebugMode()` where the dev server takes no `--var`.
 
 ## Start With a Smoke Trace
 

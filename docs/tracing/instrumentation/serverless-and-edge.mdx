@@ -156,13 +156,16 @@ The client sends through the Worker’s own `fetch`, so you don’t pass one. Up
 Bindings, `ctx.waitUntil()`, and Node.js compatibility behave as they do in production only inside the Workers runtime, so a Node test or script can pass while the deployed Worker sends nothing. Send the first trace from the Worker itself:
 
 <Steps>
-  <Step title="Turn on debug mode">
-    Add `LEMMA_DEBUG=1` to the Worker’s local file, next to the credentials. `lemmaFor()` above turns on debug mode when it’s `1`.
+  <Step title="Run the Worker with debug mode on">
+    Start the Worker with `LEMMA_DEBUG` bound for this run only, and send it a request that runs the agent:
 
-    When the Wrangler config declares `secrets`, wrangler ignores `LEMMA_DEBUG` in that file too, since `secrets.required` doesn’t list it. Replace the `if` in `lemmaFor()` with a bare `enableDebugMode()` call for the run, and restore it afterwards. Or set `LEMMA_DEBUG = "1"` under `vars` (`"LEMMA_DEBUG": "1"` in `wrangler.jsonc`) while you debug locally, and remove it before you deploy. Don’t list it under `secrets.required`: every deploy then fails until a `LEMMA_DEBUG` secret exists.
-  </Step>
-  <Step title="Run the Worker">
-    Start the Worker with `wrangler dev`, and send it a request that runs the agent.
+    ```bash
+    npx wrangler dev --var LEMMA_DEBUG:1
+    ```
+
+    For a Pages project, run `npx wrangler pages dev --binding LEMMA_DEBUG=1`. The flag binds `LEMMA_DEBUG` whatever the local file or a declared `secrets` list holds, and nothing reaches a deploy. `lemmaFor()` above turns on debug mode when it’s `1`.
+
+    The Cloudflare Vite plugin takes no `--var`. There, replace the `if` in `lemmaFor()` with a bare `enableDebugMode()` call for the run, and restore it afterwards. Don’t put `LEMMA_DEBUG` under `vars` or `secrets.required`: a var ships with the next deploy, and a required secret fails every deploy until it’s set.
   </Step>
   <Step title="Check the log">
     Look for `trace sent` in the `wrangler dev` output. [Debug mode](/tracing/troubleshooting/debug-mode) explains the rest of the log.
