@@ -18,18 +18,23 @@ import {
   lemmaDebug,
 } from "./debug-mode";
 import {
+  AWAITED_DELIVERY,
+  BACKGROUND_DELIVERY,
   deliver,
+  type DeliveryBudget,
   type DeliveryFailure,
   failedBeforeSending,
-  INGEST_MAX_ATTEMPTS,
-  INGEST_STRICT_ATTEMPTS,
   ingestFailureHint,
   sleep,
+  STRICT_DELIVERY,
   withIngestTimeout,
 } from "./delivery";
 import { reportDroppedTrace } from "./dropped-traces";
+import { readEnv } from "./env";
 import { describeError, failureMessage } from "./error-message";
 import { normalizeRelease } from "./release";
+import { stringifyTraceJson } from "./serialize";
+import { holdTraceForStream } from "./stream-result";
 import {
   attachResultUsage,
   normalizeTokenUsage,
@@ -316,11 +321,7 @@ function serializeAttribute(value: unknown): unknown {
     typeof value === "boolean"
   )
     return value;
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
+  return stringifyTraceJson(value);
 }
 
 function addDefined(
@@ -506,6 +507,13 @@ function normalizeSpan(
     tool_name: options.toolName,
     ...(usage ? { usage } : {}),
   };
+}
+
+/** JSON for a built payload, which is a plain object and always serializes. */
+function payloadBody(payload: SdkTracePayload): string {
+  const body = stringifyTraceJson(payload);
+  if (body === undefined) throw new Error("trace payload is empty");
+  return body;
 }
 
 function warnNoop(message: string) {
@@ -737,8 +745,11 @@ export class NoopSpanHandle {
 export class TraceContext {
   private readonly spans: SdkTraceSpanPayload[] = [];
   private readonly spanHandles = new Map<string, SpanHandle>();
-  private traceOutput: unknown;
+  /** Boxed, so an output set to undefined still counts as set. */
+  private rootOutput: { value: unknown } | undefined;
   private traceError: string | null = null;
+  /** Set by {@link markPayloadFinal}; cleared by the first change after it. */
+  private sent = false;
   readonly id: string;
 
   constructor(
@@ -748,7 +759,8 @@ export class TraceContext {
     this.options.name ??= "trace";
     this.options.id ??= crypto.randomUUID();
     this.id = this.options.id;
-    this.traceOutput = options.output;
+    this.rootOutput =
+      options.output === undefined ? undefined : { value: options.output };
   }
 
   input(value: unknown) {
@@ -757,8 +769,13 @@ export class TraceContext {
   }
 
   output(value: unknown) {
-    this.traceOutput = value;
+    this.rootOutput = { value };
     this.changed();
+  }
+
+  /** Whether the root output was set through options or `output()`. */
+  get hasOutput(): boolean {
+    return this.rootOutput !== undefined;
   }
 
   threadId(value: string | undefined) {
@@ -807,7 +824,29 @@ export class TraceContext {
   }
 
   changed() {
+    if (this.sent) {
+      this.sent = false;
+      lemmaDebug(
+        "client",
+        "trace changed after its final payload was built; not delivered",
+        {
+          traceId: this.id,
+        },
+      );
+    }
     this.onChange?.();
+  }
+
+  /**
+   * Marks that this trace's payload won't be built again: an automatic send
+   * builds it once and never rebuilds it, and a strict send can be retried
+   * with a rebuilt payload until it succeeds. Debug mode then logs the first
+   * later change, which isn't delivered.
+   *
+   * @internal
+   */
+  markPayloadFinal() {
+    this.sent = true;
   }
 
   setChangeHandler(onChange: () => void) {
@@ -943,7 +982,7 @@ export class TraceContext {
         id: this.options.id,
         name: this.options.name ?? "trace",
         input: this.options.input,
-        output: this.traceOutput,
+        output: this.rootOutput?.value,
         metadata: this.options.metadata,
         thread_id: this.options.threadId,
         user_id: this.options.userId,
@@ -959,8 +998,10 @@ export class TraceContext {
 }
 
 export class TraceHandle extends TraceContext {
-  private sendPromise: Promise<void> = Promise.resolve();
-  private ended = false;
+  /** The send `end()` started; cleared when a strict send fails. */
+  private sending: Promise<void> | undefined;
+  /** Set by the first `end()`; a retry reuses its output and root timing. */
+  private rootTiming: { startedAt: Date; endedAt: Date } | undefined;
   protected readonly startedAt: Date;
 
   constructor(
@@ -982,40 +1023,73 @@ export class TraceHandle extends TraceContext {
     // terminal send from `end()` carries the complete trace.
   }
 
-  async end(): Promise<void>;
-  async end(output: unknown): Promise<void>;
-  async end(options: TraceEndOptions): Promise<void>;
-  async end(outputOrOptions?: unknown | TraceEndOptions) {
-    // Ending is idempotent: a trace is sent exactly once so a second end()
-    // can't duplicate its spans.
-    if (this.ended) return this.sendPromise;
-    let endedAtOverride: Date | undefined;
-    let startedAtOverride: Date | undefined;
-    if (isTraceEndOptions(outputOrOptions)) {
-      if ("output" in outputOrOptions) {
-        this.output(outputOrOptions.output);
-      }
-      if (outputOrOptions.durationMs != null) {
-        this.duration(outputOrOptions.durationMs);
-      }
-      startedAtOverride = coerceDate(outputOrOptions.startedAt);
-      endedAtOverride = coerceDate(outputOrOptions.endedAt);
-    } else if (arguments.length > 0) {
-      this.output(outputOrOptions);
-    }
-    this.ended = true;
-    const startedAt = startedAtOverride ?? this.startedAt;
-    const endedAt = endedAtOverride ?? new Date();
-    this.sendPromise = this.sendPromise.then(() =>
-      this.sendFn(this, startedAt, endedAt),
-    );
-    await this.sendPromise;
+  end(): Promise<void>;
+  end(output: unknown): Promise<void>;
+  end(options: TraceEndOptions): Promise<void>;
+  end(outputOrOptions?: unknown | TraceEndOptions): Promise<void> {
+    // A second end() returns the first send, so a delivered trace's spans
+    // are never sent twice. Only a failed strict send lets end() send again.
+    if (this.sending) return this.sending;
+    this.rootTiming ??= this.applyEnd(outputOrOptions, arguments.length > 0);
+    const { startedAt, endedAt } = this.rootTiming;
+    // Started now, not on a later tick, so a flush() called right after
+    // end() already waits for this send.
+    const sending = this.startSend(startedAt, endedAt);
+    this.sending = sending;
+    // Registered before the caller's own handler, so a caller that catches
+    // the failure can call end() again at once. It also observes the
+    // rejection, so an end() nobody awaits is not an unhandled rejection.
+    sending.catch(() => {
+      this.sending = undefined;
+    });
+    return sending;
   }
 
-  /** Whether this trace has already been delivered via `end()`. */
-  get isEnded() {
-    return this.ended;
+  /** Apply the first `end()`'s output and duration, and fix the root timing. */
+  private applyEnd(
+    outputOrOptions: unknown,
+    hasArgument: boolean,
+  ): { startedAt: Date; endedAt: Date } {
+    if (!isTraceEndOptions(outputOrOptions)) {
+      if (hasArgument) this.output(outputOrOptions);
+      return { startedAt: this.startedAt, endedAt: new Date() };
+    }
+    if ("output" in outputOrOptions) this.output(outputOrOptions.output);
+    if (outputOrOptions.durationMs != null) {
+      this.duration(outputOrOptions.durationMs);
+    }
+    return {
+      startedAt: coerceDate(outputOrOptions.startedAt) ?? this.startedAt,
+      endedAt: coerceDate(outputOrOptions.endedAt) ?? new Date(),
+    };
   }
+
+  /** A sendFn that throws synchronously rejects instead of throwing. */
+  private startSend(startedAt: Date, endedAt: Date): Promise<void> {
+    try {
+      return this.sendFn(this, startedAt, endedAt);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
+  /** Whether `end()` has sent this trace, or is sending it. */
+  get isEnded() {
+    return this.sending !== undefined;
+  }
+}
+
+/**
+ * A trace handle whose `end()` delivers with the background budget, for an
+ * integration that starts and ends its own trace after the run.
+ *
+ * @internal
+ */
+export function startBackgroundTrace(
+  lemma: Lemma,
+  options: TraceOptions,
+): TraceHandle {
+  return lemma.startTrace(options, BACKGROUND_DELIVERY);
 }
 
 export class Lemma {
@@ -1027,28 +1101,36 @@ export class Lemma {
   private readonly baseHeaders: Readonly<Record<string, string>>;
   private readonly release?: string;
   private readonly traces = new Map<string, TraceHandle>();
+  /** Sends in flight, and callback traces held open by a returned stream. */
+  private readonly pending = new Set<Promise<unknown>>();
   private configLogged = false;
 
   constructor(options: LemmaClientOptions = {}) {
     this.apiKey = required(
-      options.apiKey ?? process.env.LEMMA_API_KEY,
+      options.apiKey ?? readEnv(() => process.env.LEMMA_API_KEY),
       "LEMMA_API_KEY",
     );
     this.projectId = required(
-      options.projectId ?? process.env.LEMMA_PROJECT_ID,
+      options.projectId ?? readEnv(() => process.env.LEMMA_PROJECT_ID),
       "LEMMA_PROJECT_ID",
     );
     this.baseUrl = (
       options.baseUrl ??
-      (process.env.LEMMA_BASE_URL?.trim() || PRODUCTION_BASE_URL)
+      (readEnv(() => process.env.LEMMA_BASE_URL)?.trim() || PRODUCTION_BASE_URL)
     ).replace(/\/+$/, "");
-    this.fetchImpl = options.fetch ?? fetch;
+    // Workers' fetch throws "Illegal invocation" when it is called with a
+    // receiver other than the global object, so neither the global nor a
+    // passed-in fetch is called as a method of this client. The global is
+    // read per call, so a fetch that instrumentation installs after the
+    // client is built is the one used.
+    const customFetch = options.fetch;
+    this.fetchImpl = (input, init) => (customFetch ?? fetch)(input, init);
     this.baseHeaders = {
       "User-Agent": options.userAgent ?? SDK_USER_AGENT,
       Authorization: `Bearer ${this.apiKey}`,
     };
     this.release = normalizeRelease(
-      options.release ?? process.env.LEMMA_RELEASE,
+      options.release ?? readEnv(() => process.env.LEMMA_RELEASE),
     );
     this.logInitConfigOnce();
   }
@@ -1080,7 +1162,7 @@ export class Lemma {
     const payload = this.stampRelease(
       context.toPayload(this.projectId, startedAt, new Date()),
     );
-    const body = JSON.stringify(payload);
+    const body = payloadBody(payload);
     const url = `${this.baseUrl}${INGEST_PATH}`;
 
     let response: Response;
@@ -1153,6 +1235,13 @@ export class Lemma {
 
   trace(): TraceHandle;
   trace(options: TraceOptions | string): TraceHandle;
+  /**
+   * Run `fn` inside a trace and send the trace when it settles, then resolve
+   * with its result. When `fn` returns a plain, unlocked `ReadableStream` or
+   * a native async generator, this resolves at once with a wrapper of the
+   * same type, and the trace is sent once the wrapper is read to the end,
+   * cancelled, or fails.
+   */
   trace<T>(
     options: TraceOptions | string,
     fn: (trace: TraceContext) => T | Promise<T>,
@@ -1163,26 +1252,7 @@ export class Lemma {
   ): TraceHandle | Promise<T> {
     const traceOptions =
       typeof options === "string" ? { name: options } : options;
-    if (!fn) {
-      const handle = new TraceHandle(
-        traceOptions,
-        async (trace, startedAt, endedAt) => {
-          try {
-            await this.flushTraceAutomatic(trace, startedAt, endedAt);
-          } finally {
-            // Drop the handle once ended so long-lived clients don't retain
-            // every historical TraceHandle (and its spans/payloads) forever.
-            this.traces.delete(trace.id);
-          }
-        },
-      );
-      this.traces.set(handle.id, handle);
-      lemmaDebug("client", "trace handle created", {
-        traceId: handle.id,
-        name: traceOptions.name ?? "trace",
-      });
-      return handle;
-    }
+    if (!fn) return this.startTrace(traceOptions, AWAITED_DELIVERY);
     const context = new TraceContext(traceOptions);
     const startedAt = new Date();
     lemmaDebug("client", "trace started", {
@@ -1197,19 +1267,93 @@ export class Lemma {
       } catch (error) {
         // Only the agent's own failure belongs in this branch.
         context.fail(error);
-        await this.flushTraceAutomatic(context, startedAt, new Date());
+        await this.flushTraceAutomatic(
+          context,
+          startedAt,
+          new Date(),
+          AWAITED_DELIVERY,
+        );
         throw error;
       }
 
-      if (traceOptions.output === undefined) {
+      const held = holdTraceForStream(result, context, () =>
+        this.flushTraceAutomatic(
+          context,
+          startedAt,
+          new Date(),
+          BACKGROUND_DELIVERY,
+        ),
+      );
+      if (held) {
+        // Tracked from now, so a flush() called while the stream is still
+        // being read waits for its trace.
+        this.track(held.sent);
+        return held.stream;
+      }
+      if (!context.hasOutput) {
         context.output(result);
       }
       // Automatic delivery is outside the agent's try: a transport failure
       // must not be recorded as an agent failure. Fail-open so Lemma being
       // down cannot fail the caller's app; ingest() stays strict for retries.
-      await this.flushTraceAutomatic(context, startedAt, new Date());
+      await this.flushTraceAutomatic(
+        context,
+        startedAt,
+        new Date(),
+        AWAITED_DELIVERY,
+      );
       return result;
     })();
+  }
+
+  /**
+   * Wait until every trace this client has started sending is delivered or
+   * dropped, including each callback trace whose returned stream is still
+   * being read. Never rejects. A trace handle that hasn't been ended yet is
+   * not waited for.
+   *
+   * Pass it to the runtime so delivery outlives the response:
+   * `ctx.waitUntil(lemma.flush())` on Cloudflare Workers,
+   * `after(() => lemma.flush())` in Next.js. On AWS Lambda, await it before
+   * the handler returns.
+   */
+  async flush(): Promise<void> {
+    await Promise.allSettled(Array.from(this.pending));
+  }
+
+  private track<T>(promise: Promise<T>): Promise<T> {
+    this.pending.add(promise);
+    const forget = () => this.pending.delete(promise);
+    promise.then(forget, forget);
+    return promise;
+  }
+
+  /**
+   * A trace handle whose `end()` delivers within `budget`. A caller's
+   * `lemma.trace()` handle uses `AWAITED_DELIVERY`; `startBackgroundTrace()`
+   * uses `BACKGROUND_DELIVERY`.
+   *
+   * @internal
+   */
+  startTrace(options: TraceOptions, budget: DeliveryBudget): TraceHandle {
+    const handle = new TraceHandle(
+      options,
+      async (trace, startedAt, endedAt) => {
+        try {
+          await this.flushTraceAutomatic(trace, startedAt, endedAt, budget);
+        } finally {
+          // Drop the handle once ended so long-lived clients don't retain
+          // every historical TraceHandle (and its spans/payloads) forever.
+          this.traces.delete(trace.id);
+        }
+      },
+    );
+    this.traces.set(handle.id, handle);
+    lemmaDebug("client", "trace handle created", {
+      traceId: handle.id,
+      name: options.name ?? "trace",
+    });
+    return handle;
   }
 
   /**
@@ -1238,9 +1382,10 @@ export class Lemma {
       context,
       options.startedAt,
       options.endedAt ?? new Date(),
-      INGEST_STRICT_ATTEMPTS,
+      STRICT_DELIVERY,
     );
     if (failure) throw failure.error;
+    context.markPayloadFinal();
   }
 
   recordSpan(options: DetachedSpanOptions): SpanHandle | NoopSpanHandle {
@@ -1509,14 +1654,23 @@ export class Lemma {
     context: TraceContext,
     startedAt: Date,
     endedAt: Date,
+    budget: DeliveryBudget,
   ) {
-    const failure = await this.sendTrace(
-      context,
-      startedAt,
-      endedAt,
-      INGEST_MAX_ATTEMPTS,
-    );
+    const sending = this.sendTrace(context, startedAt, endedAt, budget);
+    // Built by now, and never resent, so a later change isn't delivered.
+    context.markPayloadFinal();
+    const failure = await sending;
     if (failure) reportDroppedTrace(context.id, failure.cause);
+  }
+
+  /** {@link Lemma.buildAndSend}, tracked so `flush()` waits for it. */
+  private sendTrace(
+    context: TraceContext,
+    startedAt: Date,
+    endedAt: Date,
+    budget: DeliveryBudget,
+  ): Promise<DeliveryFailure | undefined> {
+    return this.track(this.buildAndSend(context, startedAt, endedAt, budget));
   }
 
   /**
@@ -1524,18 +1678,18 @@ export class Lemma {
    * payload that cannot be built comes back as a failure, so strict and
    * automatic delivery handle it once.
    */
-  private async sendTrace(
+  private async buildAndSend(
     context: TraceContext,
     startedAt: Date,
     endedAt: Date,
-    maxAttempts: number,
+    budget: DeliveryBudget,
   ): Promise<DeliveryFailure | undefined> {
     const built = this.buildIngestBody(context, startedAt, endedAt);
     if (!built.ok) return built;
     const result = await deliver(
       (signal) => this.postIngest(built.body, signal),
       { traceId: context.id, projectId: this.projectId },
-      maxAttempts,
+      budget,
     );
     if (!result.ok) return result;
     // Debug-only checks; the trace is already stored, so a failure here
@@ -1563,7 +1717,7 @@ export class Lemma {
       const payload = this.stampRelease(
         context.toPayload(this.projectId, startedAt, endedAt),
       );
-      const body = JSON.stringify(payload);
+      const body = payloadBody(payload);
       lemmaDebug("client", "sending trace", {
         traceId: payload.trace.id,
         name: payload.trace.name,

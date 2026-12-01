@@ -1,8 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
-import { captureWarnings, withFakeTimers } from "../test-helpers";
+import { captureWarnings, timed, withFakeTimers } from "../test-helpers";
 import { Lemma, TraceContext } from "./client";
 import { disableDebugMode, enableDebugMode } from "./debug-mode";
-import { INGEST_MAX_ATTEMPTS, INGEST_REQUEST_TIMEOUT_MS } from "./delivery";
+import { langChain } from "./langchain";
+import { mastra } from "./mastra";
+import { openAIAgents } from "./openai-agents";
+import { vercelAI } from "./vercel-ai";
+import {
+  AWAITED_INGEST_TOTAL_TIMEOUT_MS,
+  INGEST_MAX_ATTEMPTS,
+  INGEST_REQUEST_TIMEOUT_MS,
+} from "./delivery";
 
 describe("automatic trace delivery", () => {
   function lemmaWith(fetchMock: unknown) {
@@ -90,6 +98,135 @@ describe("automatic trace delivery", () => {
     expect(signals[1]?.aborted).toBe(false);
     expect(warn).not.toHaveBeenCalled();
   });
+
+  it("returns the callback's result within the awaited ceiling while ingest hangs", async () => {
+    const warn = captureWarnings();
+    const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+    const lemma = lemmaWith(fetchMock);
+
+    const { result, elapsedMs } = await timed(() =>
+      lemma.trace("support-agent", async () => "ok"),
+    );
+
+    expect(result).toBe("ok");
+    expect(elapsedMs).toBeLessThanOrEqual(AWAITED_INGEST_TOTAL_TIMEOUT_MS);
+    expect(fetchMock).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("rethrows the callback's own error within the awaited ceiling while ingest hangs", async () => {
+    captureWarnings();
+    const lemma = lemmaWith(vi.fn(() => new Promise<Response>(() => {})));
+
+    const { result, elapsedMs } = await timed(() =>
+      lemma
+        .trace("support-agent", async () => {
+          throw new Error("agent failed");
+        })
+        .catch((error: unknown) => error),
+    );
+
+    expect(String(result)).toContain("agent failed");
+    expect(elapsedMs).toBeLessThanOrEqual(AWAITED_INGEST_TOTAL_TIMEOUT_MS);
+  });
+
+  it("returns an awaited trace handle end() within the awaited ceiling while ingest hangs", async () => {
+    captureWarnings();
+    const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+    const trace = lemmaWith(fetchMock).trace("support-agent");
+
+    const { elapsedMs } = await timed(() => trace.end({ output: "ok" }));
+
+    expect(fetchMock).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
+    expect(elapsedMs).toBeLessThanOrEqual(AWAITED_INGEST_TOTAL_TIMEOUT_MS);
+  });
+
+  it("keeps the awaited ceiling for a caller's handle that vercelAI() ends", async () => {
+    captureWarnings();
+    const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+    const trace = lemmaWith(fetchMock).trace("support-agent");
+    const integration = vercelAI({ trace });
+
+    const { elapsedMs } = await timed(async () => {
+      await integration.onEnd?.({ text: "hi" });
+      await integration.flush();
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
+    expect(elapsedMs).toBeLessThanOrEqual(AWAITED_INGEST_TOTAL_TIMEOUT_MS);
+  });
+
+  const settings = {
+    apiKey: "key",
+    projectId: "10000000-0000-0000-0000-000000000001",
+  };
+
+  it.each([
+    [
+      "OpenAI Agents",
+      async (fetch: typeof globalThis.fetch) => {
+        const processor = openAIAgents({ ...settings, fetch });
+        await processor.onTraceStart({ traceId: "trace_1", name: "agent" });
+        await processor.onTraceEnd({ traceId: "trace_1", name: "agent" });
+        await processor.forceFlush();
+      },
+    ],
+    [
+      "the Vercel AI SDK",
+      async (fetch: typeof globalThis.fetch) => {
+        const integration = vercelAI({ ...settings, fetch });
+        integration.onStart?.({
+          functionId: "agent",
+          model: { provider: "openai", modelId: "gpt-4o" },
+          prompt: "hi",
+        });
+        await integration.onEnd?.({ text: "hi" });
+        await integration.flush();
+      },
+    ],
+    [
+      "LangChain",
+      async (fetch: typeof globalThis.fetch) => {
+        const handler = langChain({ ...settings, fetch });
+        handler.handleChainStart({ id: ["chain"] }, { input: "hi" }, "run-1");
+        await handler.handleChainEnd({ output: "ok" }, "run-1");
+        await handler.flush();
+      },
+    ],
+    [
+      "Mastra",
+      async (fetch: typeof globalThis.fetch) => {
+        const exporter = mastra({ ...settings, fetch });
+        await exporter.exportTracingEvent({
+          type: "span_ended",
+          exportedSpan: {
+            id: "root",
+            traceId: "trace_1",
+            name: "agent",
+            type: "agent_run",
+            isRootSpan: true,
+            isEvent: false,
+            startTime: "2026-06-29T10:00:00.000Z",
+            endTime: "2026-06-29T10:00:00.100Z",
+          },
+        });
+        await exporter.flush();
+      },
+    ],
+  ])(
+    "keeps the background budget for a trace %s starts and ends",
+    async (_name, run) => {
+      captureWarnings();
+      const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+
+      const { elapsedMs } = await timed(() => run(fetchMock as typeof fetch));
+
+      expect(fetchMock).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
+      expect(elapsedMs).toBeGreaterThanOrEqual(
+        INGEST_MAX_ATTEMPTS * INGEST_REQUEST_TIMEOUT_MS,
+      );
+    },
+  );
 
   it("waits out a 429 Retry-After before resending", async () => {
     const fetchMock = vi

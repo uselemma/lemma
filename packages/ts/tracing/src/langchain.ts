@@ -3,9 +3,12 @@ import {
   type LemmaClientOptions,
   type SpanHandle,
   type SpanOptions,
+  startBackgroundTrace,
   type TraceHandle,
 } from "./client";
 import { describeError } from "./error-message";
+import { ensureLangChainAsyncContext } from "./langchain-context";
+import { IdleTraceSweeper, type IdleTraceOptions } from "./langchain-eviction";
 import { scheduleMacrotask } from "./schedule";
 import { toolResultError } from "./tool-result";
 import { pickGenerationModelIdentity, pickModelIdentity } from "./model";
@@ -30,7 +33,7 @@ type LLMResult = {
   llmOutput?: Record<string, unknown>;
 };
 
-export type LangChainIntegrationOptions = {
+export type LangChainIntegrationOptions = IdleTraceOptions & {
   lemma?: Lemma;
   apiKey?: LemmaClientOptions["apiKey"];
   projectId?: LemmaClientOptions["projectId"];
@@ -56,11 +59,6 @@ type StoredRun = {
   parentRunId?: string;
   /** True when this run created and owns the managed trace. */
   ownsTrace: boolean;
-  /**
-   * Owned LLM ended with tool_calls — keep the run stub so later tools /
-   * generations can nest, and defer finalize until a final answer or flush.
-   */
-  deferFinalize?: boolean;
 };
 
 type StoredTrace = {
@@ -518,19 +516,6 @@ function llmOutputMessages(result: LLMResult): unknown[] | undefined {
   return messages.length ? messages : undefined;
 }
 
-function hasToolCalls(output: unknown): boolean {
-  if (!output || typeof output !== "object") return false;
-  if (Array.isArray(output)) return output.some((item) => hasToolCalls(item));
-  const record = output as Record<string, unknown>;
-  if (Array.isArray(record.tool_calls) && record.tool_calls.length > 0) {
-    return true;
-  }
-  if (Array.isArray(record.toolCalls) && record.toolCalls.length > 0) {
-    return true;
-  }
-  return false;
-}
-
 function providerFromId(id: unknown): string | undefined {
   if (!Array.isArray(id)) return undefined;
   for (const part of id) {
@@ -703,13 +688,23 @@ export class LemmaLangChainCallbackHandler {
   ignore_chain = false;
   ignore_agent = false;
   ignore_retriever = false;
+  /**
+   * Callbacks only record in memory and schedule delivery, so LangChain runs
+   * them inline instead of on its process-wide callback queue (concurrency 1).
+   * A root's end callback has therefore run before `invoke()` resolves, and
+   * `flush()` sees its send.
+   */
+  readonly awaitHandlers = true;
   private lemma: Lemma | undefined;
   private readonly runs = new Map<RunId, StoredRun>();
   private readonly traces = new Map<string, StoredTrace>();
   private readonly pending = new Set<Promise<void>>();
+  private readonly idleTraces: IdleTraceSweeper;
 
   constructor(private readonly options: LangChainIntegrationOptions = {}) {
+    ensureLangChainAsyncContext();
     this.lemma = options.lemma;
+    this.idleTraces = new IdleTraceSweeper(options);
   }
 
   private getLemma() {
@@ -815,7 +810,7 @@ export class LemmaLangChainCallbackHandler {
     tags?: string[],
   ): { stored: StoredTrace; run: StoredRun } {
     const startedAt = new Date();
-    const handle = this.getLemma().trace({
+    const handle = startBackgroundTrace(this.getLemma(), {
       name,
       input: rootTraceInput(input),
       metadata: {
@@ -928,8 +923,12 @@ export class LemmaLangChainCallbackHandler {
   }
 
   private async finalizeTrace(owningTraceId: string, stored: StoredTrace) {
-    this.traces.delete(owningTraceId);
-    this.forgetTraceRuns(owningTraceId);
+    // A caller can reuse a root runId (config.runId) before this trace's
+    // delayed send runs; the newer trace then owns the key and its runs.
+    if (this.traces.get(owningTraceId) === stored) {
+      this.traces.delete(owningTraceId);
+      this.forgetTraceRuns(owningTraceId);
+    }
     if (stored.ended) return;
     stored.ended = true;
 
@@ -941,43 +940,42 @@ export class LemmaLangChainCallbackHandler {
       durationMs: durationMs(startedAt, endedAt),
     };
 
-    if (stored.rootError) {
-      stored.handle.fail(stored.rootError);
-      const promise = stored.handle.end(timing);
-      this.trackPending(promise);
-      await promise;
-      return;
-    }
-
-    if (stored.rootOutput === undefined) {
-      const promise = stored.handle.end(timing);
-      this.trackPending(promise);
-      await promise;
-      return;
-    }
-
-    const promise = stored.handle.end({
-      output: stored.rootOutput,
-      ...timing,
-    });
-    this.trackPending(promise);
-    await promise;
+    if (stored.rootError) stored.handle.fail(stored.rootError);
+    const output = stored.rootError ? undefined : stored.rootOutput;
+    // Tracked so a flush or shutdown that overlaps this one waits for it.
+    const sent = stored.handle.end(
+      output === undefined ? timing : { output, ...timing },
+    );
+    this.trackPending(sent);
+    await sent;
   }
 
-  private maybeFinalizeOwner(run: StoredRun, endedAt: Date) {
+  /** Send the partial trace of each root idle past `openTraceTtlMs`, and forget it. */
+  private evictIdleTraces() {
+    this.idleTraces.sweep(
+      this.traces,
+      this.runs.values(),
+      (rootRunId, stored) => {
+        void this.finalizeTrace(rootRunId, stored);
+      },
+    );
+  }
+
+  /**
+   * Send an owner's trace on a later macrotask and track it in `pending`.
+   * Callbacks never await delivery, and recordResult(invoke return) can still
+   * stamp usage onto generations whose callback event omitted it.
+   */
+  private maybeFinalizeOwner(run: StoredRun) {
     if (!run.ownsTrace) return;
     const stored = this.traces.get(run.owningTraceId);
     if (!stored || stored.ended) return;
-    this.noteBounds(stored, run.startedAt, endedAt);
-    // Delay the HTTP send so recordResult(invoke return) can stamp usage
-    // onto generations whose callback event omitted it.
     const promise = new Promise<void>((resolve, reject) => {
       scheduleMacrotask(() => {
         this.finalizeTrace(run.owningTraceId, stored).then(resolve, reject);
       });
     });
     this.trackPending(promise);
-    return promise;
   }
 
   /**
@@ -1007,6 +1005,7 @@ export class LemmaLangChainCallbackHandler {
     runType?: string,
     name?: string,
   ) {
+    this.evictIdleTraces();
     const startedAt = new Date();
     const chainName = name ?? serializedName(serialized, "langchain-chain");
 
@@ -1065,7 +1064,7 @@ export class LemmaLangChainCallbackHandler {
     });
   }
 
-  async handleChainEnd(outputs: unknown, runId: RunId) {
+  handleChainEnd(outputs: unknown, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1085,12 +1084,10 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    if (run.ownsTrace && stored) {
-      await this.finalizeTrace(run.owningTraceId, stored);
-    }
+    this.maybeFinalizeOwner(run);
   }
 
-  async handleChainError(error: unknown, runId: RunId) {
+  handleChainError(error: unknown, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1112,9 +1109,7 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    if (run.ownsTrace && stored) {
-      await this.finalizeTrace(run.owningTraceId, stored);
-    }
+    this.maybeFinalizeOwner(run);
   }
 
   handleLLMStart(
@@ -1127,6 +1122,7 @@ export class LemmaLangChainCallbackHandler {
     metadata?: Record<string, unknown>,
     _runName?: string,
   ) {
+    this.evictIdleTraces();
     const startedAt = new Date();
     const attachment = this.resolveAttachment(runId, parentRunId, () =>
       this.createOwnedTrace(
@@ -1185,6 +1181,7 @@ export class LemmaLangChainCallbackHandler {
     metadata?: Record<string, unknown>,
     _runName?: string,
   ) {
+    this.evictIdleTraces();
     const startedAt = new Date();
     const flatMessages = messages.flat();
     const normalized = normalizeMessages(flatMessages);
@@ -1235,27 +1232,13 @@ export class LemmaLangChainCallbackHandler {
     });
   }
 
-  private deferredOwnerFor(owningTraceId: string): StoredRun | undefined {
-    for (const run of this.runs.values()) {
-      if (
-        run.ownsTrace &&
-        run.deferFinalize &&
-        run.owningTraceId === owningTraceId
-      ) {
-        return run;
-      }
-    }
-    return undefined;
-  }
-
-  async handleLLMEnd(output: LLMResult, runId: RunId) {
+  handleLLMEnd(output: LLMResult, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run?.handle) return;
     const endedAt = new Date();
     const structured = llmStructuredOutput(output);
     const outputMessages = llmOutputMessages(output);
     const softError = toolResultError(structured);
-    const awaitingTools = !softError && hasToolCalls(structured);
 
     const model = pickGenerationModelIdentity(output);
     this.endStoredRun(run, {
@@ -1281,42 +1264,11 @@ export class LemmaLangChainCallbackHandler {
       }
     }
 
-    if (awaitingTools) {
-      // Keep the run stub so tool/follow-up generation callbacks can nest
-      // under this generation (whether or not this run owns the root trace).
-      if (run.ownsTrace) run.deferFinalize = true;
-      return;
-    }
-
     this.runs.delete(runId);
-
-    if (run.ownsTrace) {
-      void this.maybeFinalizeOwner(run, endedAt);
-      return;
-    }
-
-    // Final answer generation under a deferred owned LLM — close that root.
-    const deferred = this.deferredOwnerFor(run.owningTraceId);
-    if (deferred) {
-      this.runs.delete(deferred.rootRunId);
-      void this.maybeFinalizeOwner(deferred, endedAt);
-    }
+    this.maybeFinalizeOwner(run);
   }
 
-  private async finalizeDeferredOwner(
-    owningTraceId: string,
-    endedAt: Date,
-    rootError?: string,
-  ) {
-    const deferred = this.deferredOwnerFor(owningTraceId);
-    if (!deferred) return;
-    const stored = this.storedTrace(deferred.owningTraceId);
-    if (stored && rootError) this.noteRootError(stored, rootError);
-    this.runs.delete(deferred.rootRunId);
-    void this.maybeFinalizeOwner(deferred, endedAt);
-  }
-
-  async handleLLMError(error: unknown, runId: RunId) {
+  handleLLMError(error: unknown, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1336,11 +1288,7 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    if (run.ownsTrace) {
-      void this.maybeFinalizeOwner(run, endedAt);
-      return;
-    }
-    void this.finalizeDeferredOwner(run.owningTraceId, endedAt, message);
+    this.maybeFinalizeOwner(run);
   }
 
   handleToolStart(
@@ -1353,6 +1301,7 @@ export class LemmaLangChainCallbackHandler {
     _runName?: string,
     _toolCallId?: string,
   ) {
+    this.evictIdleTraces();
     const startedAt = new Date();
     const attachment = this.resolveAttachment(runId, parentRunId, () =>
       this.createOwnedTrace(
@@ -1393,7 +1342,7 @@ export class LemmaLangChainCallbackHandler {
     });
   }
 
-  async handleToolEnd(output: unknown, runId: RunId) {
+  handleToolEnd(output: unknown, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1424,10 +1373,10 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    void this.maybeFinalizeOwner(run, endedAt);
+    this.maybeFinalizeOwner(run);
   }
 
-  async handleToolError(error: unknown, runId: RunId) {
+  handleToolError(error: unknown, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1447,11 +1396,7 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    if (run.ownsTrace) {
-      void this.maybeFinalizeOwner(run, endedAt);
-      return;
-    }
-    void this.finalizeDeferredOwner(run.owningTraceId, endedAt, message);
+    this.maybeFinalizeOwner(run);
   }
 
   handleRetrieverStart(
@@ -1463,6 +1408,7 @@ export class LemmaLangChainCallbackHandler {
     metadata?: Record<string, unknown>,
     _name?: string,
   ) {
+    this.evictIdleTraces();
     const startedAt = new Date();
     const attachment = this.resolveAttachment(runId, parentRunId, () =>
       this.createOwnedTrace(
@@ -1501,7 +1447,7 @@ export class LemmaLangChainCallbackHandler {
     });
   }
 
-  async handleRetrieverEnd(documents: unknown[], runId: RunId) {
+  handleRetrieverEnd(documents: unknown[], runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1519,10 +1465,10 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    void this.maybeFinalizeOwner(run, endedAt);
+    this.maybeFinalizeOwner(run);
   }
 
-  async handleRetrieverError(error: unknown, runId: RunId) {
+  handleRetrieverError(error: unknown, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1542,22 +1488,26 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    void this.maybeFinalizeOwner(run, endedAt);
+    this.maybeFinalizeOwner(run);
   }
 
-  /** Send completed traces and await ingest delivery. */
+  /**
+   * Await delivery of every trace whose root run already ended. One handler
+   * serves every concurrent run, so a trace whose root is still running stays
+   * open; `shutdown()` sends those.
+   */
   async flush(): Promise<void> {
+    await Promise.all(this.pending);
+  }
+
+  /** Finalize and send every trace, open ones included, and reset state. */
+  async shutdown(): Promise<void> {
     await Promise.all([
       ...Array.from(this.traces.entries(), ([id, stored]) =>
         this.finalizeTrace(id, stored),
       ),
       ...Array.from(this.pending),
     ]);
-  }
-
-  /** Finalize open traces and reset integration state. */
-  async shutdown(): Promise<void> {
-    await this.flush();
     this.runs.clear();
     this.traces.clear();
   }

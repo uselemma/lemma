@@ -27,6 +27,46 @@ export async function withFakeTimers<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
+/** The result of `run` on fake timers, and the fake milliseconds it took. */
+export function timed<T>(run: () => Promise<T>) {
+  return withFakeTimers(async () => {
+    const startedAt = Date.now();
+    const result = await run();
+    return { result, elapsedMs: Date.now() - startedAt };
+  });
+}
+
+/** A promise the test resolves by hand, to hold a mocked request open. */
+export function gate() {
+  let open!: () => void;
+  const opened = new Promise<void>((resolve) => {
+    open = resolve;
+  });
+  return { opened, open };
+}
+
+/** True when `promise` settles within `ms` of real time. */
+export async function settlesWithin(
+  promise: Promise<unknown>,
+  ms: number,
+): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<false>((resolve) => {
+    timer = setTimeout(() => resolve(false), ms);
+  });
+  try {
+    return await Promise.race([
+      promise.then(
+        () => true,
+        () => true,
+      ),
+      timeout,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 /** Silence and capture the SDK's console warnings for one test. */
 export function captureWarnings() {
   return vi.spyOn(console, "warn").mockImplementation(() => {});
