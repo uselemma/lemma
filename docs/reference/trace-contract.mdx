@@ -126,7 +126,7 @@ The TypeScript SDK also sends binary data, such as an image passed to a model, a
 - An `ArrayBuffer` or `SharedArrayBuffer`
 - A `Blob`
 
-The TypeScript SDK cuts a string longer than 65,536 characters to its first 65,536 and appends `…[truncated N chars]`, where `N` is the number of characters it dropped. One huge field then can’t push the trace past ingest’s size limit.
+The TypeScript SDK also caps each string at 65,536 UTF-16 code units, about 64 KB, so one huge field can’t push the trace past ingest’s size limit. It keeps the start of a longer string and appends `…[truncated N chars]`, where `N` is the number of code units it dropped. A long string that holds JSON text, such as a serialized attribute, is no longer valid JSON once cut.
 
 ### Delivery and retries
 
