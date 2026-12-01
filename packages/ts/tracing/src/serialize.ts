@@ -1,0 +1,94 @@
+/**
+ * JSON text for trace content. A value `JSON.stringify` rejects (a BigInt, a
+ * reference cycle, or an object whose `toJSON` or getter throws) becomes
+ * `"[unserializable: <type>]"`, so one bad value never drops the trace.
+ * Every other value serializes as `JSON.stringify` writes it.
+ */
+export function stringifyTraceJson(value: unknown): string | undefined {
+  return JSON.stringify(toJsonSafe(value, "", []));
+}
+
+function unserializable(value: unknown): string {
+  return `[unserializable: ${typeName(value)}]`;
+}
+
+function typeName(value: unknown): string {
+  try {
+    const name = (value as { constructor?: { name?: unknown } }).constructor
+      ?.name;
+    return typeof name === "string" && name ? name : "Object";
+  } catch {
+    return "Object";
+  }
+}
+
+/**
+ * `value` as plain JSON data, with each rejected value replaced, so the
+ * final `JSON.stringify` runs no user code.
+ */
+function toJsonSafe(value: unknown, key: string, ancestors: object[]): unknown {
+  let json: unknown;
+  try {
+    json = toJsonValue(value, key);
+  } catch {
+    return unserializable(value);
+  }
+  if (typeof json === "bigint") return unserializable(json);
+  if (typeof json === "function" || typeof json === "symbol") return undefined;
+  if (json === null || typeof json !== "object") return json;
+  if (ancestors.includes(json)) return unserializable(json);
+  ancestors.push(json);
+  try {
+    return childrenToJsonSafe(json, ancestors);
+  } catch {
+    return unserializable(json);
+  } finally {
+    ancestors.pop();
+  }
+}
+
+/**
+ * What `JSON.stringify` writes in place of `value`: the result of its
+ * `toJSON(key)`, and a boxed primitive's own value.
+ */
+function toJsonValue(value: unknown, key: string): unknown {
+  if (
+    value === null ||
+    (typeof value !== "object" &&
+      typeof value !== "function" &&
+      typeof value !== "bigint")
+  ) {
+    return value;
+  }
+  const toJSON = (value as { toJSON?: unknown }).toJSON;
+  const json = typeof toJSON === "function" ? toJSON.call(value, key) : value;
+  if (
+    json instanceof Number ||
+    json instanceof String ||
+    json instanceof Boolean ||
+    json instanceof BigInt
+  ) {
+    return json.valueOf();
+  }
+  return json;
+}
+
+function childrenToJsonSafe(json: object, ancestors: object[]): unknown {
+  if (Array.isArray(json)) {
+    const items: unknown[] = [];
+    for (let index = 0; index < json.length; index += 1) {
+      items.push(toJsonSafe(json[index], String(index), ancestors));
+    }
+    return items;
+  }
+  // No prototype, so an own "__proto__" key stays a plain property.
+  const result: Record<string, unknown> = Object.create(null);
+  for (const name of Object.keys(json)) {
+    result[name] = toJsonSafe(
+      (json as Record<string, unknown>)[name],
+      name,
+      ancestors,
+    );
+  }
+  return result;
+}

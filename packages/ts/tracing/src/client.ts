@@ -31,6 +31,7 @@ import { reportDroppedTrace } from "./dropped-traces";
 import { readEnv } from "./env";
 import { describeError, failureMessage } from "./error-message";
 import { normalizeRelease } from "./release";
+import { stringifyTraceJson } from "./serialize";
 import {
   attachResultUsage,
   normalizeTokenUsage,
@@ -317,11 +318,7 @@ function serializeAttribute(value: unknown): unknown {
     typeof value === "boolean"
   )
     return value;
-  try {
-    return JSON.stringify(value);
-  } catch {
-    return String(value);
-  }
+  return stringifyTraceJson(value);
 }
 
 function addDefined(
@@ -1592,7 +1589,8 @@ export class Lemma {
       const payload = this.stampRelease(
         context.toPayload(this.projectId, startedAt, endedAt),
       );
-      const body = JSON.stringify(payload);
+      const body = stringifyTraceJson(payload);
+      if (body === undefined) throw new Error("trace payload is empty");
       lemmaDebug("client", "sending trace", {
         traceId: payload.trace.id,
         name: payload.trace.name,
