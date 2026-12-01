@@ -81,6 +81,22 @@ uv build --package uselemma-tracing
 `test_*_framework.py` can `ainvoke` / `Runner.run` a real chain. The scripted
 `test_langchain.py` cases only replay callback events.
 
+CI runs the suite on the Python versions in `.github/workflows/tracing-sdk.yml`
+from the workspace lock, and on 3.9, the package's declared floor, from the
+package's own metadata (the lock needs 3.10+). To run the floor locally:
+
+```bash
+uv venv --no-project --python 3.9 .venv-floor
+uv pip install --python .venv-floor/bin/python "packages/py/tracing[dev]"
+.venv-floor/bin/python -m pytest packages/py/tracing/tests
+```
+
+Keep runtime expressions 3.9-compatible: `X | Y` is safe only in
+annotations of a module with `from __future__ import annotations`; write a
+runtime union as `Optional[...]` / `Union[...]` or an `isinstance` tuple.
+Framework test modules that need Python 3.10+ are listed in `collect_ignore` in
+`packages/py/tracing/tests/conftest.py`.
+
 Setup command:
 
 ```bash
