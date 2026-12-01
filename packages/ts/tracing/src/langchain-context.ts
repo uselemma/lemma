@@ -1,9 +1,11 @@
 /**
  * LangChain hands a parent run's callbacks to calls that don't pass `config`
- * (a model call inside a LangGraph node) through an AsyncLocalStorage it reads
- * from this global. `@langchain/langgraph`'s Node entry installs one; its
- * `browser` entry, which Workers and edge bundlers resolve, does not, so those
- * calls run without callbacks and are never traced.
+ * (a model call inside a chain step or a LangGraph node) through an
+ * AsyncLocalStorage it reads from this global. LangChain installs it only from
+ * `@langchain/core/context`, the `langchain` package and LangGraph's Node
+ * entry, so plain `@langchain/core` and LangGraph's `browser` entry (what
+ * Workers and edge bundlers resolve) run those calls without callbacks, and
+ * they are never traced.
  */
 const LANGCHAIN_ASYNC_LOCAL_STORAGE = Symbol.for(
   "ls:tracing_async_local_storage",
@@ -11,28 +13,21 @@ const LANGCHAIN_ASYNC_LOCAL_STORAGE = Symbol.for(
 
 type AsyncLocalStorageClass = new () => unknown;
 
-type RuntimeGlobals = {
-  AsyncLocalStorage?: unknown;
-  process?: { getBuiltinModule?: (id: string) => unknown };
-};
-
 /**
- * Edge runtimes expose `AsyncLocalStorage` as a global; Node and Workers with
- * `nodejs_compat` expose it through `process.getBuiltinModule`, which avoids a
- * static `node:async_hooks` import that browser bundles can't resolve.
+ * Edge runtimes expose `AsyncLocalStorage` as a global. Node 20.16+/22.3+ and
+ * Workers with `nodejs_compat` (compatibility date 2024-09-23 or later) expose
+ * it through `process.getBuiltinModule`, which avoids a static
+ * `node:async_hooks` import that browser bundles can't resolve.
  */
-function asyncLocalStorageClass(): AsyncLocalStorageClass | undefined {
-  const runtime = globalThis as RuntimeGlobals;
-  if (typeof runtime.AsyncLocalStorage === "function") {
-    return runtime.AsyncLocalStorage as AsyncLocalStorageClass;
-  }
-  const asyncHooks = runtime.process?.getBuiltinModule?.(
-    "node:async_hooks",
-  ) as { AsyncLocalStorage?: unknown } | undefined;
-  return typeof asyncHooks?.AsyncLocalStorage === "function"
-    ? (asyncHooks.AsyncLocalStorage as AsyncLocalStorageClass)
-    : undefined;
-}
+type RuntimeGlobals = {
+  [LANGCHAIN_ASYNC_LOCAL_STORAGE]?: unknown;
+  AsyncLocalStorage?: AsyncLocalStorageClass;
+  process?: {
+    getBuiltinModule?: (
+      id: "node:async_hooks",
+    ) => { AsyncLocalStorage?: AsyncLocalStorageClass } | undefined;
+  };
+};
 
 /**
  * Install LangChain's AsyncLocalStorage when the runtime has one and nothing
@@ -40,8 +35,10 @@ function asyncLocalStorageClass(): AsyncLocalStorageClass | undefined {
  * `initializeGlobalInstance` does.
  */
 export function ensureLangChainAsyncContext(): void {
-  const globals = globalThis as Record<symbol, unknown>;
-  if (globals[LANGCHAIN_ASYNC_LOCAL_STORAGE] !== undefined) return;
-  const Storage = asyncLocalStorageClass();
-  if (Storage) globals[LANGCHAIN_ASYNC_LOCAL_STORAGE] = new Storage();
+  const runtime = globalThis as RuntimeGlobals;
+  if (runtime[LANGCHAIN_ASYNC_LOCAL_STORAGE] !== undefined) return;
+  const Storage =
+    runtime.AsyncLocalStorage ??
+    runtime.process?.getBuiltinModule?.("node:async_hooks")?.AsyncLocalStorage;
+  if (Storage) runtime[LANGCHAIN_ASYNC_LOCAL_STORAGE] = new Storage();
 }

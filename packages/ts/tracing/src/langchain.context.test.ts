@@ -1,10 +1,11 @@
 /**
- * LangGraph's `browser` entry (what Workers and edge bundlers resolve) never
- * installs LangChain's AsyncLocalStorage. Drive that entry in Node with the
- * storage removed, as it is in those bundles.
+ * LangChain installs its AsyncLocalStorage only from some entries; plain
+ * `@langchain/core` and LangGraph's `browser` entry (what Workers and edge
+ * bundlers resolve) run without it. These tests start without the storage.
  */
 import { AsyncLocalStorage } from "node:async_hooks";
 import { HumanMessage } from "@langchain/core/messages";
+import { RunnableLambda } from "@langchain/core/runnables";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
 import {
   END,
@@ -12,34 +13,40 @@ import {
   START,
   StateGraph,
 } from "@langchain/langgraph/web";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ingestFetchMock, jsonBody, LEMMA_PROJECT_ID } from "../test-helpers";
-import { langGraph } from "./langchain";
+import { langChain, langGraph } from "./langchain";
 import { ensureLangChainAsyncContext } from "./langchain-context";
 
 const STORAGE_KEY = Symbol.for("ls:tracing_async_local_storage");
 const globals = globalThis as unknown as Record<symbol, unknown>;
 
-describe("LangChain async context on browser-condition bundles", () => {
-  let installedByLangChain: unknown;
+type SentSpan = { id: string; name: string; type: string; parent_id?: string };
+
+function credentials(fetchMock: ReturnType<typeof ingestFetchMock>) {
+  return {
+    apiKey: "key",
+    projectId: LEMMA_PROJECT_ID,
+    fetch: fetchMock as typeof fetch,
+  };
+}
+
+describe("LangChain async context", () => {
+  let previous: unknown;
 
   beforeEach(() => {
-    installedByLangChain = globals[STORAGE_KEY];
+    previous = globals[STORAGE_KEY];
     delete globals[STORAGE_KEY];
   });
 
   afterEach(() => {
-    globals[STORAGE_KEY] = installedByLangChain;
+    vi.unstubAllGlobals();
+    globals[STORAGE_KEY] = previous;
   });
 
-  it("traces a model call inside a graph node that doesn't pass config", async () => {
+  it("traces a model call inside a LangGraph browser-entry node that doesn't pass config", async () => {
     const fetchMock = ingestFetchMock();
-    const h = langGraph({
-      apiKey: "key",
-      projectId: LEMMA_PROJECT_ID,
-      fetch: fetchMock as typeof fetch,
-      agentName: "support-graph",
-    });
+    const h = langGraph(credentials(fetchMock));
     const model = new FakeListChatModel({ responses: ["graph hello"] });
     const graph = new StateGraph(MessagesAnnotation)
       .addNode("agent", async (state) => ({
@@ -55,12 +62,45 @@ describe("LangChain async context on browser-condition bundles", () => {
     );
     await h.flush();
 
-    const spans: { id: string; name: string; type: string; parent_id?: string }[] =
-      jsonBody(fetchMock.mock.calls[0]).trace.spans;
+    const spans: SentSpan[] = jsonBody(fetchMock.mock.calls[0]).trace.spans;
     const agent = spans.find((span) => span.name === "agent");
     const generation = spans.find((span) => span.type === "generation");
-    expect(generation).toBeDefined();
+    expect(agent).toBeDefined();
     expect(generation?.parent_id).toBe(agent?.id);
+  });
+
+  it("traces a model call inside a chain step that doesn't pass config", async () => {
+    const fetchMock = ingestFetchMock();
+    const h = langChain(credentials(fetchMock));
+    const model = new FakeListChatModel({ responses: ["hello"] });
+    const chain = RunnableLambda.from(async (input: string) => {
+      const reply = await model.invoke([new HumanMessage(input)]);
+      return reply.content;
+    });
+
+    await chain.invoke("hi", { callbacks: [h] });
+    await h.flush();
+
+    const spans: SentSpan[] = jsonBody(fetchMock.mock.calls[0]).trace.spans;
+    expect(spans.map((span) => span.type)).toEqual(["generation"]);
+  });
+
+  it("uses an edge runtime's global AsyncLocalStorage", () => {
+    vi.stubGlobal("AsyncLocalStorage", AsyncLocalStorage);
+    const getBuiltinModule = vi.spyOn(process, "getBuiltinModule");
+
+    ensureLangChainAsyncContext();
+
+    expect(globals[STORAGE_KEY]).toBeInstanceOf(AsyncLocalStorage);
+    expect(getBuiltinModule).not.toHaveBeenCalled();
+  });
+
+  it("installs nothing when the runtime has no AsyncLocalStorage", () => {
+    vi.spyOn(process, "getBuiltinModule").mockReturnValue(undefined as never);
+
+    expect(() => ensureLangChainAsyncContext()).not.toThrow();
+
+    expect(globals[STORAGE_KEY]).toBeUndefined();
   });
 
   it("keeps an AsyncLocalStorage that is already installed", () => {
