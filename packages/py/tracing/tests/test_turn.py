@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import itertools
 import json
 from datetime import datetime, timezone
 
@@ -11,9 +12,13 @@ from uselemma_tracing.turn import apply_turn_journal
 PROJECT_ID = "10000000-0000-0000-0000-000000000001"
 
 
-def _host(calls, status=201):
+def _host(calls, *statuses):
+    """A host whose sends get ``statuses`` in order, then 201."""
+    replies = itertools.chain(statuses, itertools.repeat(201))
+
     def transport(_url, _headers, body):
         calls.append(json.loads(body.decode()))
+        status = next(replies)
         return status, "nope" if status != 201 else "{}"
 
     return Lemma(api_key="key", project_id=PROJECT_ID, transport=transport)
@@ -177,10 +182,43 @@ def test_unclean_child_exit_allows_incomplete_tools_and_host_error():
 
 
 def test_turn_end_stays_strict():
-    host = _host([], status=503)
+    host = _host([], 503)
     turn = host.start_turn("agent-turn")
     with pytest.raises(RuntimeError, match="failed to ingest trace"):
         turn.end(output="ok")
+
+
+def test_turn_end_resends_the_same_payload_after_a_failed_send():
+    calls = []
+    host = _host(calls, 503, 201)
+    turn = host.start_turn("agent-turn", started_at="2026-09-03T00:00:00.000Z")
+    turn.record_tool(name="lookup", id="tool-1", output="found")
+
+    with pytest.raises(RuntimeError, match="failed to ingest trace"):
+        turn.end(output="ok")
+    turn.end()
+    turn.end()
+
+    assert len(calls) == 2
+    first, retry = (call["trace"] for call in calls)
+    assert retry == first
+    assert retry["output"] == "ok"
+    assert [span["id"] for span in retry["spans"]] == ["tool-1"]
+
+
+def test_turn_end_retry_uses_a_new_ended_at_when_given_one():
+    calls = []
+    host = _host(calls, 503, 201)
+    turn = host.start_turn("agent-turn", started_at="2026-09-03T00:00:00.000Z")
+
+    with pytest.raises(RuntimeError, match="failed to ingest trace"):
+        turn.end(ended_at="2026-09-03T00:00:01.000Z")
+    turn.end(ended_at="2026-09-03T00:00:02.000Z")
+
+    assert [call["trace"]["ended_at"] for call in calls] == [
+        "2026-09-03T00:00:01Z",
+        "2026-09-03T00:00:02Z",
+    ]
 
 
 def test_turn_handle_extends_trace_handle():

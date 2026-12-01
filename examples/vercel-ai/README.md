@@ -30,15 +30,13 @@ try {
       integrations: [lemmaTelemetry],
     },
   });
-  await lemmaTelemetry.flush();
   return result.text;
-} catch (error) {
-  await lemmaTelemetry.fail(error);
-  throw error;
+} finally {
+  await lemmaTelemetry.flush();
 }
 ```
 
-Create one `vercelAI()` per `generateText` call. Call `flush()` in short-lived CLIs. Mark thrown `generateText` errors with `fail()`.
+Create one `vercelAI()` per turn here, because its `metadata` carries that turn's `threadId` / `userId`. Call `flush()` in short-lived CLIs. AI SDK v7 reports a thrown `generateText` error to the integration, which sends the trace as failed.
 
 ## Trace shape
 
