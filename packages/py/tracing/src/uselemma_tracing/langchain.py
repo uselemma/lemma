@@ -623,9 +623,8 @@ def llm_token_usage(response: Any) -> dict[str, int | float] | None:
 def _locked(callback: Callable[..., None]) -> Callable[..., None]:
     """Run a handler callback under the handler's lock, then deliver the traces
     it finished once the lock is released, so a send never holds up another
-    thread's callback.
-
-    ``_locked`` methods must not call each other.
+    thread's callback. A callback re-entered on the same thread leaves its
+    traces for the outermost call to deliver.
     """
 
     @functools.wraps(callback)
@@ -633,10 +632,13 @@ def _locked(callback: Callable[..., None]) -> Callable[..., None]:
         finished: list[tuple[TraceContext, datetime, datetime]] = []
         try:
             with self._lock:
+                self._depth += 1
                 try:
                     callback(self, *args, **kwargs)
                 finally:
-                    finished, self._finished = self._finished, []
+                    self._depth -= 1
+                    if self._depth == 0:
+                        finished, self._finished = self._finished, []
         finally:
             for context, started_at, ended_at in finished:
                 self.lemma._deliver_automatic_without_blocking_loop(
@@ -707,9 +709,12 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         self.eviction_interval = coerce_interval(eviction_interval)
         # LangChain calls one handler from many threads: requests that share
         # it, and the parallel branches of a sync run. Callbacks change this
-        # state only under the lock. It is not reentrant, so a nested
-        # ``_locked`` call deadlocks instead of delivering while it is held.
-        self._lock = threading.Lock()
+        # state only under the lock. It is reentrant because the cycle
+        # collector can close an abandoned stream generator on a thread that
+        # holds it, and LangChain then calls on_chain_error on that thread.
+        self._lock = threading.RLock()
+        # ``_locked`` calls in progress on the thread that holds the lock.
+        self._depth = 0
         self._last_eviction: datetime | None = None
         self._runs: dict[str, StoredRun] = {}
         self._traces: dict[str, _StoredTrace] = {}

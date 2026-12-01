@@ -1574,7 +1574,7 @@ def test_a_delivery_does_not_block_other_threads_callbacks():
 
     def transport(_url, _headers, _body):
         sending.set()
-        release.wait(timeout=5)
+        release.wait()
         return 201, "{}"
 
     handler = langchain(api_key="key", project_id=PROJECT_ID, transport=transport)
@@ -1585,19 +1585,65 @@ def test_a_delivery_does_not_block_other_threads_callbacks():
 
     delivering = threading.Thread(target=finish_a_trace, daemon=True)
     delivering.start()
-    assert sending.wait(timeout=5)
-    other = threading.Thread(
-        target=handler.on_chain_start,
-        args=({"name": "second"}, "hi"),
-        kwargs={"run_id": "second"},
-        daemon=True,
-    )
-    other.start()
-    other.join(timeout=2)
-    callback_finished_during_delivery = not other.is_alive()
-    release.set()
+    try:
+        assert sending.wait(timeout=5)
+        other = threading.Thread(
+            target=handler.on_chain_start,
+            args=({"name": "second"}, "hi"),
+            kwargs={"run_id": "second"},
+            daemon=True,
+        )
+        other.start()
+        other.join(timeout=2)
+        callback_finished_during_delivery = not other.is_alive()
+    finally:
+        release.set()
     delivering.join(timeout=10)
     other.join(timeout=10)
 
     assert callback_finished_during_delivery
     assert not delivering.is_alive() and not other.is_alive()
+
+
+def test_a_callback_reentered_on_its_thread_delivers_after_the_lock_is_released():
+    calls, lock_free_while_sending = [], []
+
+    def lock_is_free():
+        acquired = handler._lock.acquire(timeout=1)
+        if acquired:
+            handler._lock.release()
+        return acquired
+
+    def transport(_url, _headers, body):
+        prober = threading.Thread(
+            target=lambda: lock_free_while_sending.append(lock_is_free()), daemon=True
+        )
+        prober.start()
+        prober.join(timeout=5)
+        calls.append(json.loads(body.decode()))
+        return 201, "{}"
+
+    def include_span(name):
+        # Stands in for the cycle collector closing an abandoned stream
+        # generator while this thread holds the lock.
+        if name == "reenter":
+            handler.on_chain_end({"output": "ok"}, run_id="first")
+        return True
+
+    handler = langchain(
+        api_key="key", project_id=PROJECT_ID, transport=transport, include_span=include_span
+    )
+    handler.on_chain_start({"name": "first"}, "hi", run_id="first")
+    handler.on_chain_start({"name": "live"}, "hi", run_id="live")
+    reentering = threading.Thread(
+        target=handler.on_chain_start,
+        args=({"name": "reenter"}, "hi"),
+        kwargs={"run_id": "child", "parent_run_id": "live"},
+        daemon=True,
+    )
+    reentering.start()
+    reentering.join(timeout=10)
+
+    assert not reentering.is_alive()
+    assert [call["trace"]["name"] for call in calls] == ["first"]
+    assert lock_free_while_sending == [True]
