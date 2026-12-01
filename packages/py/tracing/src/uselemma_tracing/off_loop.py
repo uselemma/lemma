@@ -4,8 +4,8 @@ Automatic delivery blocks on the transport and on retry backoff. Delivery its
 caller does not wait for goes to the fire-and-forget pool: from a sync hook that
 an async framework calls on its loop thread, and from an ``async_trace``
 cancelled while its callback runs. Otherwise ``async_trace`` awaits delivery on
-the awaited pool. An async flush waits for the fire-and-forget pool on the
-event loop.
+the awaited pool, and OpenAI Agents' ``run_sync`` waits for it there with a
+deadline. An async flush waits for the fire-and-forget pool on the event loop.
 """
 
 from __future__ import annotations
@@ -35,8 +35,8 @@ OFF_LOOP_MAX_BACKLOG = 1_000
 # Awaited-delivery worker threads, sized like asyncio's default executor. The
 # pool is the SDK's own: the default executor also serves the host's DNS lookups
 # and to_thread work, which a stalled delivery would otherwise hold up. During
-# an outage, concurrent async_trace deliveries beyond this many queue; each is
-# still delivered or reported, and none is lost.
+# an outage, concurrent async_trace and run_sync deliveries beyond this many
+# queue; each is still delivered or reported.
 AWAITED_WORKERS = min(32, (os.cpu_count() or 1) + 4)
 # One delivery's worst case: every attempt times out and every retry waits the
 # longest backoff. Flush and exit wait at most this long for queued deliveries,
@@ -52,7 +52,10 @@ OFF_LOOP_DRAIN_DEADLINE_SECONDS = (
 _BACKLOG_FULL = "before sending: delivery backlog full"
 
 
-def _still_queued(count: int, moment: Literal["flush", "exit"]) -> str:
+_DropMoment = Literal["flush", "exit", "wait deadline"]
+
+
+def _still_queued(count: int, moment: _DropMoment) -> str:
     noun = "delivery" if count == 1 else "deliveries"
     return f"before sending: {count} {noun} still queued at {moment}"
 
@@ -171,6 +174,21 @@ def _on_event_loop_thread() -> bool:
     return True
 
 
+def run_until_deadline(fn: Callable[[], None], trace_id: str, timeout: float) -> None:
+    """Run ``fn`` on the awaited pool and block up to ``timeout`` seconds for
+    it, as a flush of that one delivery.
+
+    For a sync caller on a loop thread that must not return before its trace
+    is sent. The awaited pool doesn't queue behind fire-and-forget deliveries.
+    A delivery that hasn't started by the timeout is dropped and reported, so
+    callers that stop waiting leave no backlog; one already sending finishes
+    on its own budget.
+    """
+    pending = {_awaited.submit(fn, trace_id): trace_id}
+    wait(pending, timeout=timeout)
+    _cut_unstarted([_awaited], pending, "wait deadline")
+
+
 async def run_awaited(fn: Callable[[], None], trace_id: str) -> None:
     """Run ``fn`` on the awaited pool and wait for it.
 
@@ -237,7 +255,7 @@ async def await_pending() -> None:
     _cut_unstarted([_fire_and_forget], pending, "flush")
 
 
-def _drain(pools: list[_Pool], moment: Literal["flush", "exit"]) -> None:
+def _drain(pools: list[_Pool], moment: _DropMoment) -> None:
     pending: dict[Future[None], str] = {}
     for pool in pools:
         pending.update(pool.snapshot())
@@ -248,7 +266,7 @@ def _drain(pools: list[_Pool], moment: Literal["flush", "exit"]) -> None:
 def _cut_unstarted(
     pools: list[_Pool],
     pending: dict[Future[None], str],
-    moment: Literal["flush", "exit"],
+    moment: _DropMoment,
 ) -> None:
     """Drop each delivery in ``pending`` that has not started and report them once."""
     # Submission order, so the report names the oldest dropped delivery.

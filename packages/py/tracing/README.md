@@ -280,6 +280,11 @@ which can take up to 34 seconds more. At most 1,000 deliveries wait at once,
 which bounds memory while Lemma is unreachable; a trace that finishes past that
 is dropped with a warning.
 
+`Runner.run_sync()` waits up to 34 seconds for its trace's delivery before it
+returns, so a sync caller such as an AWS Lambda handler or an RQ (Redis Queue)
+job doesn't need to flush. The SDK drops a trace that hasn't started sending by
+then and logs a warning; one already sending continues in the background.
+
 Enable debug mode to validate live span shape while developing:
 
 ```python
