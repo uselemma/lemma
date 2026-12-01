@@ -78,9 +78,9 @@ The warning names the variables, never their values.
 
 In a Cloudflare Workers app, one with `wrangler.json`, `wrangler.jsonc`, or `wrangler.toml` in the directory, `wrangler dev` reads `.dev.vars` when it exists, and `.env` with `.env.local` otherwise. So setup writes `.dev.vars` when it exists or there’s no `.env`, and `.env` otherwise, which keeps the app’s other `.env` variables reaching the Worker. `start` says which before the approval, and names `.env.local` when creating `.dev.vars` would stop it reaching the Worker.
 
-Next.js (including through OpenNext), SvelteKit, and Nuxt run their dev server in Node and load `.env` themselves, so setup keeps `.env` when one of their config files is beside a Wrangler config. Astro and React Router on Cloudflare run their dev server in the Workers runtime, so setup treats them as Workers.
+Not every app with a Wrangler config is a Worker: Next.js (including through OpenNext), SvelteKit, and Nuxt run their dev server in Node and load `.env` themselves, so setup keeps `.env` when one of their config files is beside a Wrangler config. Astro and React Router on Cloudflare run their dev server in the Workers runtime, so setup treats them as Workers.
 
-When setup writes `.dev.vars`, what this page says about `.env` applies to `.dev.vars`, including a tracked file and the key to revoke, except that a Worker loads no other file beside `.dev.vars`: untrack it rather than keep it tracked. Setup still adds the placeholders to `.env.example`.
+When setup writes `.dev.vars`, what this page says about `.env` applies to `.dev.vars`, including a tracked file and the key to revoke. Unlike `.env`, a tracked `.dev.vars` can’t hand its values to a gitignored file, since `wrangler dev` reads no `.env` file once `.dev.vars` exists: untrack it. Setup still adds the placeholders to `.env.example`.
 
 For a Worker, `start` and `wait` check only what wrangler loads ahead of or in place of the file setup writes:
 
@@ -88,7 +88,7 @@ For a Worker, `start` and `wait` check only what wrangler loads ahead of or in p
 - **The environment**: when setup writes `.env` and the Wrangler config declares `secrets` or `CLOUDFLARE_INCLUDE_PROCESS_ENV` is `true`. Otherwise wrangler doesn’t read it
 - **`.dev.vars.<environment>`**: wrangler loads it in place of the file setup writes for that environment, so `start` and `wait` warn whenever one exists and say to add the variables to it too
 
-When the Wrangler config declares `secrets`, `start` and `wait` warn to add the variables setup writes to `secrets.required`, since wrangler loads only the keys listed there.
+When a Worker’s Wrangler config declares `secrets`, `start` and `wait` warn to add the variables setup writes to `secrets.required`, since wrangler loads only the keys listed there.
 
 With any Wrangler config, `wait` ends with an `npx wrangler secret put` command for each variable, in place of the line that says to add the variables to your deployment’s environment variables or secrets. For a Pages project it gives `npx wrangler pages secret put` instead, and says to redeploy, since Pages secrets reach only later deployments. When the config’s `vars` sets a variable setup writes, `start` and `wait` warn to remove it, and to redeploy first if your deployment has it, before you run the secret commands: wrangler refuses a secret whose name a var uses, and deploying the var deletes the secret.
 
