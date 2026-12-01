@@ -259,7 +259,7 @@ os.environ["NODE"] = sys.executable`,
   });
 
   it(
-    "logs the runtime's notice once and removes the drops it reported",
+    "logs the runtime's notice once, and drops only after claiming them",
     async () => {
       const dataDir = await mkdtemp(join(tmpdir(), "lemma-hermes-notice-"));
       directories.push(dataDir);
@@ -286,13 +286,14 @@ module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 data_dir = pathlib.Path(sys.argv[2])
 notices = [
-    ("rejected:1", "credential-1", []),
-    ("rejected:1", "credential-1", []),
-    ("dropped:x", "credential-1", ["dropped/1-aa.json", "../credentials.json"]),
-    ("rejected:2", "credential-old", ["dropped/2-bb.json"]),
+    ("rejected", "rejected:1", "credential-1", []),
+    ("rejected", "rejected:1", "credential-1", []),
+    ("dropped", "dropped:x", "credential-1", ["dropped/1-aa.json", "../credentials.json"]),
+    ("dropped", "dropped:y", "credential-1", ["dropped/1-aa.json"]),
+    ("rejected", "rejected:2", "credential-old", ["dropped/2-bb.json"]),
 ]
-for notice_id, credential_id, records in notices:
-    (data_dir / "notice.json").write_text(json.dumps({"version": 1, "id": notice_id, "credentialId": credential_id, "message": f"notice {notice_id}", "dropRecords": records}))
+for kind, notice_id, credential_id, records in notices:
+    (data_dir / "notice.json").write_text(json.dumps({"version": 1, "kind": kind, "id": notice_id, "credentialId": credential_id, "message": f"notice {notice_id}", "dropRecords": records}))
     module.on_pre_llm_call(session_id="session-1", turn_id=notice_id, user_message="Fix it")
     print("FILES " + " ".join(sorted(str(path.relative_to(data_dir)) for path in data_dir.rglob("*.json"))))
 `;
@@ -305,6 +306,7 @@ for notice_id, credential_id, records in notices:
         `FILES ${files} notice.json`,
         `FILES ${files} notice.json`,
         "lemma|WARNING|notice dropped:x",
+        "FILES credentials.json dropped/2-bb.json",
         "FILES credentials.json dropped/2-bb.json",
         "FILES credentials.json dropped/2-bb.json notice.json",
       ]);

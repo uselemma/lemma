@@ -12,8 +12,9 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 import {
-  consumeSessionStartNotice,
+  claimSessionStartNotice,
   readSessionStartNotice,
+  type SessionStartNotice,
 } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 
 export type LemmaOpenClawCredentials = {
@@ -159,13 +160,12 @@ export async function writeDataDirLocation(
 }
 
 /**
- * The notice for the next agent run, with a callback that marks it shown.
+ * The notice for the next agent run, with `claim`, which marks it shown and
+ * says whether this run should show it.
  */
-export async function sessionStartNotice(options: StorageOptions = {}): Promise<{
-  id: string;
-  message: string;
-  shown: () => Promise<void>;
-} | null> {
+export async function sessionStartNotice(
+  options: StorageOptions = {},
+): Promise<(SessionStartNotice & { claim: () => Promise<boolean> }) | null> {
   const dataDir = resolveDataDir(options);
   const credentials = await readCredentials({ ...options, dataDir });
   if (!credentials) return null;
@@ -174,10 +174,6 @@ export async function sessionStartNotice(options: StorageOptions = {}): Promise<
     setupCommand: "pnpm dlx @uselemma/openclaw setup",
   });
   return notice
-    ? {
-        id: notice.id,
-        message: notice.message,
-        shown: () => consumeSessionStartNotice(dataDir, notice),
-      }
+    ? { ...notice, claim: () => claimSessionStartNotice(dataDir, notice) }
     : null;
 }

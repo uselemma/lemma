@@ -5,7 +5,7 @@ import {
   createDeliveryFetch,
   deliverTrace,
   flushPendingTurns as flushQueuedTurns,
-  consumeSessionStartNotice,
+  claimSessionStartNotice,
   readSessionStartNotice,
   describeRetained,
 } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
@@ -32,8 +32,7 @@ export async function startupNotice(
     credentials.credentialId,
     { harness: "OpenCode", setupCommand: LEMMA_OPENCODE_SETUP_COMMAND },
   );
-  if (!notice) return null;
-  await consumeSessionStartNotice(dataDir, notice);
+  if (!notice || !(await claimSessionStartNotice(dataDir, notice))) return null;
   return notice.message;
 }
 

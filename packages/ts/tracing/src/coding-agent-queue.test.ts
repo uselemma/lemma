@@ -25,7 +25,7 @@ import {
   deliverTrace,
   flushPendingTurns,
   prepareFlush,
-  consumeSessionStartNotice,
+  claimSessionStartNotice,
   hookSessionStartNotice,
   readSessionStartNotice,
   rejectedCredentialStatus,
@@ -393,7 +393,9 @@ describe("coding-agent pending queue", () => {
         await writePendingTurn(directory, turn(`later-${index}`, 1), scope);
       }
       await prepareFlush(directory, "credential-a");
-      await consumeSessionStartNotice(directory, first!);
+      expect(await claimSessionStartNotice(directory, first!)).toBe(true);
+      // Another session that read the same notice has nothing left to claim.
+      expect(await claimSessionStartNotice(directory, first!)).toBe(false);
       expect((await notice(directory, "credential-a"))?.message).toContain(
         "2 older traces were dropped",
       );
@@ -415,6 +417,9 @@ describe("coding-agent pending queue", () => {
         ids.push((await notice(directory, "credential-a"))!.id);
       }
       expect(ids[1]).toBe(ids[0]);
+      const rejected = (await notice(directory, "credential-a"))!;
+      expect(await claimSessionStartNotice(directory, rejected)).toBe(true);
+      expect(await claimSessionStartNotice(directory, rejected)).toBe(true);
     });
 
     it("shows a notice only for a session-start hook event", async () => {

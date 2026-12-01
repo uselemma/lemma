@@ -27,7 +27,7 @@ import {
   type LemmaPiCredentials,
 } from "./credentials.js";
 import {
-  consumeSessionStartNotice,
+  claimSessionStartNotice,
   readSessionStartNotice,
   rejectedCredentialStatus,
   type RetainedTurn,
@@ -121,9 +121,9 @@ export function createLemmaPiExtension(
       credentials.credentialId,
       { harness: "Pi", setupCommand: LEMMA_PI_SETUP_COMMAND },
     );
-    if (!notice) return;
-    warn(ctx, notice.message);
-    await consumeSessionStartNotice(dataDir, notice);
+    if (notice && (await claimSessionStartNotice(dataDir, notice))) {
+      warn(ctx, notice.message);
+    }
   }
 
   async function flush(ctx: ExtensionContext): Promise<void> {
