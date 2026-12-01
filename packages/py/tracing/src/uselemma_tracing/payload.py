@@ -7,10 +7,12 @@ keys (ids, timings, names, roles) are never replaced.
 
 from __future__ import annotations
 
-import json
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Optional
 
-BeforeSend = Callable[[dict[str, Any]], dict[str, Any] | None]
+from .serialize import dumps_json
+
+# A runtime alias, so it cannot use PEP 604 ``X | None`` on Python 3.9.
+BeforeSend = Callable[[dict[str, Any]], Optional[dict[str, Any]]]
 
 # Identity, timing, and classification. Redactors must keep these so Lemma
 # can still assemble the tree, attribute a model call, and show roles.
@@ -42,13 +44,35 @@ _CONTENT_KEYS = frozenset({"input", "output", "error"})
 _NESTED_CONTENT_MAPS = frozenset({"metadata", "attributes"})
 
 
-def dumps_payload(value: Any) -> str:
-    """Serialize the way ``Lemma._build_ingest_body`` does, so size checks match the POST."""
-    return json.dumps(value, default=str)
+def id_string(value: Any) -> str | None:
+    """``thread_id`` / ``user_id`` as ingest keeps them: only a string is kept,
+    and an ORM primary key is an int."""
+    return value if value is None or isinstance(value, str) else str(value)
+
+
+def lookup_id(sources: list[dict[str, Any] | None], keys: list[str]) -> str | None:
+    """The first non-empty string or integer id under ``keys`` in ``sources``,
+    as a string."""
+    for source in sources:
+        if not source:
+            continue
+        for key in keys:
+            value = source.get(key)
+            if isinstance(value, str) and value:
+                return value
+            if isinstance(value, int) and not isinstance(value, bool):
+                return str(value)
+    return None
+
+
+def encode_payload(value: Any) -> bytes:
+    """The ingest body encoding; ``encoded_size`` measures with it, so the
+    payload cap counts exactly the bytes that are sent."""
+    return dumps_json(value).encode()
 
 
 def encoded_size(value: Any) -> int:
-    return len(dumps_payload(value).encode())
+    return len(encode_payload(value))
 
 
 def truncation_marker(value: Any, *, kind: str = "payload_cap") -> dict[str, Any]:
@@ -78,10 +102,7 @@ def dedup_marker(parent_id: str) -> dict[str, Any]:
 
 
 def _canonical(value: Any) -> str:
-    try:
-        return json.dumps(value, default=str, separators=(",", ":"), sort_keys=True)
-    except TypeError:
-        return dumps_payload(value)
+    return dumps_json(value, separators=(",", ":"), sort_keys=True)
 
 
 def apply_span_content_dedup(payload: dict[str, Any]) -> dict[str, Any]:

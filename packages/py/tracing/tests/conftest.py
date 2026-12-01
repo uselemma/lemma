@@ -1,9 +1,19 @@
 from __future__ import annotations
 
+import sys
+
 import pytest
 
 from uselemma_tracing import off_loop
 from uselemma_tracing.dropped_traces import reset_dropped_trace_warnings
+
+# LangChain's create_agent (langchain 1.x) and openai-agents need Python 3.10+,
+# so these modules can't import on the 3.9 floor.
+collect_ignore = (
+    ["test_langchain_framework.py", "test_openai_agents_framework.py"]
+    if sys.version_info < (3, 10)
+    else []
+)
 
 
 @pytest.fixture(autouse=True)
