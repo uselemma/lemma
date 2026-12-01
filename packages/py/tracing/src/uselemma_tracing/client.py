@@ -144,7 +144,7 @@ def _debug_span_summary(
 
 
 def _serialize_attribute(value: Any) -> Any:
-    if value is None or isinstance(value, str | int | float | bool):
+    if value is None or isinstance(value, (str, int, float, bool)):
         return value
     try:
         return json.dumps(value, separators=(",", ":"))
