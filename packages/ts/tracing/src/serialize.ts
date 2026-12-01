@@ -69,7 +69,6 @@ function toJsonSafe(value: unknown, key: string, ancestors: object[]): unknown {
     return unserializable(value);
   }
   if (typeof json === "bigint") return unserializable(json);
-  if (typeof json === "string") return capString(json);
   if (typeof json === "function" || typeof json === "symbol") return undefined;
   if (json === null || typeof json !== "object") return json;
   if (ancestors.includes(json)) return unserializable(json);
@@ -87,9 +86,10 @@ function toJsonSafe(value: unknown, key: string, ancestors: object[]): unknown {
  * What `JSON.stringify` writes in place of `value`: the result of its
  * `toJSON(key)`, and a boxed primitive's own value. Binary data becomes its
  * size, checked first: Buffer's toJSON would expand every byte into a number
- * array.
+ * array. A string is capped.
  */
 function toJsonValue(value: unknown, key: string): unknown {
+  if (typeof value === "string") return capString(value);
   if (
     value === null ||
     (typeof value !== "object" &&
@@ -102,15 +102,14 @@ function toJsonValue(value: unknown, key: string): unknown {
   if (bytes !== undefined) return `[binary ${bytes} bytes]`;
   const toJSON = (value as { toJSON?: unknown }).toJSON;
   const json = typeof toJSON === "function" ? toJSON.call(value, key) : value;
-  if (
+  const unboxed =
     json instanceof Number ||
     json instanceof String ||
     json instanceof Boolean ||
     json instanceof BigInt
-  ) {
-    return json.valueOf();
-  }
-  return json;
+      ? json.valueOf()
+      : json;
+  return typeof unboxed === "string" ? capString(unboxed) : unboxed;
 }
 
 function childrenToJsonSafe(json: object, ancestors: object[]): unknown {
