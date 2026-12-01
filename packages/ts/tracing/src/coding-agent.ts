@@ -37,6 +37,8 @@ type CodingAgentTurnBase = {
   metadata?: Record<string, unknown>;
   startedAt: string;
   tools: CodingAgentToolCall[];
+  /** Responses before a continuation, oldest first. */
+  earlierResponses?: CodingAgentEarlierResponse[];
 };
 
 export type OpenCodingAgentTurn = CodingAgentTurnBase & {
@@ -52,6 +54,21 @@ export type CompletedCodingAgentTurn = CodingAgentTurnBase & {
 };
 
 export type CodingAgentTurn = OpenCodingAgentTurn | CompletedCodingAgentTurn;
+
+/**
+ * A response the agent gave before its host made it continue the same turn,
+ * kept as its own generation span: ingest keeps span IDs it already stored,
+ * so a later response cannot replace it.
+ */
+export type CodingAgentEarlierResponse = Pick<
+  CompletedCodingAgentTurn,
+  | "generationId"
+  | "response"
+  | "model"
+  | "provider"
+  | "generationStartedAt"
+  | "generationEndedAt"
+>;
 
 export type StartCodingAgentTurnOptions = {
   harness: CodingAgentHarnessId;
@@ -230,19 +247,31 @@ export function reopenCodingAgentTurn(
   turn: CodingAgentTurn,
 ): OpenCodingAgentTurn {
   if (turn.status === "open") return turn;
+  const response: AllFields<CodingAgentEarlierResponse> = {
+    generationId: turn.generationId,
+    response: turn.response,
+    model: turn.model,
+    provider: turn.provider,
+    generationStartedAt: turn.generationStartedAt,
+    generationEndedAt: turn.generationEndedAt,
+  };
+  const earlierResponses = [...(turn.earlierResponses ?? []), response];
   const base: AllFields<CodingAgentTurnBase> = {
     version: turn.version,
     harness: turn.harness,
     sessionId: turn.sessionId,
     turnId: turn.turnId,
     traceId: turn.traceId,
-    generationId: turn.generationId,
+    generationId: deterministicUuid(
+      `lemma-coding-agent-continuation\0${turn.traceId}\0${earlierResponses.length}`,
+    ),
     prompt: turn.prompt,
     model: turn.model,
     provider: turn.provider,
     metadata: turn.metadata,
     startedAt: turn.startedAt,
     tools: turn.tools.map(({ resultMissing: _resultMissing, ...tool }) => tool),
+    earlierResponses,
   };
   return { ...base, status: "open" };
 }
@@ -321,21 +350,23 @@ export function codingAgentTurnTrace(
     });
   }
 
-  const generationTimingMissing = turn.generationStartedAt === undefined;
-  context.recordGeneration({
-    id: turn.generationId,
-    name: `${turn.harness} response`,
-    input: turn.prompt,
-    output: turn.response,
-    model: turn.model,
-    llmProvider: turn.provider,
-    llmInputMessages: [{ role: "user", content: turn.prompt }],
-    llmOutputMessages: [{ role: "assistant", content: turn.response }],
-    startedAt: turn.generationStartedAt ?? null,
-    endedAt: turn.generationEndedAt ?? null,
-    attributes,
-    metadata: generationTimingMissing ? { timing_missing: true } : undefined,
-  });
+  for (const response of [...(turn.earlierResponses ?? []), turn]) {
+    const timingMissing = response.generationStartedAt === undefined;
+    context.recordGeneration({
+      id: response.generationId,
+      name: `${turn.harness} response`,
+      input: turn.prompt,
+      output: response.response,
+      model: response.model ?? turn.model,
+      llmProvider: response.provider ?? turn.provider,
+      llmInputMessages: [{ role: "user", content: turn.prompt }],
+      llmOutputMessages: [{ role: "assistant", content: response.response }],
+      startedAt: response.generationStartedAt ?? null,
+      endedAt: response.generationEndedAt ?? null,
+      attributes,
+      metadata: timingMissing ? { timing_missing: true } : undefined,
+    });
+  }
 
   return {
     context,

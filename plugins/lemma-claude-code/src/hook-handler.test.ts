@@ -509,7 +509,16 @@ describe("Claude Code hook turn assembly", () => {
         response: "Tests pass now.",
         startedAt: "2026-08-20T10:00:00.000Z",
         endedAt: "2026-08-20T10:00:06.000Z",
+        earlierResponses: [
+          {
+            generationId: sent[0]?.generationId,
+            response: "Tests still fail.",
+          },
+        ],
       });
+      // Ingest keeps the first response span it stored; the final response
+      // arrives as a span of its own.
+      expect(sent[1]?.generationId).not.toBe(sent[0]?.generationId);
       expect(sent[1]?.tools.map((entry) => entry.toolUseId)).toEqual([
         "tool-1",
         "tool-2",

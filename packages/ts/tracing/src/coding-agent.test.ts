@@ -486,7 +486,7 @@ describe("coding-agent turn assembly", () => {
       sessionId: "session-1",
       turnId: "prompt-1",
       traceId: completed.traceId,
-      generationId: completed.generationId,
+      generationId: expect.any(String),
       prompt: "Fix the test",
       model: "claude-opus-4-1",
       provider: undefined,
@@ -501,20 +501,59 @@ describe("coding-agent turn assembly", () => {
           startedAt: "2026-08-20T10:00:01.000Z",
         },
       ],
+      earlierResponses: [
+        {
+          generationId: completed.generationId,
+          response: "Draft",
+          model: "claude-opus-4-1",
+          provider: undefined,
+          generationStartedAt: undefined,
+          generationEndedAt: undefined,
+        },
+      ],
     });
-    expect(
-      completeCodingAgentTurn(
-        recordCodingAgentToolResult(reopened, {
-          toolUseId: "tool-1",
-          toolName: "Bash",
-          endedAt: "2026-08-20T10:00:03.000Z",
-        }),
-        { response: "Final", endedAt: "2026-08-20T10:00:04.000Z" },
-      ),
-    ).toMatchObject({
+    expect(reopened.generationId).not.toBe(completed.generationId);
+    expect(reopenCodingAgentTurn(completed).generationId).toBe(
+      reopened.generationId,
+    );
+    const final = completeCodingAgentTurn(
+      recordCodingAgentToolResult(reopened, {
+        toolUseId: "tool-1",
+        toolName: "Bash",
+        endedAt: "2026-08-20T10:00:03.000Z",
+      }),
+      { response: "Final", endedAt: "2026-08-20T10:00:04.000Z" },
+    );
+    expect(final).toMatchObject({
       traceId: completed.traceId,
       response: "Final",
       tools: [{ toolUseId: "tool-1", endedAt: "2026-08-20T10:00:03.000Z" }],
     });
+
+    const trace = codingAgentTurnTrace(final);
+    const payload = trace.context.toPayload(
+      "10000000-0000-0000-0000-000000000001",
+      new Date(trace.startedAt),
+      new Date(trace.endedAt),
+    );
+    expect(payload.trace.output).toBe("Final");
+    expect(
+      payload.trace.spans
+        .filter((span) => span.type === "generation")
+        .map((span) => [span.id, span.output]),
+    ).toEqual([
+      [completed.generationId, "Draft"],
+      [reopened.generationId, "Final"],
+    ]);
+
+    const again = reopenCodingAgentTurn(final);
+    expect(again.earlierResponses?.map((entry) => entry.generationId)).toEqual([
+      completed.generationId,
+      reopened.generationId,
+    ]);
+    expect(
+      new Set([completed.generationId, reopened.generationId, again.generationId])
+        .size,
+    ).toBe(3);
   });
 });

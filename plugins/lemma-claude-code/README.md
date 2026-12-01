@@ -38,10 +38,10 @@ issues or requests a general Lemma API key.
   Claude continue the same prompt after Lemma's `Stop` has closed it. Tool
   events from the continuation reopen the prompt, and the `Stop` that ends it
   (`stop_hook_active: true`) queues the extended trace with its final response
-  under the same trace ID. When the first version was already sent, Lemma
-  adds the continuation's tool calls to that trace; spans it already stored,
-  such as the response, keep their first version. Turn state is removed a
-  day after its last write.
+  under the same trace ID, with each response as its own response span. A
+  trace sent before the continuation gains the later tool calls and
+  responses; Lemma keeps spans it already stored, so its output and end time
+  stay as first sent. Turn state is removed a day after its last write.
 - Network delivery runs outside the hook timeout.
 - Failed delivery remains on disk and retries on the next prompt or completion.
 - When Lemma rejects the key (HTTP 401 or 403: it was revoked, or the person
