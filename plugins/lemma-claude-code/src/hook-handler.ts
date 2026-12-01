@@ -392,13 +392,18 @@ export async function handleClaudeHook(
       now,
     );
     if (!turn) return null;
-    // A repeated Stop changes nothing; a Stop that ends a continuation
-    // carries the final response.
-    if (turn.status === "completed" && input.stop_hook_active !== true) {
+    const response = stringField(input, "last_assistant_message") ?? "";
+    // A Stop that ends a continuation carries a new response. A repeated
+    // Stop, even one marked stop_hook_active, would only add a duplicate
+    // response span; tool events would already have reopened the turn.
+    if (
+      turn.status === "completed" &&
+      (input.stop_hook_active !== true || response === turn.response)
+    ) {
       return null;
     }
     const completed = completeCodingAgentTurn(reopenCodingAgentTurn(turn), {
-      response: stringField(input, "last_assistant_message") ?? "",
+      response,
       endedAt: eventTimestamp(input, now),
       model: stringField(input, "model"),
       provider: "anthropic",

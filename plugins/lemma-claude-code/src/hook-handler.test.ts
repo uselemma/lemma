@@ -530,6 +530,20 @@ describe("Claude Code hook turn assembly", () => {
       });
     });
 
+    it("ignores a repeated continuation Stop with the same response", async () => {
+      const dataDir = await temporaryDataDir();
+      await run(dataDir, [
+        prompt,
+        stop("Draft answer.", 1, false),
+        stop("Final answer.", 2, true),
+      ]);
+      const [first] = await listPendingTurns(dataDir);
+      await run(dataDir, [stop("Final answer.", 3, true)]);
+      const [second] = await listPendingTurns(dataDir);
+      expect(second.deliveryId).toBe(first.deliveryId);
+      expect(second.turn.earlierResponses).toHaveLength(1);
+    });
+
     it("replaces a queued turn that was not sent yet", async () => {
       const dataDir = await temporaryDataDir();
       await run(dataDir, [
