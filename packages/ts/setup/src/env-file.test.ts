@@ -253,6 +253,15 @@ describe("planning the ingest key", () => {
     expect(plannedEnvNote(target, PRODUCTION)).toBe(
       `.dev.vars: ${devVars} is tracked by git, so setup does not write it. After approval, setup saves LEMMA_API_KEY and LEMMA_PROJECT_ID to ${fallbackPath(directory)} (readable only by you) instead. Add .dev.vars to .gitignore and run \`(cd ${shellWord(directory)} && git rm --cached .dev.vars)\` so git stops tracking it, before the new key goes into it.`,
     );
+    await writeFile(devVars, "LEMMA_API_KEY=lemma_sk_old\n");
+    const holding = await planEnvTarget(
+      devVars,
+      fallbackPath(directory),
+      gitAlways(0),
+    );
+    expect(holding.kind === "private" && holding.advice).toMatch(
+      / revoke the LEMMA_API_KEY already in \.dev\.vars, in case it was pushed\.$/,
+    );
   });
 
   it("plans .env as the target outside a work tree, or without git", async () => {

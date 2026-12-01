@@ -246,7 +246,7 @@ function notEditable(
 function untrackAdvice(path: string, holdsKey: boolean): string {
   const untrack = `Add ${basename(path)} to .gitignore and run \`${shownCommandIn(dirname(path), "git", ["rm", "--cached", basename(path)])}\` so git stops tracking it, before the new key goes into it.`;
   return holdsKey
-    ? `${untrack} In your organization settings, under Developer → API keys, revoke the ${API_KEY_VARIABLE} already in .env, in case it was pushed.`
+    ? `${untrack} In your organization settings, under Developer → API keys, revoke the ${API_KEY_VARIABLE} already in ${basename(path)}, in case it was pushed.`
     : untrack;
 }
 
