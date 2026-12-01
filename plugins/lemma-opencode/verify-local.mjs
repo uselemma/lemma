@@ -23,15 +23,24 @@ function run(command, args, options = {}) {
     });
     let stdout = "";
     let stderr = "";
+    const label = `${command.split("/").pop()} ${args[0] ?? ""}`;
+    const echo = (stream, chunk) => {
+      if (!options.stream) return;
+      for (const line of chunk.toString().split("\n")) {
+        if (line) console.log(`[${new Date().toISOString()}] [${label} ${stream}] ${line}`);
+      }
+    };
     const timeout = setTimeout(() => {
       child.kill("SIGTERM");
-      reject(new Error(`${command} timed out\n${stderr}`));
+      reject(new Error(`${command} ${args.join(" ")} timed out\nstdout:\n${stdout}\nstderr:\n${stderr}`));
     }, options.timeoutMilliseconds ?? 120_000);
     child.stdout.on("data", (chunk) => {
       stdout += chunk.toString();
+      echo("stdout", chunk);
     });
     child.stderr.on("data", (chunk) => {
       stderr += chunk.toString();
+      echo("stderr", chunk);
     });
     child.once("error", (error) => {
       clearTimeout(timeout);
@@ -124,12 +133,63 @@ async function waitFor(predicate, message, timeoutMilliseconds = 15_000) {
 }
 
 const root = await mkdtemp(join(tmpdir(), "lemma-opencode-local-e2e-"));
+const diagnosticPaths = [];
+
+async function walk(path, depth = 0) {
+  const entries = await readdir(path, { withFileTypes: true }).catch(() => []);
+  const lines = [];
+  for (const entry of entries) {
+    const full = join(path, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === "node_modules") {
+        lines.push(...(await packageVersions(full)));
+        continue;
+      }
+      if (depth < 4) lines.push(...(await walk(full, depth + 1)));
+    } else {
+      lines.push(full);
+    }
+  }
+  return lines;
+}
+
+async function packageVersions(nodeModules) {
+  const lines = [];
+  for (const entry of await readdir(nodeModules).catch(() => [])) {
+    const names = entry.startsWith("@")
+      ? (await readdir(join(nodeModules, entry)).catch(() => [])).map((name) => `${entry}/${name}`)
+      : [entry];
+    for (const name of names) {
+      const manifest = await readFile(join(nodeModules, name, "package.json"), "utf8").catch(() => "");
+      const version = manifest ? JSON.parse(manifest).version : "?";
+      lines.push(`${nodeModules} :: ${name}@${version}`);
+    }
+  }
+  return lines;
+}
+
+async function dumpDiagnostics() {
+  console.log("==== diagnostics ====");
+  for (const path of diagnosticPaths) {
+    for (const line of await walk(path)) console.log(line);
+  }
+  for (const path of diagnosticPaths) {
+    for (const file of await walk(path)) {
+      if (/\.(log|json|jsonc|toml)$/.test(file) && !file.includes(" :: ")) {
+        const content = await readFile(file, "utf8").catch(() => "");
+        if (content.length < 200_000) console.log(`---- ${file}\n${content}`);
+      }
+    }
+  }
+  console.log("==== end diagnostics ====");
+}
 let ingestRequest;
 let nonTitleModelRequests = 0;
 const server = createServer(async (request, response) => {
   try {
     const url = new URL(request.url ?? "/", "http://127.0.0.1");
     const body = await requestBody(request);
+    console.log(`[${new Date().toISOString()}] [stub] ${request.method} ${url.pathname} ${JSON.stringify(body).slice(0, 400)}`);
     if (url.pathname === "/coding-harness/device-authorizations") {
       response.writeHead(201, { "content-type": "application/json" });
       response.end(
@@ -353,9 +413,12 @@ try {
     XDG_CACHE_HOME: join(root, "xdg-cache"),
     XDG_STATE_HOME: join(root, "xdg-state"),
   };
-  const debugInfo = await run(opencodePath, ["debug", "info"], {
+  diagnosticPaths.push(configDir, join(root, "xdg-cache"), join(root, "xdg-data"), join(root, "xdg-state"), isolatedHome);
+  console.log(`[${new Date().toISOString()}] starting opencode debug info`);
+  const debugInfo = await run(opencodePath, ["debug", "info", "--print-logs", "--log-level", "DEBUG"], {
     cwd: workspaceDir,
     env: environment,
+    stream: true,
   });
   assert(
     debugInfo.stdout.includes("uselemma-opencode.js"),
@@ -377,7 +440,7 @@ try {
       workspaceDir,
       ...PROMPT.split(" "),
     ],
-    { cwd: workspaceDir, env: environment, timeoutMilliseconds: 180_000 },
+    { cwd: workspaceDir, env: environment, timeoutMilliseconds: 180_000, stream: true },
   );
   assert(
     result.stdout.includes("OpenCode E2E complete."),
@@ -422,6 +485,10 @@ try {
 
   console.log(`Verified @uselemma/opencode with opencode-ai@${OPENCODE_VERSION}.`);
   console.log("Confirmed setup, plugin loading, native bash capture, and Lemma delivery.");
+  await dumpDiagnostics();
+} catch (error) {
+  await dumpDiagnostics();
+  throw error;
 } finally {
   await new Promise((resolvePromise) => server.close(resolvePromise));
   await rm(root, { recursive: true, force: true });
