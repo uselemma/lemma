@@ -188,7 +188,7 @@ describe("Lemma", () => {
     const late = log.mock.calls.filter(
       (call) =>
         call[0] ===
-        "[LEMMA:client] trace changed after it was sent; not delivered",
+        "[LEMMA:client] trace changed after its final payload was built; not delivered",
     );
     expect(late).toHaveLength(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
