@@ -119,7 +119,7 @@ def call_graph(user_message: str):
 | Tool call | Tool span with input, output **or** soft/hard error, timing, and parent ID |
 | Retriever | Span with query input, output, timing, and parent ID |
 
-Lemma records a Python tool call from LangGraph’s `ToolNode` or LangChain’s `create_agent` as failed when its `ToolMessage` has one of:
+In Python, Lemma records a tool call from LangGraph’s `ToolNode` or LangChain’s `create_agent` as failed when its `ToolMessage` has one of:
 
 - A soft error, such as `{"error": "…"}` or `{"isError": true}`, in its content or artifact
 - `status="error"`, which `handle_tool_error` or `handle_validation_error` sets

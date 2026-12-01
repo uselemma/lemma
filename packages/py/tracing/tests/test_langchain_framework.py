@@ -355,6 +355,12 @@ def _mcp_error(order_id: str) -> dict:
     return {"isError": True, "content": [{"type": "text", "text": "order not found"}]}
 
 
+@tool
+def _blocks_error(order_id: str) -> list:
+    """Look up an order."""
+    return [{"type": "text", "text": '{"error": "order not found"}'}]
+
+
 @tool(response_format="content_and_artifact")
 def _artifact_error(order_id: str) -> tuple[str, dict]:
     """Look up an order."""
@@ -384,6 +390,7 @@ _handled_exception_blocks = StructuredTool.from_function(
     [
         _not_found,
         _mcp_error,
+        _blocks_error,
         _artifact_error,
         _handled_exception,
         _handled_exception_blocks,

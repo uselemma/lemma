@@ -96,7 +96,7 @@ In async code, `ainvoke()` hands delivery to the SDK’s worker pool and returns
 | Retriever start/end | Span with query input, output, timing, and parent ID |
 | Nested chain start/end | Child span preserving LangChain parent run IDs (orphan-safe fallback to root) |
 
-Lemma records a Python tool call from LangGraph’s `ToolNode` or LangChain’s `create_agent` as failed when its `ToolMessage` has one of:
+In Python, Lemma records a tool call from LangGraph’s `ToolNode` or LangChain’s `create_agent` as failed when its `ToolMessage` has one of:
 
 - A soft error, such as `{"error": "…"}` or `{"isError": true}`, in its content or artifact
 - `status="error"`, which `handle_tool_error` or `handle_validation_error` sets

@@ -15,21 +15,18 @@ from .langchain_eviction import (
     maybe_evict_stale_traces,
 )
 from .langchain_span_filter import StoredRun, end_run_handle, store_run
+from .langchain_tool_result import tool_end_error
 from .payload import BeforeSend
 from .error_message import describe_error
 from .langsmith_parent import resolve_traceable_ghost
 from .model import pick_generation_model_identity, pick_model_identity
 from .reply_text import read_content_reply
-from .tool_result import TOOL_ERROR_FALLBACK, tool_result_error
+from .tool_result import tool_result_error
 from .usage import normalize_token_usage
 
 try:
     from langchain_core.callbacks.base import BaseCallbackHandler as _CallbackHandlerBase
-    from langchain_core.messages import ToolMessage as _ToolMessage
 except ImportError:  # pragma: no cover - langchain is an optional extra
-
-    class _ToolMessage:
-        """Stand-in that no tool result is an instance of."""
 
     class _CallbackHandlerBase:
         """Stand-in so the SDK imports without LangChain installed.
@@ -323,10 +320,10 @@ def root_trace_input(input_value: Any) -> Any:
 
 
 def _text_from_content_blocks(content: Any) -> str | None:
-    """Join text and output_text blocks into display text.
+    """Join text and output_text blocks for root-trace display.
 
     Reasoning blocks are skipped. Returns ``None`` when there is no text
-    block.
+    block so callers keep the original value.
     """
     reply = read_content_reply(content)
     if reply is None or not reply[0]:
@@ -390,24 +387,6 @@ def root_trace_output(output: Any) -> Any:
                     return nested_display
 
     return output
-
-
-def _tool_end_error(output: Any) -> str | None:
-    """The soft failure in a tool's result, or None when it succeeded.
-
-    A tool called with a ToolCall (LangGraph ``ToolNode``, ``create_agent``)
-    ends with a ``ToolMessage`` that wraps its result: the failure is in the
-    message's content or artifact, or in its ``error`` status when the tool's
-    own error handler turned an exception into the content.
-    """
-    if not isinstance(output, _ToolMessage):
-        return tool_result_error(output)
-    error = tool_result_error(output.content) or tool_result_error(output.artifact)
-    if error is None and output.status == "error":
-        content = output.content
-        text = content if isinstance(content, str) else _text_from_content_blocks(content)
-        error = (text or "").strip() or TOOL_ERROR_FALLBACK
-    return error
 
 
 def _first_text(value: Any) -> str | None:
@@ -1340,7 +1319,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         if run is None:
             return
         ended_at = _now()
-        soft_error = _tool_end_error(output)
+        soft_error = tool_end_error(output)
         if soft_error is not None:
             end_run_handle(
                 run,
