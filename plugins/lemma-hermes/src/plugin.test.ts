@@ -15,7 +15,6 @@ import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { rejectedCredentialNotice } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 
 const run = promisify(execFile);
 const directories: string[] = [];
@@ -260,54 +259,46 @@ os.environ["NODE"] = sys.executable`,
   });
 
   it(
-    "logs once at the next turn that Lemma rejected the stored key",
+    "logs the runtime's notice once and uses up a count of dropped traces",
     async () => {
-      const dataDir = await mkdtemp(join(tmpdir(), "lemma-hermes-rejected-"));
+      const dataDir = await mkdtemp(join(tmpdir(), "lemma-hermes-notice-"));
       directories.push(dataDir);
-      await writeFile(
-        join(dataDir, "credentials.json"),
+      const credentials = (credentialId: string) =>
         JSON.stringify({
           version: 1,
           apiUrl: "https://dev.api.uselemma.ai",
           projectId: "project-1",
-          credentialId: "credential-1",
+          credentialId,
           accessToken: "secret-token",
-        }),
-      );
-      await writeFile(
-        join(dataDir, "last-error.json"),
-        JSON.stringify({
-          version: 1,
-          credentialId: "credential-1",
-          status: 401,
-          rejectedAt: "2026-08-21T01:00:00.000Z",
-          dropped: 3,
-        }),
-      );
+        });
+      await writeFile(join(dataDir, "credentials.json"), credentials("credential-1"));
+      await writeFile(join(dataDir, "dropped.json"), "{}");
       const script = String.raw`
-import importlib.util, logging, pathlib, sys
+import importlib.util, json, logging, pathlib, sys
 logging.basicConfig(stream=sys.stdout, format="%(name)s|%(levelname)s|%(message)s")
 plugin_path = pathlib.Path(sys.argv[1]) / "__init__.py"
 spec = importlib.util.spec_from_file_location("lemma_plugin", plugin_path)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
-module._spawn_flush = lambda: None
-for index in range(2):
+data_dir = pathlib.Path(sys.argv[2])
+def turn(index):
     module.on_pre_llm_call(session_id="session-1", turn_id=f"turn-{index}", user_message="Fix it")
+for notice_id, credential_id in [("rejected:1", "credential-1"), ("rejected:1", "credential-1"), ("dropped:2", "credential-1"), ("rejected:3", "credential-old")]:
+    (data_dir / "notice.json").write_text(json.dumps({"version": 1, "id": notice_id, "credentialId": credential_id, "message": f"notice {notice_id}"}))
+    turn(notice_id)
+    print("FILES " + " ".join(sorted(path.name for path in data_dir.iterdir())))
 `;
-      const result = await run("python3", ["-c", script, pluginRoot], {
+      const result = await run("python3", ["-c", script, pluginRoot, dataDir], {
         env: { ...process.env, LEMMA_HERMES_DATA_DIR: dataDir },
       });
-      const notice = await rejectedCredentialNotice(
-        dataDir,
-        "credential-1",
-        "Hermes",
-        "pnpm dlx @uselemma/hermes setup",
-      );
       expect(result.stdout.trim().split(/\r?\n/)).toEqual([
-        `lemma|WARNING|${notice?.message}`,
+        "lemma|WARNING|notice rejected:1",
+        "FILES credentials.json dropped.json notice.json",
+        "FILES credentials.json dropped.json notice.json",
+        "lemma|WARNING|notice dropped:2",
+        "FILES credentials.json",
+        "FILES credentials.json notice.json",
       ]);
-      expect(notice?.message).toContain("3 older traces were dropped");
     },
     15_000,
   );

@@ -4,7 +4,7 @@ import { createOpenCodeAdapter } from "./adapter.js";
 import {
   DEFAULT_FLUSH_TIMEOUT_MS,
   flushPendingTurns,
-  rejectedCredentialNotice,
+  startupNotice,
 } from "./flush.js";
 
 export const LemmaPlugin: Plugin = async ({ client, directory }) => {
@@ -41,7 +41,7 @@ export const LemmaPlugin: Plugin = async ({ client, directory }) => {
     scheduleFlush,
   });
   scheduleFlush();
-  void rejectedCredentialNotice()
+  void startupNotice()
     .then(async (message) => {
       if (!message) return;
       // OpenCode's TUI shows toasts; console output stays out of view.

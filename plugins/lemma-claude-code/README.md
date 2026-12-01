@@ -48,7 +48,8 @@ issues or requests a general Lemma API key.
   who approved it left the organization), delivery stops, and each new session
   starts with a warning to rerun setup. Setup stores a new key, and delivery
   resumes with the queued traces. At most 200 traces wait on disk; older ones
-  are dropped, and the warning counts them.
+  are dropped, whatever kept them from being sent, and the next session start
+  says how many.
 - Deterministic trace IDs make duplicate delivery safe.
 
 State and credentials use an OS-specific private application-data directory.

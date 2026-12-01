@@ -4,6 +4,7 @@ import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { sessionStartNotice } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 import { codingAgentTurnTrace } from "../../../packages/ts/tracing/src/index.js";
 
 import { writeCredentials } from "./credentials.js";
@@ -168,7 +169,18 @@ describe("Hermes turn mapping", () => {
     expect(fetchMock).toHaveBeenCalledOnce();
     expect(
       JSON.parse(await readFile(join(dataDir, "last-error.json"), "utf8")),
-    ).toMatchObject({ credentialId: "credential-1", status: 403, dropped: 0 });
+    ).toMatchObject({ credentialId: "credential-1", status: 403 });
+    const notice = await sessionStartNotice(dataDir, "credential-1", {
+      harness: "Hermes",
+      setupCommand: "pnpm dlx @uselemma/hermes setup",
+      consume: false,
+    });
+    expect(
+      JSON.parse(await readFile(join(dataDir, "notice.json"), "utf8")),
+    ).toEqual({ version: 1, credentialId: "credential-1", ...notice });
+    expect(notice?.message).toMatch(
+      /^Lemma stopped sending Hermes traces: .*\(HTTP 403\).*`pnpm dlx @uselemma\/hermes setup`/,
+    );
 
     await writeCredentials(
       {
@@ -182,5 +194,8 @@ describe("Hermes turn mapping", () => {
     );
     fetchMock.mockResolvedValue(new Response("{}", { status: 201 }));
     expect(await flushPendingTurns({ dataDir, fetch: fetchMock })).toBe(1);
+    await expect(readFile(join(dataDir, "notice.json"))).rejects.toMatchObject({
+      code: "ENOENT",
+    });
   });
 });

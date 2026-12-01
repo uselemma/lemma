@@ -18,8 +18,6 @@ _LOGGER = logging.getLogger("lemma")
 _WARNED: Set[str] = set()
 _SETUP_COMMAND = "pnpm dlx @uselemma/hermes setup"
 _RUNTIME = Path(__file__).resolve().parent / "runtime" / "flush.mjs"
-# Matches MAX_PENDING_TRACES in the delivery runtime, which caps the backlog.
-_MAX_PENDING_TRACES = 200
 _SENSITIVE_KEY_PARTS = {
     "authorization",
     "cookie",
@@ -34,12 +32,13 @@ _SENSITIVE_KEY_PARTS = {
 }
 
 
-def _warn_once(key: str, message: str) -> None:
+def _warn_once(key: str, message: str) -> bool:
     with _LOCK:
         if key in _WARNED:
-            return
+            return False
         _WARNED.add(key)
     _LOGGER.warning(message)
+    return True
 
 
 def _now() -> str:
@@ -130,32 +129,30 @@ def _credentials_destination() -> Optional[Dict[str, str]]:
     return {"apiUrl": api_url, "projectId": project_id}
 
 
-def _warn_if_credential_rejected() -> None:
-    # Written by the delivery runtime when Lemma answers 401 or 403; delivery
-    # stays stopped until setup stores a different credential.
+def _warn_session_notice() -> None:
+    # The delivery runtime writes the notice after each flush: Lemma rejects
+    # the stored key, or the backlog cap dropped traces.
     data_dir = _data_dir()
-    rejection = _read_json(data_dir / "last-error.json")
+    notice = _read_json(data_dir / "notice.json")
     credentials = _read_json(data_dir / "credentials.json")
-    if not isinstance(rejection, dict) or not isinstance(credentials, dict):
+    if not isinstance(notice, dict) or not isinstance(credentials, dict):
         return
-    credential_id = credentials.get("credentialId")
-    if rejection.get("credentialId") != credential_id or not credential_id:
+    notice_id = notice.get("id")
+    message = notice.get("message")
+    if (
+        notice.get("version") != 1
+        or notice.get("credentialId") != credentials.get("credentialId")
+        or not isinstance(notice_id, str)
+        or not isinstance(message, str)
+    ):
         return
-    dropped = rejection.get("dropped")
-    dropped_note = (
-        f" {dropped} older {'trace was' if dropped == 1 else 'traces were'} "
-        f"dropped past the {_MAX_PENDING_TRACES}-trace backlog limit."
-        if isinstance(dropped, int) and dropped > 0
-        else ""
-    )
-    _warn_once(
-        f"rejected:{credential_id}:{rejection.get('rejectedAt')}",
-        "Lemma stopped sending Hermes traces: it rejected this plugin's key "
-        f"(HTTP {rejection.get('status')}), which happens when the key is "
-        "revoked or the person who approved it leaves the organization. Run "
-        f"`{_SETUP_COMMAND}` to create a new key; traces queued until then "
-        f"are sent with it.{dropped_note}",
-    )
+    if _warn_once(f"notice:{notice_id}", message) and notice_id.startswith("dropped:"):
+        # A count of dropped traces is reported once.
+        for name in ("notice.json", "dropped.json"):
+            try:
+                os.remove(data_dir / name)
+            except OSError:
+                pass
 
 
 def _write_pending(turn: Dict[str, Any]) -> Optional[Path]:
@@ -259,7 +256,7 @@ def on_pre_llm_call(
     key = _turn_key(session_id, turn_id, task_id)
     if not session_id or not key:
         return
-    _warn_if_credential_rejected()
+    _warn_session_notice()
     with _LOCK:
         _TURNS[key] = {
             "version": 1,
