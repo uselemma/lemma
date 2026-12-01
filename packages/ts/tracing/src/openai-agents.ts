@@ -61,7 +61,15 @@ export type OpenAIAgentsTracingProcessor = {
    * processor event omitted it. Call after `run()` returns.
    */
   recordResult: (result: unknown) => number;
+  /** Finalize and send every trace, open ones included, once each. */
   shutdown: (timeout?: number) => Promise<void>;
+  /**
+   * Await delivery of every trace whose `onTraceEnd` fired. Open traces stay
+   * open, since they can belong to another request's run; `shutdown()` sends
+   * them. A streamed run's trace is covered after `await result.completed`
+   * when processors registered before this one settle `onTraceEnd` on
+   * microtasks.
+   */
   forceFlush: () => Promise<void>;
 };
 
@@ -496,8 +504,8 @@ export function openAIAgents(
     }
   }
 
-  // Deliver a trace exactly once and drop it, so a later shutdown/forceFlush (or
-  // a duplicate onTraceEnd) can't re-send a completed trace and duplicate its
+  // Deliver a trace exactly once and drop it, so a later shutdown (or a
+  // duplicate onTraceEnd) can't re-send a completed trace and duplicate its
   // spans. Sending happens only here, via the handle's terminal end().
   async function finalizeTrace(traceId: string, stored: StoredTrace) {
     traces.delete(traceId);
@@ -533,21 +541,13 @@ export function openAIAgents(
     });
   }
 
-  async function finalizeAll() {
-    await Promise.all(
-      Array.from(traces.entries(), ([traceId, stored]) =>
-        finalizeTrace(traceId, stored),
-      ),
-    );
-  }
-
   return {
     onTraceStart: async (trace) => {
       ensureTrace(trace);
     },
     onTraceEnd: async (trace) => {
-      // Look up (don't ensure) so a trace already finalized by forceFlush /
-      // shutdown isn't recreated and sent a second time.
+      // Look up (don't ensure) so a trace already finalized by shutdown isn't
+      // recreated and sent a second time.
       const stored = traces.get(trace.traceId);
       if (!stored) return;
       applyIdentity(stored, trace.groupId, trace.metadata);
@@ -571,14 +571,23 @@ export function openAIAgents(
       endSpan(span);
     },
     recordResult,
-    // Shutdown/forceFlush finalize any still-open traces (a one-time terminal
-    // send for traces that never received onTraceEnd), then drop them.
+    // The one-time terminal send for traces that never received onTraceEnd.
     shutdown: async () => {
-      await finalizeAll();
+      await Promise.all(
+        Array.from(traces.entries(), ([traceId, stored]) =>
+          finalizeTrace(traceId, stored),
+        ),
+      );
       await Promise.all(pending);
     },
     forceFlush: async () => {
-      await finalizeAll();
+      // agents-core resolves a streamed run's `result.completed` before it
+      // calls `trace.end()` (in `streamLoopPromise.finally`), and awaits each
+      // processor's onTraceEnd in registration order; no earlier signal
+      // reaches a processor. One macrotask lets that onTraceEnd add its send
+      // to `pending` when earlier processors settle on microtasks (the SDK's
+      // default processor's onTraceEnd is a no-op).
+      await new Promise<void>((resolve) => scheduleMacrotask(resolve));
       await Promise.all(pending);
     },
   };
