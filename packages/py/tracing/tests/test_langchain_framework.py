@@ -10,13 +10,17 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import os
+import sys
 import threading
 from typing import Any
 
 import pytest
 
-# create_agent and its middleware ship in langchain 1.x, which needs Python 3.10+.
-pytest.importorskip("langchain.agents.middleware")
+if sys.version_info < (3, 10):
+    pytest.skip(
+        "create_agent ships in langchain 1.x, which needs Python 3.10+",
+        allow_module_level=True,
+    )
 
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware

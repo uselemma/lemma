@@ -87,7 +87,7 @@ jobs:
 
       - name: Import with no extras
         run: |
-          uv venv --python 3.9 .venv-floor
+          uv venv --no-project --python 3.9 .venv-floor
           uv pip install --python .venv-floor/bin/python -e packages/py/tracing
           .venv-floor/bin/python -c "import uselemma_tracing"
 

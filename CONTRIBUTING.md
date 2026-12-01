@@ -83,10 +83,12 @@ uv build --package uselemma-tracing
 
 CI runs the suite on Python 3.11 and 3.13 from the workspace lock, and on 3.9,
 the package's declared floor, from the package's own metadata (the lock needs
-3.10+). Keep runtime expressions 3.9-compatible: no `X | Y` type unions outside
-annotations. On 3.9, LangChain resolves to 0.3 and OpenAI Agents is not
-installed, so `test_langchain_framework.py` and `test_openai_agents_framework.py`
-are skipped there.
+3.10+). Keep runtime expressions 3.9-compatible: `X | Y` is safe only in
+annotations of a module with `from __future__ import annotations`; write a
+runtime union as `Optional[...]` / `Union[...]` or an `isinstance` tuple. On
+3.9, LangChain resolves to 0.3 and OpenAI Agents is not installed, so
+`test_langchain_framework.py` and `test_openai_agents_framework.py` are skipped
+there.
 
 Setup command:
 
