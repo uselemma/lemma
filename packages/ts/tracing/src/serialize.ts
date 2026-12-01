@@ -14,8 +14,7 @@ export function stringifyTraceJson(value: unknown): string | undefined {
 /**
  * Longest string value a trace sends, in UTF-16 code units (`string.length`).
  * A longer one keeps its start and ends with `…[truncated N chars]`, so one
- * huge field can't push a trace past ingest's size limit. The Python SDK
- * uses the same value and marker.
+ * huge field can't push a trace past ingest's size limit.
  */
 export const TRACE_STRING_MAX_LENGTH = 65_536;
 
