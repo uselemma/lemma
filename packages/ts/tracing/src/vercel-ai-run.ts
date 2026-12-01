@@ -55,9 +55,10 @@ import {
 
 /**
  * Trace metadata key set to `true` on a run the caller stopped. A stopped run
- * keeps its status unset so it doesn't count as an agent failure.
+ * keeps its status unset so it doesn't count as an agent failure. Namespaced
+ * so an application's own `cancelled` metadata is never read as the marker.
  */
-export const CANCELLED_METADATA_KEY = "cancelled";
+export const CANCELLED_METADATA_KEY = "lemma.cancelled";
 
 type StoredModelCall = {
   event: VercelAIModelCallStartEvent;
