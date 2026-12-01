@@ -3,11 +3,29 @@
  * reference cycle, or an object whose `toJSON` or getter throws) becomes
  * `"[unserializable: <type>]"`, so one bad value never drops the trace.
  * Binary data (a Buffer, typed array, DataView, ArrayBuffer,
- * SharedArrayBuffer or Blob) becomes `"[binary <n> bytes]"`. Every other value serializes as `JSON.stringify`
- * writes it.
+ * SharedArrayBuffer or Blob) becomes `"[binary <n> bytes]"`, and a string
+ * longer than {@link TRACE_STRING_MAX_LENGTH} is cut short. Every other
+ * value serializes as `JSON.stringify` writes it.
  */
 export function stringifyTraceJson(value: unknown): string | undefined {
   return JSON.stringify(toJsonSafe(value, "", []));
+}
+
+/**
+ * Longest string value a trace sends, in UTF-16 code units (`string.length`).
+ * A longer one keeps its start and ends with `…[truncated N chars]`, so one
+ * huge field can't push a trace past ingest's size limit. The Python SDK
+ * uses the same value and marker.
+ */
+export const TRACE_STRING_MAX_LENGTH = 65_536;
+
+function capString(value: string): string {
+  if (value.length <= TRACE_STRING_MAX_LENGTH) return value;
+  let end = TRACE_STRING_MAX_LENGTH;
+  // Never ends on the first half of a surrogate pair.
+  const last = value.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end -= 1;
+  return `${value.slice(0, end)}…[truncated ${value.length - end} chars]`;
 }
 
 function unserializable(value: unknown): string {
@@ -52,6 +70,7 @@ function toJsonSafe(value: unknown, key: string, ancestors: object[]): unknown {
     return unserializable(value);
   }
   if (typeof json === "bigint") return unserializable(json);
+  if (typeof json === "string") return capString(json);
   if (typeof json === "function" || typeof json === "symbol") return undefined;
   if (json === null || typeof json !== "object") return json;
   if (ancestors.includes(json)) return unserializable(json);

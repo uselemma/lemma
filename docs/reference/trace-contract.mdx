@@ -126,6 +126,8 @@ The TypeScript SDK also sends binary data, such as an image passed to a model, a
 - An `ArrayBuffer` or `SharedArrayBuffer`
 - A `Blob`
 
+The TypeScript SDK cuts a string longer than 65,536 characters to its first 65,536 and appends `…[truncated N chars]`, where `N` is the number of characters it dropped. One huge field then can’t push the trace past ingest’s size limit.
+
 ### Delivery and retries
 
 Deliver **one complete trace** when the execution (agent turn) finishes. This is required; patching a trace over time is not currently supported. Treat `ingest` as a single delivery, not an incremental merge API.
