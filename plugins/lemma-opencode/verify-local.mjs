@@ -22,11 +22,12 @@ function run(command, args, options = {}) {
       env: options.env,
       stdio: ["ignore", "pipe", "pipe"],
     });
+    const commandLine = [command, ...args].join(" ");
     let stdout = "";
     let stderr = "";
     const timeout = setTimeout(() => {
       child.kill("SIGTERM");
-      reject(new Error(`${command} ${args.join(" ")} timed out\n${stdout}\n${stderr}`));
+      reject(new Error(`${commandLine} timed out\n${stdout}\n${stderr}`));
     }, options.timeoutMilliseconds ?? 120_000);
     child.stdout.on("data", (chunk) => {
       stdout += chunk.toString();
@@ -46,7 +47,7 @@ function run(command, args, options = {}) {
       }
       reject(
         new Error(
-          `${command} ${args.join(" ")} exited with ${code ?? signal ?? "unknown"}\n${stdout}\n${stderr}`,
+          `${commandLine} exited with ${code ?? signal ?? "unknown"}\n${stdout}\n${stderr}`,
         ),
       );
     });
@@ -346,10 +347,11 @@ try {
 
   // At startup OpenCode installs @opencode-ai/plugin, at its own version,
   // into each config directory with its embedded npm client and waits for
-  // that install before loading plugins. Those tarball downloads stall on
-  // GitHub-hosted runners, so install the package with npm here. OpenCode
-  // skips its install when node_modules exists and package-lock.json lists,
-  // by name, every package.json dependency plus @opencode-ai/plugin.
+  // that install before loading plugins. That client stalls downloading
+  // tarballs on GitHub-hosted runners and npm does not, so install the
+  // package with npm here. OpenCode skips its install when node_modules
+  // exists and package-lock.json lists, by name, every package.json
+  // dependency plus @opencode-ai/plugin.
   await run("npm", [
     "install",
     "--prefix",
