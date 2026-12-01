@@ -515,19 +515,6 @@ function llmOutputMessages(result: LLMResult): unknown[] | undefined {
   return messages.length ? messages : undefined;
 }
 
-function hasToolCalls(output: unknown): boolean {
-  if (!output || typeof output !== "object") return false;
-  if (Array.isArray(output)) return output.some((item) => hasToolCalls(item));
-  const record = output as Record<string, unknown>;
-  if (Array.isArray(record.tool_calls) && record.tool_calls.length > 0) {
-    return true;
-  }
-  if (Array.isArray(record.toolCalls) && record.toolCalls.length > 0) {
-    return true;
-  }
-  return false;
-}
-
 function providerFromId(id: unknown): string | undefined {
   if (!Array.isArray(id)) return undefined;
   for (const part of id) {
@@ -1251,7 +1238,6 @@ export class LemmaLangChainCallbackHandler {
     const structured = llmStructuredOutput(output);
     const outputMessages = llmOutputMessages(output);
     const softError = toolResultError(structured);
-    const awaitingTools = !softError && hasToolCalls(structured);
 
     const model = pickGenerationModelIdentity(output);
     this.endStoredRun(run, {
@@ -1275,14 +1261,6 @@ export class LemmaLangChainCallbackHandler {
         // Prefer chain-level root output; refresh from later generations.
         this.noteRootOutput(stored, structured);
       }
-    }
-
-    if (awaitingTools && !run.ownsTrace) {
-      // Real LangChain never starts a run under an LLM run; hand-driven
-      // callback sequences that do still nest under this generation until
-      // the trace's root ends. An owned LLM doesn't wait: its trace finishes
-      // on this end callback.
-      return;
     }
 
     this.runs.delete(runId);

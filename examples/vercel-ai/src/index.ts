@@ -51,11 +51,9 @@ async function runTurn(turn: ChatTurn): Promise<string> {
         integrations: [lemmaTelemetry],
       },
     });
-    await lemmaTelemetry.flush();
     return result.text;
-  } catch (error) {
-    await lemmaTelemetry.fail(error);
-    throw error;
+  } finally {
+    await lemmaTelemetry.flush();
   }
 }
 
