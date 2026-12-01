@@ -15,7 +15,7 @@ from .langchain_eviction import (
     maybe_evict_stale_traces,
 )
 from .langchain_span_filter import StoredRun, end_run_handle, store_run
-from .payload import BeforeSend
+from .payload import BeforeSend, lookup_id
 from .error_message import describe_error
 from .langsmith_parent import resolve_traceable_ghost
 from .model import pick_generation_model_identity, pick_model_identity
@@ -120,20 +120,6 @@ def _serialized_name(serialized: Any, fallback: str) -> str:
     if isinstance(ids, list) and ids:
         return str(ids[-1])
     return fallback
-
-
-def _lookup_string(
-    sources: list[dict[str, Any] | None],
-    keys: list[str],
-) -> str | None:
-    for source in sources:
-        if not source:
-            continue
-        for key in keys:
-            value = source.get(key)
-            if isinstance(value, str) and value:
-                return value
-    return None
 
 
 def _tag_value(tags: list[str] | None, keys: list[str]) -> str | None:
@@ -737,7 +723,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             "conversation_id",
             "session_id",
         ]
-        return _lookup_string([metadata, self.metadata], keys) or _tag_value(tags, keys)
+        return lookup_id([metadata, self.metadata], keys) or _tag_value(tags, keys)
 
     def _resolve_user_id(
         self,
@@ -745,11 +731,11 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         tags: list[str] | None = None,
     ) -> str | None:
         if self.user_id_key:
-            return _lookup_string(
+            return lookup_id(
                 [metadata, self.metadata], [self.user_id_key]
             ) or _tag_value(tags, [self.user_id_key])
         keys = ["user_id", "userId", "resourceId"]
-        return _lookup_string([metadata, self.metadata], keys) or _tag_value(tags, keys)
+        return lookup_id([metadata, self.metadata], keys) or _tag_value(tags, keys)
 
     def _apply_identity(
         self,

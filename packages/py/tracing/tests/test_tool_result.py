@@ -140,3 +140,13 @@ def test_tool_result_error_flagged_failure_uses_structured_content():
         )
         == "Connection refused"
     )
+
+
+def test_tool_result_error_flagged_failure_with_a_reference_cycle_keeps_the_rest():
+    context: dict = {"request": "r-1"}
+    context["self"] = context
+
+    assert json.loads(tool_result_error({"isError": True, "context": context})) == {
+        "isError": True,
+        "context": {"request": "r-1", "self": "[unserializable: dict]"},
+    }

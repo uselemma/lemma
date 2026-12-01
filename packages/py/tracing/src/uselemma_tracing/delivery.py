@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import random as _random
 from dataclasses import dataclass
@@ -73,7 +74,11 @@ def _failed_after(attempts: int, attempt: _SendFailed) -> DeliveryFailure:
     )
 
 
-def ingest_failure_hint(status: int) -> str | None:
+def ingest_failure_hint(status: int, body: str) -> str | None:
+    if status == 400:
+        # A 400 is never retried, so the warning carries the ``detail`` that
+        # ingest returns naming what it rejected.
+        return _response_detail(body) or "ingest rejected the payload as invalid"
     hints = {
         401: "check LEMMA_API_KEY",
         403: "API key doesn't own this project_id",
@@ -81,6 +86,15 @@ def ingest_failure_hint(status: int) -> str | None:
         404: "baseUrl likely wrong (not Lemma API)",
     }
     return hints.get(status)
+
+
+def _response_detail(body: str) -> str | None:
+    try:
+        parsed = json.loads(body)
+    except (TypeError, ValueError):
+        return None
+    detail = parsed.get("detail") if isinstance(parsed, dict) else None
+    return detail if isinstance(detail, str) and detail else None
 
 
 def is_retryable_ingest_status(status: int) -> bool:
@@ -124,7 +138,7 @@ def _send_once(post: PostIngest, log_fields: Mapping[str, Any]) -> _SendAttempt:
         status, text, headers = post()
         if 200 <= status < 300:
             return Delivered(status=status, headers=headers)
-        hint = ingest_failure_hint(status)
+        hint = ingest_failure_hint(status, text)
         _lemma_debug(
             "client",
             "trace ingest failed",
