@@ -17,10 +17,10 @@ import pytest
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.runnables import RunnableLambda
-from langchain_core.tools import tool
+from langchain_core.tools import StructuredTool, ToolException, tool
 from langgraph.graph import END, START, MessagesState, StateGraph
 from langsmith.run_helpers import tracing_context
 from pydantic import PrivateAttr
@@ -337,6 +337,142 @@ def test_langgraph_ainvoke_is_one_root():
     assert trace["name"] == "support-graph"
     assert trace["thread_id"] == "thread-9"
     assert any(span["type"] == "generation" for span in trace["spans"])
+
+
+def _tool_call(name: str) -> dict[str, Any]:
+    return {"type": "tool_call", "name": name, "args": {"order_id": "1843"}, "id": "call_1"}
+
+
+@tool
+def _not_found(order_id: str) -> dict:
+    """Look up an order."""
+    return {"error": "order not found"}
+
+
+@tool
+def _mcp_error(order_id: str) -> dict:
+    """Look up an order."""
+    return {"isError": True, "content": [{"type": "text", "text": "order not found"}]}
+
+
+@tool
+def _blocks_error(order_id: str) -> list:
+    """Look up an order."""
+    return [{"type": "text", "text": '{"error": "order not found"}'}]
+
+
+@tool(response_format="content_and_artifact")
+def _artifact_error(order_id: str) -> tuple[str, dict]:
+    """Look up an order."""
+    return "lookup failed", {"error": "order not found"}
+
+
+def _raise_tool_exception(order_id: str) -> str:
+    """Look up an order."""
+    raise ToolException("database timeout")
+
+
+_handled_exception = StructuredTool.from_function(
+    _raise_tool_exception,
+    name="_handled_exception",
+    handle_tool_error=lambda _error: "order not found",
+)
+
+_handled_exception_blocks = StructuredTool.from_function(
+    _raise_tool_exception,
+    name="_handled_exception_blocks",
+    handle_tool_error=lambda _error: [{"type": "text", "text": "order not found"}],
+)
+
+
+@pytest.mark.parametrize(
+    "failing_tool",
+    [
+        _not_found,
+        _mcp_error,
+        _blocks_error,
+        _artifact_error,
+        _handled_exception,
+        _handled_exception_blocks,
+    ],
+    ids=lambda failing_tool: failing_tool.name,
+)
+def test_tool_called_with_a_tool_call_records_its_soft_error(failing_tool):
+    calls = []
+
+    message = failing_tool.invoke(
+        _tool_call(failing_tool.name), {"callbacks": [_handler(calls)]}
+    )
+
+    assert isinstance(message, ToolMessage)
+    trace = calls[0]["body"]["trace"]
+    [span] = trace["spans"]
+    assert span["status"] == "ERROR"
+    assert span["error"] == "order not found"
+    assert "output" not in span
+    assert trace["error"] == "order not found"
+
+
+def test_tool_called_with_a_tool_call_names_an_error_without_text():
+    calls = []
+    silent = StructuredTool.from_function(
+        _raise_tool_exception, name="silent", handle_tool_error=lambda _error: ""
+    )
+
+    silent.invoke(_tool_call("silent"), {"callbacks": [_handler(calls)]})
+
+    [span] = calls[0]["body"]["trace"]["spans"]
+    assert span["status"] == "ERROR"
+    assert span["error"] == "Tool returned an error result"
+
+
+def test_tool_called_with_a_tool_call_keeps_a_successful_result():
+    calls = []
+
+    @tool
+    def found(order_id: str) -> dict:
+        """Look up an order."""
+        return {"status": "shipped"}
+
+    found.invoke(_tool_call("found"), {"callbacks": [_handler(calls)]})
+
+    trace = calls[0]["body"]["trace"]
+    [span] = trace["spans"]
+    assert span.get("status") is None
+    assert "error" not in span
+    assert "output" in span
+    assert trace["error"] is None
+
+
+def test_create_agent_records_a_soft_tool_error():
+    calls = []
+    handler = _handler(calls, agent_name="support-agent")
+    model = ScriptedChatModel(
+        responses=[
+            AIMessage(
+                content="",
+                tool_calls=[
+                    {"name": "_not_found", "args": {"order_id": "1843"}, "id": "call_1"}
+                ],
+            ),
+            AIMessage(content="I couldn't find that order."),
+        ]
+    )
+    agent = create_agent(model=model, tools=[_not_found], name="support-agent")
+
+    asyncio.run(
+        agent.ainvoke(
+            {"messages": [{"role": "user", "content": "where is 1843?"}]},
+            {"callbacks": [handler]},
+        )
+    )
+    handler.flush()
+
+    [tool_span] = [
+        span for span in calls[0]["body"]["trace"]["spans"] if span["type"] == "tool"
+    ]
+    assert tool_span["status"] == "ERROR"
+    assert tool_span["error"] == "order not found"
 
 
 _request_id = contextvars.ContextVar("request_id")

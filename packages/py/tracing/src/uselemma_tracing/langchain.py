@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import functools
+import threading
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -15,7 +17,8 @@ from .langchain_eviction import (
     maybe_evict_stale_traces,
 )
 from .langchain_span_filter import StoredRun, end_run_handle, store_run
-from .payload import BeforeSend
+from .langchain_tool_result import tool_end_error
+from .payload import BeforeSend, lookup_id
 from .error_message import describe_error, fail_open_generations
 from .langsmith_parent import resolve_traceable_ghost
 from .model import pick_generation_model_identity, pick_model_identity
@@ -120,20 +123,6 @@ def _serialized_name(serialized: Any, fallback: str) -> str:
     if isinstance(ids, list) and ids:
         return str(ids[-1])
     return fallback
-
-
-def _lookup_string(
-    sources: list[dict[str, Any] | None],
-    keys: list[str],
-) -> str | None:
-    for source in sources:
-        if not source:
-            continue
-        for key in keys:
-            value = source.get(key)
-            if isinstance(value, str) and value:
-                return value
-    return None
 
 
 def _tag_value(tags: list[str] | None, keys: list[str]) -> str | None:
@@ -630,6 +619,37 @@ def llm_token_usage(response: Any) -> dict[str, int | float] | None:
                 return from_item
     return None
 
+
+def _locked(callback: Callable[..., None]) -> Callable[..., None]:
+    """Run a handler callback under the handler's lock, then deliver the traces
+    it finished once the lock is released, so a send never holds up another
+    thread's callback. A callback re-entered on the same thread leaves its
+    traces for the outermost call to deliver.
+    """
+
+    @functools.wraps(callback)
+    def run(self: LemmaLangChainCallbackHandler, *args: Any, **kwargs: Any) -> None:
+        finished: list[tuple[TraceContext, datetime, datetime]] = []
+        try:
+            with self._lock:
+                self._depth += 1
+                try:
+                    callback(self, *args, **kwargs)
+                finally:
+                    # Swapped before the count drops, so a call that re-enters
+                    # here appends to the list this call takes.
+                    if self._depth == 1:
+                        finished, self._finished = self._finished, []
+                    self._depth -= 1
+        finally:
+            for context, started_at, ended_at in finished:
+                self.lemma._deliver_automatic_without_blocking_loop(
+                    context, started_at, ended_at
+                )
+
+    return run
+
+
 class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
     """LangChain callback handler that owns one Lemma trace per root run.
 
@@ -641,8 +661,8 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
     — root input and any completed child spans — rather than silently
     dropped. A cancelled run is not marked as an error. ``flush()`` /
     ``shutdown()`` still finalize every remaining open trace immediately.
-    A model call still open when its trace is sent is closed as failed, with
-    the run's error when there is one.
+    A model call still open when its failed run's trace is sent is closed
+    with the run's error.
     """
 
     name = "lemma"
@@ -691,9 +711,29 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         self.include_span = include_span
         self.open_trace_ttl = coerce_ttl(open_trace_ttl)
         self.eviction_interval = coerce_interval(eviction_interval)
+        # LangChain calls one handler from many threads: requests that share
+        # it, and the parallel branches of a sync run. Callbacks change this
+        # state only under the lock. It is reentrant because the cycle
+        # collector can close an abandoned stream generator on a thread that
+        # holds it, and LangChain then calls on_chain_error on that thread in
+        # the middle of the outer callback, so loops over the maps iterate a
+        # snapshot.
+        self._lock = threading.RLock()
+        # ``_locked`` calls in progress on the thread that holds the lock.
+        self._depth = 0
         self._last_eviction: datetime | None = None
         self._runs: dict[str, StoredRun] = {}
         self._traces: dict[str, _StoredTrace] = {}
+        # Traces finalized under the lock, delivered by ``_locked`` after it.
+        self._finished: list[tuple[TraceContext, datetime, datetime]] = []
+
+    # Copies must share the run and trace maps and the lock, so a deep copy of
+    # a model or config that holds this handler returns the handler itself.
+    def __deepcopy__(self, memo: dict[int, Any]) -> LemmaLangChainCallbackHandler:
+        return self
+
+    def __copy__(self) -> LemmaLangChainCallbackHandler:
+        return self
 
     def _store_run(
         self,
@@ -739,7 +779,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             "conversation_id",
             "session_id",
         ]
-        return _lookup_string([metadata, self.metadata], keys) or _tag_value(tags, keys)
+        return lookup_id([metadata, self.metadata], keys) or _tag_value(tags, keys)
 
     def _resolve_user_id(
         self,
@@ -747,11 +787,11 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         tags: list[str] | None = None,
     ) -> str | None:
         if self.user_id_key:
-            return _lookup_string(
+            return lookup_id(
                 [metadata, self.metadata], [self.user_id_key]
             ) or _tag_value(tags, [self.user_id_key])
         keys = ["user_id", "userId", "resourceId"]
-        return _lookup_string([metadata, self.metadata], keys) or _tag_value(tags, keys)
+        return lookup_id([metadata, self.metadata], keys) or _tag_value(tags, keys)
 
     def _apply_identity(
         self,
@@ -875,9 +915,6 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
                 self._runs.pop(run_id, None)
 
     def _maybe_evict_stale_traces(self) -> None:
-        run_activity: dict[str, list[datetime]] = {}
-        for run in self._runs.values():
-            run_activity.setdefault(run.owning_trace_id, []).append(run.started_at)
         self._last_eviction = maybe_evict_stale_traces(
             self._traces,
             ttl=self.open_trace_ttl,
@@ -885,8 +922,14 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             last_eviction=self._last_eviction,
             now=_now(),
             finalize=self._finalize,
-            run_activity=run_activity,
+            run_activity=self._run_activity,
         )
+
+    def _run_activity(self) -> dict[str, list[datetime]]:
+        activity: dict[str, list[datetime]] = {}
+        for run in list(self._runs.values()):
+            activity.setdefault(run.owning_trace_id, []).append(run.started_at)
+        return activity
 
     def _finalize(self, owning_trace_id: str, stored: _StoredTrace) -> None:
         self._traces.pop(owning_trace_id, None)
@@ -896,12 +939,13 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         stored.ended = True
 
         ended_at = stored.latest_end or _now()
-        # LangChain reports no end or error for a model call interrupted by
-        # cancellation. A filtered run holds its parent's handle, not its own.
+        # LangChain reports a cancelled run on the chain but reports no end or
+        # error for the model call in flight. A filtered run holds its parent's
+        # handle, not its own.
         fail_open_generations(
             (
                 run.handle
-                for run in self._runs.values()
+                for run in list(self._runs.values())
                 if run.owning_trace_id == owning_trace_id
                 and run.kind == "llm"
                 and not run.skipped
@@ -920,11 +964,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             stored.context.fail(stored.root_error)
         elif stored.root_output is not None:
             stored.context.output(stored.root_output)
-        # Called on the event loop's thread for every ainvoke(), and for a sync
-        # invoke() inside a running loop; delivery is handed off in both cases.
-        self.lemma._deliver_automatic_without_blocking_loop(
-            stored.context, started_at, ended_at
-        )
+        self._finished.append((stored.context, started_at, ended_at))
 
     def _maybe_finalize_owner(self, run: StoredRun, ended_at: datetime) -> None:
         if not run.owns_trace:
@@ -936,7 +976,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         self._finalize(run.owning_trace_id, stored)
 
     def _deferred_owner_for(self, owning_trace_id: str) -> StoredRun | None:
-        for run in self._runs.values():
+        for run in list(self._runs.values()):
             if (
                 run.owns_trace
                 and run.defer_finalize
@@ -945,6 +985,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
                 return run
         return None
 
+    @_locked
     def on_chain_start(
         self,
         serialized: Any,
@@ -1015,6 +1056,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             ),
         )
 
+    @_locked
     def on_chain_end(self, outputs: Any, *, run_id: str, **_: Any) -> None:
         run = self._runs.pop(str(run_id), None)
         if run is None:
@@ -1036,6 +1078,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             if run.owns_trace:
                 self._finalize(run.owning_trace_id, stored)
 
+    @_locked
     def on_chain_error(self, error: BaseException, *, run_id: str, **_: Any) -> None:
         run = self._runs.pop(str(run_id), None)
         if run is None:
@@ -1058,6 +1101,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
                 self._note_root_error(stored, message)
                 self._finalize(run.owning_trace_id, stored)
 
+    @_locked
     def on_llm_start(
         self,
         serialized: Any,
@@ -1121,6 +1165,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             ),
         )
 
+    @_locked
     def on_chat_model_start(
         self,
         serialized: Any,
@@ -1185,6 +1230,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             ),
         )
 
+    @_locked
     def on_llm_end(self, response: Any, *, run_id: str, **_: Any) -> None:
         run_key = str(run_id)
         run = self._runs.get(run_key)
@@ -1253,6 +1299,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         self._runs.pop(deferred.root_run_id, None)
         self._maybe_finalize_owner(deferred, ended_at)
 
+    @_locked
     def on_llm_error(self, error: BaseException, *, run_id: str, **_: Any) -> None:
         run = self._runs.pop(str(run_id), None)
         if run is None:
@@ -1276,6 +1323,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             return
         self._finalize_deferred_owner(run.owning_trace_id, ended_at, message)
 
+    @_locked
     def on_tool_start(
         self,
         serialized: Any,
@@ -1330,12 +1378,13 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             ),
         )
 
+    @_locked
     def on_tool_end(self, output: Any, *, run_id: str, **_: Any) -> None:
         run = self._runs.pop(str(run_id), None)
         if run is None:
             return
         ended_at = _now()
-        soft_error = tool_result_error(output)
+        soft_error = tool_end_error(output)
         if soft_error is not None:
             end_run_handle(
                 run,
@@ -1363,6 +1412,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
 
         self._maybe_finalize_owner(run, ended_at)
 
+    @_locked
     def on_tool_error(self, error: BaseException, *, run_id: str, **_: Any) -> None:
         run = self._runs.pop(str(run_id), None)
         if run is None:
@@ -1386,6 +1436,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             return
         self._finalize_deferred_owner(run.owning_trace_id, ended_at, message)
 
+    @_locked
     def on_retriever_start(
         self,
         serialized: Any,
@@ -1439,6 +1490,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             ),
         )
 
+    @_locked
     def on_retriever_end(self, documents: list[Any], *, run_id: str, **_: Any) -> None:
         run = self._runs.pop(str(run_id), None)
         if run is None:
@@ -1457,6 +1509,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
                 self._note_root_output(stored, documents)
         self._maybe_finalize_owner(run, ended_at)
 
+    @_locked
     def on_retriever_error(
         self, error: BaseException, *, run_id: str, **_: Any
     ) -> None:
@@ -1492,15 +1545,15 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         self._finalize_open_traces()
         await off_loop.await_pending()
 
+    @_locked
     def _finalize_open_traces(self) -> None:
         for trace_id, stored in list(self._traces.items()):
             self._finalize(trace_id, stored)
 
     def shutdown(self) -> None:
-        """Finalize open traces and reset integration state."""
+        """Finalize open traces, as ``flush()`` does. Runs that other threads
+        open meanwhile stay tracked, so they still end in a whole trace."""
         self.flush()
-        self._runs.clear()
-        self._traces.clear()
 
 
 def langchain(**options: Any) -> LemmaLangChainCallbackHandler:

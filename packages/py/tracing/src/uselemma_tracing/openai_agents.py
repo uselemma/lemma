@@ -10,7 +10,7 @@ from typing import Any
 from .client import Lemma, SpanHandle, TraceContext, _datetime_or_now, _duration_ms, _now
 from . import off_loop
 from .debug_mode import _lemma_debug
-from .error_message import describe_error, fail_open_generations
+from .error_message import describe_error
 from .model import pick_model_identity
 from .openai_agents_containers import (
     SpanRecord,
@@ -22,7 +22,9 @@ from .openai_agents_generation import (
     reply_from_response,
     span_data_for_attribute,
 )
+from .payload import lookup_id
 from .reply_text import generation_output
+from .serialize import dumps_json
 from .tool_result import tool_result_error
 
 _LIVE_SPAN_DATA_KEYS = (
@@ -112,26 +114,7 @@ def _parse_maybe_json(value: Any) -> Any:
 
 
 def _json(value: Any) -> str | None:
-    if value is None:
-        return None
-    try:
-        return json.dumps(value, separators=(",", ":"), default=str)
-    except TypeError:
-        return str(value)
-
-
-def _lookup_string(
-    sources: list[dict[str, Any] | None],
-    keys: list[str],
-) -> str | None:
-    for source in sources:
-        if not source:
-            continue
-        for key in keys:
-            value = source.get(key)
-            if isinstance(value, str) and value:
-                return value
-    return None
+    return None if value is None else dumps_json(value, separators=(",", ":"))
 
 
 def _message_content(message: Any) -> Any:
@@ -358,12 +341,12 @@ class LemmaOpenAIAgentsProcessor:
             keys.append("thread_id")
         if "threadId" not in keys:
             keys.append("threadId")
-        return _lookup_string([metadata, self.metadata], keys)
+        return lookup_id([metadata, self.metadata], keys)
 
     def _resolve_user_id(self, metadata: dict[str, Any] | None = None) -> str | None:
         if self.user_id_key:
-            return _lookup_string([metadata, self.metadata], [self.user_id_key])
-        return _lookup_string(
+            return lookup_id([metadata, self.metadata], [self.user_id_key])
+        return lookup_id(
             [metadata, self.metadata],
             ["userId", "user_id", "resourceId"],
         )
@@ -429,22 +412,12 @@ class LemmaOpenAIAgentsProcessor:
         backoff holds up the other trace hooks.
         """
         self._traces.pop(trace_id, None)
+        self._forget_trace_spans(trace_id)
         if stored.ended:
-            self._forget_trace_spans(trace_id)
             return None
         stored.ended = True
 
         ended_at = stored.latest_end or _now()
-        fail_open_generations(
-            (
-                record.handle
-                for record in self._spans.values()
-                if record.trace_id == trace_id and _is_generation_type(record.type)
-            ),
-            stored.root_error,
-            ended_at,
-        )
-        self._forget_trace_spans(trace_id)
         started_at = stored.earliest_start or stored.started_at or ended_at
         root_duration = _duration_ms(started_at, ended_at)
         if root_duration is not None:

@@ -175,7 +175,7 @@ Prompts, tool inputs, tool outputs, model output, and error messages are always 
 | `flush()` | Send the integration’s completed traces and await ingest delivery |
 | `shutdown()` | Flush and clear state in workers / serverless teardown |
 
-A model call still in flight when the trace is sent is closed as failed: its generation gets an end time, status `ERROR`, and the run’s error (the one you passed to `fail(error)`), and keeps its model and input.
+When you call `fail(error)`, a model call still in flight is closed as failed: its generation gets an end time, status `ERROR`, and that error, and keeps its model and input.
 
 ```typescript
 const lemmaTelemetry = vercelAI();

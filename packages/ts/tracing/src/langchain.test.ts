@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { captureWarnings, jsonBody, withFakeTimers } from "../test-helpers";
+import {
+  captureWarnings,
+  gate,
+  jsonBody,
+  settlesWithin,
+  withFakeTimers,
+} from "../test-helpers";
 import { INGEST_MAX_ATTEMPTS } from "./delivery";
 import { langChain, langGraph } from "./langchain";
 
@@ -143,7 +149,6 @@ describe("langChain", () => {
       },
       "llm-solo",
     );
-    // Owned LLM ends with tool_calls defer finalize until flush / final answer.
     await h.flush();
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -771,7 +776,48 @@ describe("langChain", () => {
     });
   });
 
-  it("keeps an owned LLM open for tools when the generation has tool_calls", async () => {
+  it("nests a hand-driven tool under a generation that asked for it inside a chain", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const h = handler(fetchMock);
+
+    h.handleChainStart({ name: "agent" }, "lookup", "chain-1");
+    h.handleChatModelStart(
+      { name: "ChatOpenAI", id: ["langchain_openai", "ChatOpenAI"] },
+      [[{ type: "human", content: "lookup" }]],
+      "llm-1",
+      "chain-1",
+    );
+    await h.handleLLMEnd(
+      {
+        generations: [
+          [
+            {
+              message: {
+                type: "ai",
+                content: "",
+                tool_calls: [{ id: "c1", name: "search", args: { q: "1" } }],
+              },
+            },
+          ],
+        ],
+      },
+      "llm-1",
+    );
+    h.handleToolStart({ name: "search" }, { q: "1" }, "tool-1", "llm-1");
+    await h.handleToolEnd({ ok: true }, "tool-1");
+    await h.handleChainEnd("found it", "chain-1");
+    await h.flush();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const spans: { id: string; type: string; parent_id?: string }[] = jsonBody(
+      fetchMock.mock.calls[0],
+    ).trace.spans;
+    const generation = spans.find((span) => span.type === "generation");
+    const tool = spans.find((span) => span.type === "tool");
+    expect(tool?.parent_id).toBe(generation?.id);
+  });
+
+  it("sends an owned LLM's trace when it ends, even when it asks for tools", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const h = handler(fetchMock);
 
@@ -796,7 +842,9 @@ describe("langChain", () => {
       },
       "llm-1",
     );
-    expect(fetchMock).not.toHaveBeenCalled();
+    // Sent from its own end callback, without a flush.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
 
     h.handleToolStart(
       { name: "search" },
@@ -819,20 +867,22 @@ describe("langChain", () => {
     );
 
     await h.flush();
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    const body = jsonBody(fetchMock.mock.calls[0]);
-    expect(body.trace).toMatchObject({
-      input: "lookup",
-      output: "found it",
-    });
-    expect(body.trace.spans.map((s: { type: string }) => s.type)).toEqual([
-      "generation",
-      "tool",
-      "generation",
+    // Real LangChain never starts a run under an LLM run; in this hand-driven
+    // sequence each later run opens its own trace.
+    const traces = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+    expect(
+      traces.map((t: { input: unknown; spans: { type: string }[] }) => [
+        t.input,
+        t.spans.map((span) => span.type),
+      ]),
+    ).toEqual([
+      ["lookup", ["generation"]],
+      [{ q: "1" }, ["tool"]],
+      ["lookup", ["generation"]],
     ]);
   });
 
-  it("flush finalizes open traces once and shutdown does not resend", async () => {
+  it("flush leaves open traces open, and shutdown sends them once", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const h = handler(fetchMock);
 
@@ -846,6 +896,9 @@ describe("langChain", () => {
     await h.handleLLMEnd({ generations: [[{ text: "partial" }]] }, "llm-1");
 
     await h.flush();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await h.shutdown();
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(jsonBody(fetchMock.mock.calls[0]).trace).toMatchObject({
       name: "open",
@@ -859,34 +912,50 @@ describe("langChain", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
-  it("closes a model call still open when the run fails as failed", async () => {
+  it("flush on a shared handler sends only ended roots and leaves concurrent runs intact", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const h = handler(fetchMock);
 
-    h.handleChainStart({ name: "open" }, "hi", "chain-1");
-    h.handleLLMStart(
-      { id: ["langchain", "chat_models", "openai", "ChatOpenAI"], kwargs: { model: "gpt-4o" } },
-      ["hi"],
-      "llm-1",
-      "chain-1",
+    h.handleChainStart({ name: "fast" }, "fast question", "chain-fast");
+    h.handleChainStart({ name: "slow" }, "slow question", "chain-slow");
+    h.handleRetrieverStart(
+      { name: "retrieve" },
+      "slow question",
+      "ret-slow",
+      "chain-slow",
     );
-    await h.handleChainError(new Error("The operation was aborted"), "chain-1");
+    await h.handleChainEnd("fast answer", "chain-fast");
+
+    // The fast request's flush must not touch the slow request's open trace.
+    await h.flush();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(jsonBody(fetchMock.mock.calls[0]).trace).toMatchObject({
+      name: "fast",
+      output: "fast answer",
+    });
+
+    await h.handleRetrieverEnd([{ pageContent: "doc" }], "ret-slow");
+    h.handleToolStart({ name: "answer" }, "doc", "tool-slow", "chain-slow");
+    await h.handleToolEnd("slow answer", "tool-slow");
+    await h.handleChainEnd("slow answer", "chain-slow");
     await h.flush();
 
-    const trace = jsonBody(fetchMock.mock.calls[0]).trace;
-    expect(trace).toMatchObject({
-      status: "ERROR",
-      error: "The operation was aborted",
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    const slow = jsonBody(fetchMock.mock.calls[1]).trace;
+    expect(slow).toMatchObject({
+      name: "slow",
+      input: "slow question",
+      output: "slow answer",
     });
-    expect(trace.spans[0]).toMatchObject({
-      type: "generation",
-      status: "ERROR",
-      error: "The operation was aborted",
-      model: "gpt-4o",
-      input: ["hi"],
-    });
-    expect(trace.spans[0].ended_at).toEqual(expect.any(String));
-    expect(trace.spans[0]).not.toHaveProperty("output");
+    expect(
+      slow.spans.map((s: { name: string; ended_at?: string }) => [
+        s.name,
+        Boolean(s.ended_at),
+      ]),
+    ).toEqual([
+      ["retrieve", true],
+      ["answer", true],
+    ]);
   });
 
   it("attaches children with unknown parents as root-level spans of a new owned trace", async () => {
@@ -923,6 +992,75 @@ describe("langChain", () => {
     ).resolves.toBeUndefined();
     expect(fetchMock).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns from root end callbacks before ingest answers, and flush awaits the sends", async () => {
+    const ingest = gate();
+    const fetchMock = vi.fn(async () => {
+      await ingest.opened;
+      return new Response("{}", { status: 201 });
+    });
+    const h = handler(fetchMock);
+
+    h.handleChainStart({ name: "ok-agent" }, "hi", "chain-1");
+    h.handleChainStart({ name: "failing-agent" }, "hi", "chain-2");
+    // LangChain awaits these inline, so they must not wait on delivery;
+    // returning undefined keeps that checkable.
+    expect(h.handleChainEnd("done", "chain-1")).toBeUndefined();
+    expect(h.handleChainError(new Error("boom"), "chain-2")).toBeUndefined();
+
+    const flushing = h.flush();
+    expect(await settlesWithin(flushing, 50)).toBe(false);
+    ingest.open();
+    await flushing;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("an overlapping shutdown waits for a send another shutdown started", async () => {
+    const ingest = gate();
+    const fetchMock = vi.fn(async () => {
+      await ingest.opened;
+      return new Response("{}", { status: 201 });
+    });
+    const h = handler(fetchMock);
+
+    h.handleChainStart({ name: "open" }, "hi", "chain-1");
+    const first = h.shutdown();
+    const second = h.shutdown();
+    expect(await settlesWithin(second, 50)).toBe(false);
+
+    ingest.open();
+    await Promise.all([first, second]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a trace whose root reuses the run id of a trace not yet sent", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const h = handler(fetchMock);
+
+    h.handleChainStart({ name: "agent" }, "first", "run-1");
+    await h.handleChainEnd("first answer", "run-1");
+    h.handleChainStart({ name: "agent" }, "second", "run-1");
+    h.handleToolStart({ name: "lookup" }, "q", "tool-1", "run-1");
+    // Let the first trace's delayed send run while the second is open.
+    await new Promise((resolve) => setImmediate(resolve));
+    await h.handleToolEnd("found", "tool-1");
+    await h.handleChainEnd("second answer", "run-1");
+    await h.flush();
+
+    const traces = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+    expect(
+      traces.map(
+        (t: { input: string; output: string; spans: { name: string }[] }) => ({
+          input: t.input,
+          output: t.output,
+          spans: t.spans.map((span) => span.name),
+        }),
+      ),
+    ).toEqual([
+      { input: "first", output: "first answer", spans: [] },
+      { input: "second", output: "second answer", spans: ["lookup"] },
+    ]);
   });
 
   it("forwards release onto the ingest payload", async () => {

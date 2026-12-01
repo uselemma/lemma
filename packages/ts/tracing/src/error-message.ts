@@ -118,13 +118,12 @@ function safeText(value: unknown): string {
 
 const GENERIC_ERROR_NAME = "Error";
 
-/** Recorded on a model call still open when its trace is sent and the run reported no error. */
-export const UNFINISHED_GENERATION_ERROR = "Model call did not finish";
-
 /**
- * Close model calls still open when their trace is sent. A call that never
- * returned gets the run's error, or UNFINISHED_GENERATION_ERROR when the run
- * reported none. Calls that already completed are left as they are.
+ * Close model calls still open when their failed run's trace is sent. A call
+ * that never returned gets the run's error. Calls that already completed are
+ * left as they are, and so is every call when the run reported no error: a
+ * trace sent while its run is still in progress (a shutdown, the idle TTL)
+ * says nothing about how its open calls will end.
  */
 export function failOpenGenerations(
   handles: Iterable<
@@ -133,7 +132,6 @@ export function failOpenGenerations(
   runError: string | undefined,
   endedAt: Date,
 ) {
-  for (const handle of handles) {
-    handle?.failUnfinished(runError ?? UNFINISHED_GENERATION_ERROR, endedAt);
-  }
+  if (!runError) return;
+  for (const handle of handles) handle?.failUnfinished(runError, endedAt);
 }

@@ -2,16 +2,13 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterable
 from datetime import datetime
 from typing import Any
 
-GENERIC_ERROR_NAME = "Error"
+from .serialize import dumps_json
 
-# Recorded on a model call still open when its trace is sent and the run
-# reported no error.
-UNFINISHED_GENERATION_ERROR = "Model call did not finish"
+GENERIC_ERROR_NAME = "Error"
 
 # Base classes whose name adds nothing to the message they already carry.
 _GENERIC_ERROR_NAMES = frozenset({"Exception", "BaseException", GENERIC_ERROR_NAME})
@@ -82,10 +79,11 @@ def _stringify(error: dict[str, Any]) -> str:
     try:
         # Compact separators keep the text identical to the TypeScript SDK's
         # JSON.stringify, so the same failure groups as one message.
-        text = json.dumps(error, default=str, separators=(",", ":"))
+        text = dumps_json(error, separators=(",", ":"))
         if text and text != "{}":
             return text
-    except (TypeError, ValueError):
+    except ValueError:
+        # An int too long to print as text; every other value encodes.
         pass
     return str(error).strip() or GENERIC_ERROR_NAME
 
@@ -95,11 +93,15 @@ def fail_open_generations(
     run_error: str | None,
     ended_at: datetime,
 ) -> None:
-    """Close model calls still open when their trace is sent.
+    """Close model calls still open when their failed run's trace is sent.
 
     ``handles`` are span handles. A call that never returned gets the run's
-    error, or ``UNFINISHED_GENERATION_ERROR`` when the run reported none.
-    Calls that already completed are left as they are.
+    error. Calls that already completed are left as they are, and so is every
+    call when the run reported no error: a trace sent while its run is still
+    in progress (a flush, a shutdown, the idle TTL) says nothing about how its
+    open calls will end.
     """
+    if not run_error:
+        return
     for handle in handles:
-        handle.fail_unfinished(run_error or UNFINISHED_GENERATION_ERROR, ended_at)
+        handle.fail_unfinished(run_error, ended_at)

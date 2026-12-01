@@ -9,12 +9,11 @@ meta:
   audience: "Engineers using the Python tracing SDK"
 ---
 
-<Update label="7.14.1" description="November 30, 2026" tags={["Bug fixes", "[Generations]", "[LangChain]", "[OpenAI Agents]"]} rss={{ title: "Interrupted model calls are recorded as failed" }}>
+<Update label="7.14.1" description="December 1, 2026" tags={["Bug fixes", "[Generations]", "[LangChain]", "[OpenAI Agents]"]} rss={{ title: "Model calls interrupted by a failed run are recorded as failed" }}>
 
   ## Generations
 
-  - **Interrupted model calls:** A model call still running when its trace is sent is now closed with an end time, status `ERROR`, and an error message, and keeps its model and input. Before, the generation was sent with no end time and no status, so it looked like a call that returned nothing. The message is the run’s error when the run failed, and “Model call did not finish” otherwise.
-  - **LangChain:** When a run is cancelled or times out, LangChain reports the failure on the chain but not on the model call in flight. That generation now carries the run’s error, such as `CancelledError`. A trace sent by `flush()` or after `open_trace_ttl` is still not marked as failed; only its open model calls are.
+  - **LangChain:** When a run is cancelled or times out, LangChain reports the failure on the chain but not on the model call in flight. That generation is now closed with an end time, status `ERROR`, and the run’s error, such as `CancelledError`, and keeps its model and input. Before, it was sent with no end time and no status. A trace that `flush()` or the idle TTL sends without an error is unchanged.
   - **OpenAI Agents:** A model call that a timeout or cancellation interrupts is recorded as failed with the name of the exception that ended it, such as `CancelledError`. Before, it was sent with no output and no status.
 
 </Update>
