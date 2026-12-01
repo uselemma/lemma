@@ -46,6 +46,7 @@ export {
   recordCodingAgentToolResult,
   recordCodingAgentToolStart,
   startCodingAgentTurn,
+  type CodingAgentEarlierResponse,
   type CodingAgentHarnessId,
   type CodingAgentToolCall,
   type CodingAgentToolResult,
