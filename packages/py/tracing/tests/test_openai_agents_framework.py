@@ -21,6 +21,8 @@ import pytest
 pytest.importorskip("agents")
 
 from agents import Agent, Runner, set_trace_processors, trace
+from agents import run as agents_run
+from agents.run import AgentRunner
 from agents.items import ModelResponse
 from agents.models.interface import Model
 from agents.tracing import generation_span
@@ -138,7 +140,12 @@ def _gated_transport(calls, release):
     return transport
 
 
-def test_run_sync_returns_after_its_trace_is_delivered():
+@pytest.mark.parametrize(
+    "run_sync",
+    [Runner.run_sync, AgentRunner().run_sync],
+    ids=["Runner", "AgentRunner"],
+)
+def test_run_sync_returns_after_its_trace_is_delivered(run_sync):
     calls = []
 
     def slow_transport(_url, _headers, body):
@@ -150,9 +157,29 @@ def test_run_sync_returns_after_its_trace_is_delivered():
     set_trace_processors([instrument_openai_agents(lemma=lemma)])
     agent = Agent(name="support-agent", model=ScriptedModel("hello"))
 
-    result = Runner.run_sync(agent, "hi")
+    result = run_sync(agent, "hi")
 
     assert result.final_output == "hello"
+    assert len(calls) == 1
+
+
+def test_a_reshaped_runner_class_falls_back_without_losing_traces(monkeypatch):
+    class Reshaped:
+        pass
+
+    calls = []
+    monkeypatch.setattr(agents_run, "AgentRunner", Reshaped)
+    openai_agents_module._run_sync_codes.cache_clear()
+    try:
+        lemma = Lemma(api_key="key", project_id=PROJECT_ID, transport=make_transport(calls))
+        processor = instrument_openai_agents(lemma=lemma)
+        set_trace_processors([processor])
+        Runner.run_sync(Agent(name="support-agent", model=ScriptedModel("hello")), "hi")
+        processor.force_flush()
+    finally:
+        monkeypatch.undo()
+        openai_agents_module._run_sync_codes.cache_clear()
+
     assert len(calls) == 1
 
 

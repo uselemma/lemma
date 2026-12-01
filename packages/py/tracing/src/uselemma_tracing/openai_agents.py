@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import functools
+import importlib
 import inspect
 import json
 import threading
@@ -219,16 +220,22 @@ def _span_input(data: dict[str, Any]) -> Any:
 @functools.cache
 def _run_sync_codes() -> frozenset[CodeType]:
     try:
-        from agents import run
+        run = importlib.import_module("agents.run")
     except ImportError:
         return frozenset()
-    # Looked up by name so a runner class that moves doesn't hide the other.
-    runners = (getattr(run, name, None) for name in ("Runner", "AgentRunner"))
-    return frozenset(
-        inspect.unwrap(runner.run_sync).__code__
-        for runner in runners
-        if runner is not None
+    # Each entry point is looked up on its own and skipped when the SDK
+    # reshapes it, so a change falls back to the hand-off instead of raising
+    # in on_trace_end and losing every trace.
+    methods = (
+        getattr(getattr(run, name, None), "run_sync", None)
+        for name in ("Runner", "AgentRunner")
     )
+    codes = (
+        getattr(inspect.unwrap(method), "__code__", None)
+        for method in methods
+        if method is not None
+    )
+    return frozenset(code for code in codes if code is not None)
 
 
 def _called_from_run_sync() -> bool:
