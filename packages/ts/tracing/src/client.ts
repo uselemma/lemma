@@ -18,13 +18,15 @@ import {
   lemmaDebug,
 } from "./debug-mode";
 import {
+  AWAITED_DELIVERY,
+  BACKGROUND_DELIVERY,
   deliver,
+  type DeliveryBudget,
   type DeliveryFailure,
   failedBeforeSending,
-  INGEST_MAX_ATTEMPTS,
-  INGEST_STRICT_ATTEMPTS,
   ingestFailureHint,
   sleep,
+  STRICT_DELIVERY,
   withIngestTimeout,
 } from "./delivery";
 import { reportDroppedTrace } from "./dropped-traces";
@@ -1194,7 +1196,12 @@ export class Lemma {
         traceOptions,
         async (trace, startedAt, endedAt) => {
           try {
-            await this.flushTraceAutomatic(trace, startedAt, endedAt);
+            await this.flushTraceAutomatic(
+              trace,
+              startedAt,
+              endedAt,
+              BACKGROUND_DELIVERY,
+            );
           } finally {
             // Drop the handle once ended so long-lived clients don't retain
             // every historical TraceHandle (and its spans/payloads) forever.
@@ -1223,7 +1230,12 @@ export class Lemma {
       } catch (error) {
         // Only the agent's own failure belongs in this branch.
         context.fail(error);
-        await this.flushTraceAutomatic(context, startedAt, new Date());
+        await this.flushTraceAutomatic(
+          context,
+          startedAt,
+          new Date(),
+          AWAITED_DELIVERY,
+        );
         throw error;
       }
 
@@ -1233,7 +1245,12 @@ export class Lemma {
       // Automatic delivery is outside the agent's try: a transport failure
       // must not be recorded as an agent failure. Fail-open so Lemma being
       // down cannot fail the caller's app; ingest() stays strict for retries.
-      await this.flushTraceAutomatic(context, startedAt, new Date());
+      await this.flushTraceAutomatic(
+        context,
+        startedAt,
+        new Date(),
+        AWAITED_DELIVERY,
+      );
       return result;
     })();
   }
@@ -1264,7 +1281,7 @@ export class Lemma {
       context,
       options.startedAt,
       options.endedAt ?? new Date(),
-      INGEST_STRICT_ATTEMPTS,
+      STRICT_DELIVERY,
     );
     if (failure) throw failure.error;
   }
@@ -1535,13 +1552,9 @@ export class Lemma {
     context: TraceContext,
     startedAt: Date,
     endedAt: Date,
+    budget: DeliveryBudget,
   ) {
-    const failure = await this.sendTrace(
-      context,
-      startedAt,
-      endedAt,
-      INGEST_MAX_ATTEMPTS,
-    );
+    const failure = await this.sendTrace(context, startedAt, endedAt, budget);
     if (failure) reportDroppedTrace(context.id, failure.cause);
   }
 
@@ -1554,14 +1567,14 @@ export class Lemma {
     context: TraceContext,
     startedAt: Date,
     endedAt: Date,
-    maxAttempts: number,
+    budget: DeliveryBudget,
   ): Promise<DeliveryFailure | undefined> {
     const built = this.buildIngestBody(context, startedAt, endedAt);
     if (!built.ok) return built;
     const result = await deliver(
       (signal) => this.postIngest(built.body, signal),
       { traceId: context.id, projectId: this.projectId },
-      maxAttempts,
+      budget,
     );
     if (!result.ok) return result;
     // Debug-only checks; the trace is already stored, so a failure here

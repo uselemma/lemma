@@ -27,6 +27,15 @@ export async function withFakeTimers<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
+/** The result of `run` on fake timers, and the fake milliseconds it took. */
+export function timed<T>(run: () => Promise<T>) {
+  return withFakeTimers(async () => {
+    const startedAt = Date.now();
+    const result = await run();
+    return { result, elapsedMs: Date.now() - startedAt };
+  });
+}
+
 /** Silence and capture the SDK's console warnings for one test. */
 export function captureWarnings() {
   return vi.spyOn(console, "warn").mockImplementation(() => {});

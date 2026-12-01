@@ -1,6 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { withFakeTimers } from "../test-helpers";
+import { timed, withFakeTimers } from "../test-helpers";
 import {
+  AWAITED_DELIVERY,
+  AWAITED_INGEST_REQUEST_TIMEOUT_MS,
+  AWAITED_INGEST_TOTAL_TIMEOUT_MS,
+  BACKGROUND_DELIVERY,
   deliver,
   INGEST_MAX_ATTEMPTS,
   INGEST_REQUEST_TIMEOUT_MS,
@@ -10,6 +14,7 @@ import {
   ingestRetryDelayMs,
   isRetryableIngestStatus,
   parseRetryAfterMs,
+  STRICT_DELIVERY,
 } from "./delivery";
 
 const LOG = { traceId: "trace-1", projectId: "project-1" };
@@ -63,7 +68,7 @@ describe("delivery", () => {
 
   it("returns the response of a delivered trace", async () => {
     const post = respond(201, "{}");
-    const result = await deliver(post, LOG, INGEST_MAX_ATTEMPTS);
+    const result = await deliver(post, LOG, BACKGROUND_DELIVERY);
     expect(result.ok && result.response.status).toBe(201);
     expect(post).toHaveBeenCalledTimes(1);
   });
@@ -71,7 +76,7 @@ describe("delivery", () => {
   it("retries a 5xx up to the last attempt and names the cause", async () => {
     const post = respond(503, "busy");
     const result = await withFakeTimers(() =>
-      deliver(post, LOG, INGEST_MAX_ATTEMPTS),
+      deliver(post, LOG, BACKGROUND_DELIVERY),
     );
     expect(post).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
     expect(result).toMatchObject({
@@ -85,7 +90,7 @@ describe("delivery", () => {
 
   it("does not retry a rejected request, and names the fix", async () => {
     const post = respond(401, "bad key");
-    const result = await deliver(post, LOG, INGEST_MAX_ATTEMPTS);
+    const result = await deliver(post, LOG, BACKGROUND_DELIVERY);
     expect(post).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({
       ok: false,
@@ -99,7 +104,7 @@ describe("delivery", () => {
       .mockRejectedValueOnce(new TypeError("fetch failed"))
       .mockResolvedValue(new Response(null, { status: 201 }));
     const result = await withFakeTimers(() =>
-      deliver(post, LOG, INGEST_MAX_ATTEMPTS),
+      deliver(post, LOG, BACKGROUND_DELIVERY),
     );
     expect(result.ok).toBe(true);
     expect(post).toHaveBeenCalledTimes(2);
@@ -117,7 +122,7 @@ describe("delivery", () => {
       .mockResolvedValue(new Response(null, { status: 201 }));
 
     vi.useFakeTimers();
-    const pending = deliver(post, LOG, INGEST_MAX_ATTEMPTS);
+    const pending = deliver(post, LOG, BACKGROUND_DELIVERY);
     await vi.advanceTimersByTimeAsync(999);
     expect(post).toHaveBeenCalledTimes(1);
     await vi.advanceTimersByTimeAsync(1);
@@ -134,7 +139,7 @@ describe("delivery", () => {
           return new Promise<Response>(() => {});
         },
         LOG,
-        1,
+        STRICT_DELIVERY,
       ),
     );
     expect(result).toMatchObject({
@@ -146,7 +151,128 @@ describe("delivery", () => {
 
   it("sends once when one attempt is allowed", async () => {
     const post = respond(503, "busy");
-    await deliver(post, LOG, 1);
+    await deliver(post, LOG, STRICT_DELIVERY);
     expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  describe("a delivery the request awaits", () => {
+    it("gives up on a hung endpoint within the total ceiling", async () => {
+      const post = vi.fn(() => new Promise<Response>(() => {}));
+
+      const { result, elapsedMs } = await timed(() =>
+        deliver(post, LOG, AWAITED_DELIVERY),
+      );
+
+      expect(elapsedMs).toBeLessThanOrEqual(AWAITED_INGEST_TOTAL_TIMEOUT_MS);
+      expect(post).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
+      expect(result).toMatchObject({
+        ok: false,
+        cause: expect.stringMatching(
+          new RegExp(
+            `^after ${INGEST_MAX_ATTEMPTS} attempts: TimeoutError: .* \\(${AWAITED_INGEST_TOTAL_TIMEOUT_MS}ms delivery ceiling reached\\)$`,
+          ),
+        ),
+      });
+    });
+
+    it("times each attempt out at the awaited request timeout", async () => {
+      const post = vi
+        .fn()
+        .mockImplementationOnce(() => new Promise<Response>(() => {}))
+        .mockResolvedValue(new Response(null, { status: 201 }));
+
+      vi.useFakeTimers();
+      try {
+        const pending = deliver(post, LOG, AWAITED_DELIVERY);
+        await vi.advanceTimersByTimeAsync(
+          AWAITED_INGEST_REQUEST_TIMEOUT_MS - 1,
+        );
+        expect(post).toHaveBeenCalledTimes(1);
+        await vi.runAllTimersAsync();
+        await expect(pending).resolves.toMatchObject({ ok: true });
+        expect(post).toHaveBeenCalledTimes(2);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("does not retry once the backoff would pass the ceiling", async () => {
+      const post = vi.fn(
+        async () =>
+          new Response("slow down", {
+            status: 429,
+            headers: { "retry-after": "60" },
+          }),
+      );
+
+      const { elapsedMs } = await timed(() =>
+        deliver(post, LOG, { ...AWAITED_DELIVERY, totalTimeoutMs: 1_000 }),
+      );
+
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(elapsedMs).toBe(0);
+    });
+
+    it("names the ceiling only when it ended delivery", async () => {
+      const post = vi
+        .fn()
+        .mockResolvedValueOnce(new Response("busy", { status: 503 }))
+        .mockImplementation(() => new Promise<Response>(() => {}));
+
+      // A fast 503, then two full 4 s attempts: the attempt limit, not the
+      // 10 s ceiling, ends delivery.
+      const { result } = await timed(() =>
+        deliver(post, LOG, AWAITED_DELIVERY),
+      );
+
+      expect(post).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
+      expect(result.ok ? "" : result.cause).not.toContain("ceiling");
+    });
+
+    it("doesn't name the ceiling when a shortened last attempt fails fast", async () => {
+      const post = vi
+        .fn()
+        .mockImplementationOnce(() => new Promise<Response>(() => {}))
+        .mockImplementationOnce(() => new Promise<Response>(() => {}))
+        .mockResolvedValue(new Response("busy", { status: 503 }));
+
+      const { result, elapsedMs } = await timed(() =>
+        deliver(post, LOG, AWAITED_DELIVERY),
+      );
+
+      expect(post).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
+      expect(elapsedMs).toBeLessThan(AWAITED_INGEST_TOTAL_TIMEOUT_MS);
+      expect(result.ok ? "" : result.cause).toBe(
+        "after 3 attempts: ingest returned 503",
+      );
+    });
+
+    it("retries after a shortened attempt while the backoff still fits", async () => {
+      const post = vi
+        .fn()
+        .mockImplementationOnce(() => new Promise<Response>(() => {}))
+        .mockResolvedValueOnce(new Response("busy", { status: 503 }))
+        .mockResolvedValue(new Response(null, { status: 201 }));
+
+      const { result } = await timed(() =>
+        deliver(post, LOG, { ...AWAITED_DELIVERY, totalTimeoutMs: 6_000 }),
+      );
+
+      expect(result.ok).toBe(true);
+      expect(post).toHaveBeenCalledTimes(3);
+    });
+
+    it("keeps the longer budget for a background delivery", async () => {
+      const post = vi.fn(() => new Promise<Response>(() => {}));
+
+      const { elapsedMs } = await timed(() =>
+        deliver(post, LOG, BACKGROUND_DELIVERY),
+      );
+
+      expect(post).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
+      expect(elapsedMs).toBeGreaterThanOrEqual(
+        INGEST_MAX_ATTEMPTS * INGEST_REQUEST_TIMEOUT_MS,
+      );
+    });
   });
 });

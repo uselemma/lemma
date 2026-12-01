@@ -14,11 +14,24 @@ export const INGEST_STRICT_ATTEMPTS = 1;
  */
 export const INGEST_MAX_ATTEMPTS = 3;
 /**
- * Per-request timeout, the OTLP exporter default. Ingest answers once the
- * payload is stored and enqueued, so a healthy send finishes well inside it;
- * without one, a stalled connection blocks the caller indefinitely.
+ * Per-request timeout, the OTLP exporter default, for `TraceHandle.end()` and
+ * `ingest()`. Ingest answers once the payload is stored and enqueued, so a
+ * healthy send finishes well inside it; without one, a stalled connection
+ * blocks the caller indefinitely.
  */
 export const INGEST_REQUEST_TIMEOUT_MS = 10_000;
+/**
+ * Per-request timeout for a delivery the caller's request waits on, the
+ * callback form of `lemma.trace()`. Two full attempts and their backoff fit
+ * inside the total below, which shortens the third.
+ */
+export const AWAITED_INGEST_REQUEST_TIMEOUT_MS = 4_000;
+/**
+ * Ceiling for a delivery the caller's request waits on, every attempt and
+ * backoff included, so a hung ingest endpoint adds at most this much to the
+ * request.
+ */
+export const AWAITED_INGEST_TOTAL_TIMEOUT_MS = 10_000;
 /**
  * Delay before the first retry; each later retry doubles it. Jitter keeps
  * clients that failed together from retrying in lockstep.
@@ -74,6 +87,39 @@ export function ingestRetryDelayMs(
   );
 }
 
+/** How many sends one delivery makes, and how long they may take. */
+export type DeliveryBudget = {
+  maxAttempts: number;
+  requestTimeoutMs: number;
+  /** Ceiling for all attempts and backoff together. */
+  totalTimeoutMs: number;
+};
+
+/** A delivery the caller's request waits on. */
+export const AWAITED_DELIVERY: DeliveryBudget = {
+  maxAttempts: INGEST_MAX_ATTEMPTS,
+  requestTimeoutMs: AWAITED_INGEST_REQUEST_TIMEOUT_MS,
+  totalTimeoutMs: AWAITED_INGEST_TOTAL_TIMEOUT_MS,
+};
+
+/**
+ * `TraceHandle.end()`. Integrations that schedule `end()` after the run don't
+ * hold the request; any caller or callback that awaits `end()` waits out this
+ * whole budget.
+ */
+export const BACKGROUND_DELIVERY: DeliveryBudget = {
+  maxAttempts: INGEST_MAX_ATTEMPTS,
+  requestTimeoutMs: INGEST_REQUEST_TIMEOUT_MS,
+  totalTimeoutMs: Number.POSITIVE_INFINITY,
+};
+
+/** `ingest()`: one send that throws, so the producer can retry. */
+export const STRICT_DELIVERY: DeliveryBudget = {
+  maxAttempts: INGEST_STRICT_ATTEMPTS,
+  requestTimeoutMs: INGEST_REQUEST_TIMEOUT_MS,
+  totalTimeoutMs: Number.POSITIVE_INFINITY,
+};
+
 export function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -84,18 +130,17 @@ export function sleep(ms: number): Promise<void> {
  */
 export async function withIngestTimeout<T>(
   run: (signal: AbortSignal) => Promise<T>,
+  timeoutMs = INGEST_REQUEST_TIMEOUT_MS,
 ): Promise<T> {
   const controller = new AbortController();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timedOut = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
-      const error = new Error(
-        `ingest request timed out after ${INGEST_REQUEST_TIMEOUT_MS}ms`,
-      );
+      const error = new Error(`ingest request timed out after ${timeoutMs}ms`);
       error.name = "TimeoutError";
       controller.abort(error);
       reject(error);
-    }, INGEST_REQUEST_TIMEOUT_MS);
+    }, timeoutMs);
   });
   try {
     return await Promise.race([run(controller.signal), timedOut]);
@@ -146,6 +191,7 @@ type SendAttempt = { ok: true; response: Response } | SendFailed;
 async function sendOnce(
   post: PostIngest,
   log: DeliveryLogFields,
+  timeoutMs: number,
 ): Promise<SendAttempt> {
   try {
     return await withIngestTimeout<SendAttempt>(async (signal) => {
@@ -170,7 +216,7 @@ async function sendOnce(
         retryable: isRetryableIngestStatus(response.status),
         retryAfterMs: parseRetryAfterMs(response.headers.get("retry-after")),
       };
-    });
+    }, timeoutMs);
   } catch (error) {
     lemmaDebug("client", "trace ingest failed", {
       ...log,
@@ -186,19 +232,38 @@ async function sendOnce(
   }
 }
 
-/** Send up to `maxAttempts` times, backing off between retryable failures. */
+/**
+ * Send within `budget`, backing off between retryable failures. No attempt
+ * outlives the total ceiling, and none starts once its backoff would reach it.
+ */
 export async function deliver(
   post: PostIngest,
   log: DeliveryLogFields,
-  maxAttempts: number,
+  budget: DeliveryBudget,
 ): Promise<DeliveryResult> {
+  const { maxAttempts, requestTimeoutMs, totalTimeoutMs } = budget;
+  const deadline = Date.now() + totalTimeoutMs;
   for (let attempts = 1; ; attempts += 1) {
-    const attempt = await sendOnce(post, log);
+    const timeoutMs = Math.min(requestTimeoutMs, deadline - Date.now());
+    const attempt = await sendOnce(post, log, timeoutMs);
     if (attempt.ok) return { ok: true, response: attempt.response };
-    if (!attempt.retryable || attempts >= maxAttempts) {
-      return failedAfter(attempts, attempt);
-    }
     const delayMs = ingestRetryDelayMs(attempts, attempt.retryAfterMs);
+    const outOfTime = Date.now() + delayMs >= deadline;
+    if (!attempt.retryable || attempts >= maxAttempts || outOfTime) {
+      const failure = failedAfter(attempts, attempt);
+      // Names the ceiling when it, not the attempt limit, ended delivery, so
+      // a shortened last attempt doesn't read as Lemma failing fast.
+      const stoppedByCeiling =
+        attempt.retryable &&
+        outOfTime &&
+        (attempts < maxAttempts || Date.now() >= deadline);
+      return stoppedByCeiling
+        ? {
+            ...failure,
+            cause: `${failure.cause} (${totalTimeoutMs}ms delivery ceiling reached)`,
+          }
+        : failure;
+    }
     lemmaDebug("client", "retrying trace ingest", {
       ...log,
       attempt: attempts,
