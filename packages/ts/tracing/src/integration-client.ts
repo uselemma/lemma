@@ -34,40 +34,19 @@ export function integrationClientGetter(
     try {
       lemma = new Lemma(clientOptions);
     } catch (error) {
-      reportClientError(integration, clientOptions, error);
+      reportClientError(integration, error);
     }
     return lemma;
   };
 }
 
-/**
- * The credential that neither the options nor the environment supply, read
- * the way the client resolves its defaults.
- */
-function missingCredential(
-  options: Pick<LemmaClientOptions, "apiKey" | "projectId">,
-): string | undefined {
-  const env = typeof process === "undefined" ? undefined : process.env;
-  if (!(options.apiKey ?? env?.LEMMA_API_KEY)?.trim()) return "LEMMA_API_KEY";
-  if (!(options.projectId ?? env?.LEMMA_PROJECT_ID)?.trim()) {
-    return "LEMMA_PROJECT_ID";
-  }
-  return undefined;
-}
-
-function reportClientError(
-  integration: FrameworkIntegration,
-  options: Pick<LemmaClientOptions, "apiKey" | "projectId">,
-  error: unknown,
-) {
+function reportClientError(integration: FrameworkIntegration, error: unknown) {
   if (reportedIntegrations.has(integration)) return;
   reportedIntegrations.add(integration);
-  const missing = missingCredential(options);
-  const reason = missing
-    ? `Missing ${missing}. Set LEMMA_API_KEY and LEMMA_PROJECT_ID in this runtime's environment, or pass apiKey and projectId in its options.`
-    : `${describeError(error)}.`;
+  // The client's own message names the missing variable or bad option.
+  const cause = describeError(error).replace(/^@uselemma\/tracing:\s*/, "");
   console.error(
-    `@uselemma/tracing: ${integration} can't send traces: ${reason} It drops traces until this is fixed; this error is logged once per process.`,
+    `@uselemma/tracing: ${integration} can't send traces: ${cause}. Set LEMMA_API_KEY and LEMMA_PROJECT_ID (and LEMMA_BASE_URL if you use one) in this runtime's environment, or pass apiKey, projectId and baseUrl in its options. It drops traces until this is fixed; this error is logged once per process.`,
   );
 }
 
