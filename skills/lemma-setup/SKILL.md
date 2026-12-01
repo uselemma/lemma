@@ -54,6 +54,7 @@ The user reviews the names and picks the project on the approval page, so don't 
 Also check `.env` and `.env.example` in the app's root, without reading their contents. Tell the user up front what setup will do differently:
 
 - `.env` is a symlink, or isn't a regular file: setup won't write it, and saves `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` (and `LEMMA_BASE_URL` when the prompt names a Lemma API) to a private file under `~/.lemma/setup/` instead, for the user to copy where the app loads its environment
+- git tracks `.env` (`git ls-files --error-unmatch .env` exits with 0): setup won't write it either, saves the values to that private file, and says to run `git rm --cached .env`
 - `.env.example` is a symlink, or isn't a regular file: setup leaves it unchanged
 
 ## 2. Ask the Approach and Scope questions
@@ -125,21 +126,21 @@ When `wait` exits with 0, read `Project ID:` and `Agent name:` from its output. 
 
 On success the command has written these:
 
-- `.env`: `LEMMA_API_KEY`, an ingest key that can only send traces to this project, and `LEMMA_PROJECT_ID`. With `--api-url`, also `LEMMA_BASE_URL`, which points the SDK at that API. A production setup removes a leftover `LEMMA_BASE_URL`. A key already in `.env` that Lemma confirms for the approved project is kept. When `.env` is a symlink or isn't a regular file, the values go to a private file under `~/.lemma/setup/` instead
+- `.env`: `LEMMA_API_KEY`, an ingest key that can only send traces to this project, and `LEMMA_PROJECT_ID`. With `--api-url`, also `LEMMA_BASE_URL`, which points the SDK at that API. A production setup removes a leftover `LEMMA_BASE_URL`. A key already in `.env` that Lemma confirms for the approved project is kept. When `.env` is a symlink, isn't a regular file, or is tracked by git, setup doesn't check a key in it, and the new values go to a private file under `~/.lemma/setup/` instead
 - `.env.example`: empty `LEMMA_API_KEY=` and `LEMMA_PROJECT_ID=` placeholders, and `LEMMA_BASE_URL=` with `--api-url`, unless it is a symlink or isn't a regular file
 - Your MCP config, as a `lemma` server with only its URL: through `claude mcp add-json` for Claude Code, and in the agent's own config file for Cursor, Codex, OpenCode, Pi, Hermes, and OpenClaw. A `lemma` server that already sends an API key is kept as it is, and needs no sign-in
 - For `other`, or a config it can't edit safely, nothing: the output prints the `lemma` server and where to add it. Ask the user to add it there. For Claude Code, the output prints one `claude mcp add-json` command; you may run it as printed once the `claude` command is installed. Never add the server to the project's `.mcp.json`, which is committed
 
-If the output warns that git doesn't ignore `.env`, add `.env` to `.gitignore`.
+If the output warns that git doesn't ignore `.env`, add `.env` to `.gitignore`. If it says git tracks `.env`, `.gitignore` alone can't keep a key out of commits: ask the user before you add `.env` to `.gitignore` and run `git rm --cached .env` from the app's directory, as the output says. Committing that removes `.env` from the repository, and pulling the commit deletes `.env` from each teammate's working copy. If the user keeps `.env` tracked, they copy the values from the private file into a gitignored file the app loads, such as `.env.local` for Next.js, never into `.env`. If the output also says to revoke the `LEMMA_API_KEY` the tracked `.env` holds, tell the user: untracking doesn't remove a key already in git history, so they revoke it under **Developer → API keys** in their organization settings, in case it was pushed. Don't open `.env` to find the key.
 
 ## 4. Instrument with lemma-tracing
 
 Follow the `lemma-tracing` skill with the Approach and Scope answers. If it isn't installed, fetch `https://raw.githubusercontent.com/uselemma/lemma/main/skills/lemma-tracing/SKILL.md`. These rules apply on top of it:
 
 - The root trace `name` is the agent name from step 3, exactly
-- `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` are already in `.env`, with `LEMMA_BASE_URL` when you passed `--api-url`. Don't ask for a key; its "Handing Back" section covers this case
+- `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` are already in `.env`, with `LEMMA_BASE_URL` when you passed `--api-url`. When setup named a private file instead, they will be in `.env`, or in the gitignored file the user copies them into, once the user copies them. Don't ask for a key; its "Handing Back" section covers this case
 - Don't pass `baseUrl` / `base_url` to the SDK: it reads `LEMMA_BASE_URL` from the environment. That needs `@uselemma/tracing` or `uselemma-tracing` 7.14.0 or later; when the app pins an older version, upgrade it
-- The process that runs the agent must load `.env`. Next.js loads it; a Node.js script needs `node --env-file=.env` or `dotenv`; Python needs `python-dotenv` or the framework's loader
+- The process that runs the agent must load `.env`, or the file the user copied the values into. Next.js loads `.env`; a Node.js script needs `node --env-file=.env` or `dotenv`; Python needs `python-dotenv` or the framework's loader
 
 ## 5. Send the first trace
 
@@ -169,7 +170,7 @@ Once the Lemma tools are available, follow the `lemma-artifacts` skill for the p
 End with a short report:
 
 - The project and agent names, and every file you changed
-- That the key in `.env` can only send traces to this project
+- That the key setup wrote or saved can only send traces to this project
 - The build and deploy steps that need attention, for example:
   - Add `LEMMA_API_KEY` and `LEMMA_PROJECT_ID`, and `LEMMA_BASE_URL` when setup wrote it, to the deployment's environment variables or secrets (Vercel, Railway, Fly.io, Docker, CI)
   - Set `LEMMA_RELEASE` to the deployed version, such as the commit SHA, during deployment

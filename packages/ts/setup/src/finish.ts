@@ -10,6 +10,7 @@ import {
   type AppEnv,
   type EnvTarget,
   type IngestOutcome,
+  type IngestPlacement,
   type PrivateSave,
 } from "./env-file.js";
 import {
@@ -22,7 +23,6 @@ import {
 } from "./mcp/targets.js";
 import type { PendingSetup } from "./pending.js";
 import type { SetupPlan } from "./plan.js";
-import type { Placement } from "./placement.js";
 import { listed } from "./shared.js";
 
 /**
@@ -66,8 +66,8 @@ async function finishIngestKey(input: {
     };
   }
   const planned = target.kind === "private";
-  const placement: Placement = planned
-    ? { placed: false, reason: target.reason }
+  const placement: IngestPlacement = planned
+    ? { placed: false, reason: target.reason, advice: target.advice }
     : await placeIngestKey({
         target,
         projectId,
@@ -82,6 +82,7 @@ async function finishIngestKey(input: {
     apiKey: ingest.key,
     appEnv,
     reason: placement.reason,
+    advice: placement.advice,
   });
   return privateSaveOutcome(saved, planned);
 }

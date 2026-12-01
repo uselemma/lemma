@@ -29,6 +29,8 @@ import {
   type AppEnv,
   type EnvTarget,
 } from "./env-file.js";
+import { shellWord } from "./shell.js";
+import { REVOKE_ADVICE } from "./testing/setup-run.js";
 import { posix, temporaryDirectories } from "./testing/temp.js";
 
 const tempDir = temporaryDirectories("lemma-setup-env-");
@@ -43,8 +45,26 @@ const DEV = appEnvFor(DEV_API);
 const GIT_WARNING =
   "Warning: git does not ignore .env. Add .env to .gitignore before you commit, so the key stays out of the repository.";
 
+/** Git with `.env` untracked, answering `check-ignore` with `code`. */
 function gitAnswering(code: number | null): RunCommand {
+  return async (_command, args) => ({
+    code: args[0] === "ls-files" ? 1 : code,
+    stdout: "",
+    stderr: "",
+  });
+}
+
+/** Git answering every question with `code`; 0 means `.env` is tracked. */
+function gitAlways(code: number | null): RunCommand {
   return async () => ({ code, stdout: "", stderr: "" });
+}
+
+/** `git ls-files --error-unmatch` exits 1 for a file git does not track. */
+const UNTRACKED = gitAnswering(1);
+
+/** The advice for a `.env` git tracks in `directory`. */
+function untrackAdvice(directory: string): string {
+  return `Add .env to .gitignore and run \`(cd ${shellWord(directory)} && git rm --cached .env)\` so git stops tracking it, before the new key goes into it.`;
 }
 
 function fallbackPath(directory: string): string {
@@ -57,6 +77,7 @@ async function envFileTarget(
   const target = await planEnvTarget(
     join(directory, ".env"),
     fallbackPath(directory),
+    UNTRACKED,
   );
   if (target.kind !== "env-file") throw new Error("expected an .env target");
   return target;
@@ -152,9 +173,11 @@ describe("planning the ingest key", () => {
       const target = await planEnvTarget(
         join(directory, ".env"),
         fallbackPath(directory),
+        UNTRACKED,
       );
       expect(target).toEqual({
         kind: "private",
+        advice: null,
         reason: `${join(directory, ".env")} is a symlink, so setup does not write it`,
         existing: { kind: "none" },
         assignments: new Map(),
@@ -170,8 +193,64 @@ describe("planning the ingest key", () => {
     const directory = await tempDir();
     await mkdir(join(directory, ".env"));
     await expect(
-      planEnvTarget(join(directory, ".env"), fallbackPath(directory)),
+      planEnvTarget(
+        join(directory, ".env"),
+        fallbackPath(directory),
+        UNTRACKED,
+      ),
     ).resolves.toMatchObject({ kind: "private" });
+  });
+
+  it("plans a .env that git tracks as its private file, ignoring its key, and says how to untrack it and to revoke that key", async () => {
+    const directory = await tempDir();
+    const env = join(directory, ".env");
+    await writeFile(
+      env,
+      `VITE_TITLE=Support\nLEMMA_API_KEY=lemma_sk_old\nLEMMA_PROJECT_ID=${PROJECT_ID}\n`,
+    );
+    const target = await planEnvTarget(
+      env,
+      fallbackPath(directory),
+      gitAlways(0),
+    );
+    const reason = `${env} is tracked by git, so setup does not write it`;
+    const advice = `${untrackAdvice(directory)} ${REVOKE_ADVICE}`;
+    expect(target).toEqual({
+      kind: "private",
+      reason,
+      advice,
+      existing: { kind: "none" },
+      assignments: new Map(),
+      fallbackPath: fallbackPath(directory),
+    });
+    expect(plannedEnvNote(target, PRODUCTION)).toBe(
+      `.env: ${reason}. After approval, setup saves LEMMA_API_KEY and LEMMA_PROJECT_ID to ${fallbackPath(directory)} (readable only by you) instead. ${advice}`,
+    );
+    // An empty key is no key to revoke.
+    await writeFile(env, "VITE_TITLE=Support\nLEMMA_API_KEY=\n");
+    const untrackOnly = untrackAdvice(directory);
+    await expect(
+      planEnvTarget(env, fallbackPath(directory), gitAlways(0)),
+    ).resolves.toMatchObject({ kind: "private", advice: untrackOnly });
+    // Deleted from the work tree but still in the index, it would come back
+    // tracked on the next write.
+    await rm(env);
+    await expect(
+      planEnvTarget(env, fallbackPath(directory), gitAlways(0)),
+    ).resolves.toMatchObject({ kind: "private", reason, advice: untrackOnly });
+  });
+
+  it("plans .env as the target outside a work tree, or without git", async () => {
+    const directory = await tempDir();
+    for (const code of [128, null]) {
+      await expect(
+        planEnvTarget(
+          join(directory, ".env"),
+          fallbackPath(directory),
+          gitAlways(code),
+        ),
+      ).resolves.toMatchObject({ kind: "env-file" });
+    }
   });
 });
 
@@ -252,6 +331,48 @@ describe("placing the ingest key", () => {
     },
   );
 
+  it("does not place the key when git starts tracking .env after planning, and says how to untrack it and to revoke a key it holds", async () => {
+    const directory = await tempDir();
+    const target = await envFileTarget(directory);
+    const env = join(directory, ".env");
+    const placement = await placeIngestKey({
+      target,
+      projectId: PROJECT_ID,
+      apiKey: KEY,
+      appEnv: PRODUCTION,
+      run: gitAlways(0),
+    });
+    const advice = untrackAdvice(directory);
+    expect(placement).toEqual({
+      placed: false,
+      reason: `${env} is tracked by git, so setup does not write it`,
+      advice,
+    });
+    await expect(stat(env)).rejects.toThrow();
+    if (placement.placed) return;
+    const saved = await saveIngestKeyPrivately({
+      fallbackPath: fallbackPath(directory),
+      projectId: PROJECT_ID,
+      apiKey: KEY,
+      appEnv: PRODUCTION,
+      reason: placement.reason,
+      advice: placement.advice,
+    });
+    expect(saved.lines[0]?.endsWith(advice)).toBe(true);
+    // Written meanwhile with a key, the file gets the revoke line too.
+    await writeFile(env, "LEMMA_API_KEY=lemma_sk_old\n");
+    await expect(
+      placeIngestKey({
+        target,
+        projectId: PROJECT_ID,
+        apiKey: KEY,
+        appEnv: PRODUCTION,
+        run: gitAlways(0),
+      }),
+    ).resolves.toMatchObject({ placed: false, advice: `${advice} ${REVOKE_ADVICE}` });
+    expect(await readFile(env, "utf8")).toBe("LEMMA_API_KEY=lemma_sk_old\n");
+  });
+
   it("keeps a key in production without writing .env, adding the git warning only for .env itself", async () => {
     const directory = await tempDir();
     await expect(
@@ -271,6 +392,7 @@ describe("placing the ingest key", () => {
     const kept = await keepIngestKey({
       target: {
         kind: "private",
+        advice: null,
         reason: "x",
         existing: { kind: "none" },
         assignments: new Map(),
@@ -329,6 +451,7 @@ describe("the API the app sends to", () => {
         apiKey: KEY,
         appEnv: DEV,
         reason: "setup could not write .env (EACCES)",
+        advice: null,
       });
       expect(saved.lines).toEqual([
         `.env: setup could not write .env (EACCES). LEMMA_API_KEY, LEMMA_PROJECT_ID, and LEMMA_BASE_URL are in ${fallbackPath(directory)} (readable only by you); copy them where the app loads its environment, then delete that file.`,
@@ -340,6 +463,7 @@ describe("the API the app sends to", () => {
         plannedEnvNote(
           {
             kind: "private",
+            advice: null,
             reason: "x",
             existing: { kind: "none" },
             assignments: new Map(),
@@ -519,7 +643,7 @@ describe("the API the app sends to", () => {
     expect(await readFile(env, "utf8")).toBe(contents);
     await expect(
       keepIngestKey({
-        target: { ...target, kind: "private", reason: "x" },
+        target: { ...target, kind: "private", reason: "x", advice: null },
         appEnv: PRODUCTION,
         run: gitAnswering(0),
       }),
@@ -553,6 +677,7 @@ describe("the API the app sends to", () => {
         keepIngestKey({
           target: {
             kind: "private",
+            advice: null,
             reason: "x",
             existing: { kind: "none" },
             assignments: new Map(),
@@ -594,6 +719,7 @@ describe("saving the ingest key privately", () => {
         apiKey: KEY,
         appEnv: PRODUCTION,
         reason: "setup could not write .env (EACCES)",
+        advice: null,
       });
       expect(saved).toEqual({
         saved: true,

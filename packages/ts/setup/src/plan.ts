@@ -46,7 +46,7 @@ export async function plan(input: {
 }): Promise<SetupPlan> {
   const { environment, appDir, harness, paths } = input;
   const [env, example, mcp] = await Promise.all([
-    planEnvTarget(join(appDir, ".env"), paths.savedKeys),
+    planEnvTarget(join(appDir, ".env"), paths.savedKeys, environment.run),
     planEnvExample(join(appDir, ".env.example")),
     planMcpTarget({
       harness,

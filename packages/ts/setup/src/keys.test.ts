@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { EXIT_CODES } from "./errors.js";
 import { cursorConfigPath } from "./mcp/paths.js";
+import { setupPaths } from "./setup-paths.js";
 import {
   approved,
   keyDescription,
@@ -16,6 +17,7 @@ import {
   EXISTING_KEY,
   INGEST_KEY,
   printed,
+  REVOKE_ADVICE,
   PRODUCTION_MCP_ENTRY,
   PROJECT_ID,
   rejection,
@@ -64,6 +66,36 @@ describe("existing keys", () => {
     expect(await readFile(join(run.app, ".env"), "utf8")).toBe(envWithKey);
     expect(printed(run)).toContain("kept LEMMA_API_KEY");
     expect(printed(run)).not.toContain("can only send traces");
+    expect(printed(run)).not.toContain(EXISTING_KEY);
+  });
+
+  it("never checks or keeps a key in a .env git tracks, saves the new key privately, and says to revoke the tracked one", async () => {
+    const run = await setUp({
+      api: {
+        keys: {
+          [EXISTING_KEY]: keyDescription(TENANT_ID, PROJECT_ID, "ingest"),
+        },
+        polls: [approvedWithKey],
+      },
+      envInGit: "tracked",
+      prepare: async (app) => {
+        await writeFile(join(app, ".env"), envWithKey);
+      },
+    });
+    await run.start();
+    expect(run.api.paths()).not.toContain("GET /auth/key");
+    expect(run.api.startBody()).not.toHaveProperty(
+      "existing_ingest_key_project_id",
+    );
+    await expect(run.wait()).resolves.toEqual({ status: "approved" });
+    expect(await readFile(join(run.app, ".env"), "utf8")).toBe(envWithKey);
+    expect(
+      await readFile(setupPaths(run.home, run.app).savedKeys, "utf8"),
+    ).toBe(`LEMMA_API_KEY=${INGEST_KEY}\nLEMMA_PROJECT_ID=${PROJECT_ID}\n`);
+    // At start, again at wait before polling, and with the saved file's path.
+    expect(
+      run.lines.filter((line) => line.endsWith(REVOKE_ADVICE)),
+    ).toHaveLength(3);
     expect(printed(run)).not.toContain(EXISTING_KEY);
   });
 

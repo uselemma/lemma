@@ -20,6 +20,7 @@ import {
   cursorEntry,
   INGEST_KEY,
   printed,
+  REVOKE_ADVICE,
   PROJECT_ID,
   rejection,
   runsAsRoot,
@@ -98,6 +99,38 @@ describe("start", () => {
       expect(printed(run)).not.toContain(INGEST_KEY);
     },
   );
+
+  it("plans a .env that git tracks as a private file, says to untrack it before approval, and finishes with 0", async () => {
+    const run = await setUp({
+      api: { polls: [approvedWithKey] },
+      envInGit: "tracked",
+      prepare: async (app) => {
+        await writeFile(join(app, ".env"), "VITE_TITLE=Support\n");
+      },
+    });
+    await run.start();
+    const saved = setupPaths(run.home, run.app).savedKeys;
+    const reason = `${join(run.app, ".env")} is tracked by git, so setup does not write it`;
+    const advice = `Add .env to .gitignore and run \`(cd ${shellWord(run.app)} && git rm --cached .env)\` so git stops tracking it, before the new key goes into it.`;
+    expect(printed(run)).toContain(
+      `.env: ${reason}. After approval, setup saves LEMMA_API_KEY and LEMMA_PROJECT_ID to ${saved} (readable only by you) instead. ${advice}`,
+    );
+    await expect(run.wait()).resolves.toEqual({ status: "approved" });
+    expect(await readFile(join(run.app, ".env"), "utf8")).toBe(
+      "VITE_TITLE=Support\n",
+    );
+    expect(await readFile(saved, "utf8")).toBe(
+      `LEMMA_API_KEY=${INGEST_KEY}\nLEMMA_PROJECT_ID=${PROJECT_ID}\n`,
+    );
+    expect(printed(run)).toContain(
+      `.env: ${reason}. LEMMA_API_KEY and LEMMA_PROJECT_ID are in ${saved} (readable only by you); copy them where the app loads its environment, then delete that file. ${advice}`,
+    );
+    expect(printed(run)).not.toContain("Warning: git does not ignore .env");
+    // This .env holds no key, so there is none to revoke.
+    expect(printed(run)).not.toContain(REVOKE_ADVICE);
+    expect(printed(run)).toContain("Lemma setup finished.");
+    expect(printed(run)).not.toContain(INGEST_KEY);
+  });
 
   it("skips an .env.example that is not a file, saying so at start and wait, and never fails for it", async () => {
     const run = await setUp({

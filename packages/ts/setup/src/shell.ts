@@ -12,3 +12,12 @@ export function shellWord(value: string): string {
 export function shownCommand(command: string, args: readonly string[]): string {
   return [command, ...args].map(shellWord).join(" ");
 }
+
+/** The command as a person runs it from `cwd`, leaving their shell where it is. */
+export function shownCommandIn(
+  cwd: string,
+  command: string,
+  args: readonly string[],
+): string {
+  return `(cd ${shellWord(cwd)} && ${shownCommand(command, args)})`;
+}

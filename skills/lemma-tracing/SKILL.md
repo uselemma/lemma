@@ -196,7 +196,7 @@ Validation checklist before considering an integration complete:
 
 ## Handing Back
 
-If `lemma-setup` sent you here, `npx @uselemma/setup` already wrote `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` to `.env`, and `LEMMA_BASE_URL` when setup ran against a Lemma API other than production. Don't tell the user to fetch or set a key. Say the app reads them from `.env`, and leave deployment to the `lemma-setup` hand-back.
+If `lemma-setup` sent you here, `npx @uselemma/setup` already wrote `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` to `.env`, or to a private file for the user to copy, and `LEMMA_BASE_URL` when setup ran against a Lemma API other than production. Don't tell the user to fetch or set a key. Say the app reads them from `.env`, or from the file the user copied them into when setup saved them to a private file, and leave deployment to the `lemma-setup` hand-back.
 
 Otherwise, end by telling the user what to set before they run the app: `LEMMA_API_KEY`, an ingest-scoped key, and `LEMMA_PROJECT_ID`. [Set up manually](https://docs.uselemma.ai/tracing/instrumentation/setup#set-up-manually) shows where both come from. Nothing is sent until both are set. For deployment, also set `LEMMA_RELEASE` to the deployed version, such as the commit SHA. If the user arrived here from `lemma-artifacts`, the agent name you used is the one they chose in onboarding; say so, so they can see the two line up.
 
