@@ -88,16 +88,23 @@ def maybe_evict_stale_traces(
     last_eviction: datetime | None,
     now: datetime,
     finalize: Callable[[str, TTrace], None],
-    run_activity: Mapping[str, Iterable[datetime]] | None = None,
+    run_activity: Callable[[], Mapping[str, Iterable[datetime]]] | None = None,
 ) -> datetime | None:
-    """Sweep idle open traces. Returns the updated last-eviction timestamp."""
+    """Sweep idle open traces. Returns the updated last-eviction timestamp.
+
+    ``run_activity`` is called only when a sweep runs, because building it
+    scans every open run.
+    """
     if ttl is None:
         return last_eviction
     if last_eviction is not None and now - last_eviction < interval:
         return last_eviction
 
     stale = select_stale_traces(
-        traces, now=now, ttl=ttl, run_activity=run_activity
+        traces,
+        now=now,
+        ttl=ttl,
+        run_activity=run_activity() if run_activity is not None else None,
     )
     if stale:
         stale_ids = [trace_id for trace_id, _stored in stale]

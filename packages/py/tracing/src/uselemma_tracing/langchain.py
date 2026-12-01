@@ -904,9 +904,6 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
                 self._runs.pop(run_id, None)
 
     def _maybe_evict_stale_traces(self) -> None:
-        run_activity: dict[str, list[datetime]] = {}
-        for run in self._runs.values():
-            run_activity.setdefault(run.owning_trace_id, []).append(run.started_at)
         self._last_eviction = maybe_evict_stale_traces(
             self._traces,
             ttl=self.open_trace_ttl,
@@ -914,8 +911,14 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             last_eviction=self._last_eviction,
             now=_now(),
             finalize=self._finalize,
-            run_activity=run_activity,
+            run_activity=self._run_activity,
         )
+
+    def _run_activity(self) -> dict[str, list[datetime]]:
+        activity: dict[str, list[datetime]] = {}
+        for run in self._runs.values():
+            activity.setdefault(run.owning_trace_id, []).append(run.started_at)
+        return activity
 
     def _finalize(self, owning_trace_id: str, stored: _StoredTrace) -> None:
         self._traces.pop(owning_trace_id, None)
