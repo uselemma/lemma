@@ -7,7 +7,7 @@ import { awaitAllCallbacks } from "@langchain/core/callbacks/promises";
 import { HumanMessage } from "@langchain/core/messages";
 import { tool } from "@langchain/core/tools";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
-import { RunnableLambda } from "@langchain/core/runnables";
+import { RunnableLambda, type RunnableConfig } from "@langchain/core/runnables";
 import { END, MessagesAnnotation, START, StateGraph } from "@langchain/langgraph";
 import { createAgent } from "langchain";
 import { describe, expect, it, vi } from "vitest";
@@ -193,6 +193,60 @@ describe("langChain delivery and LangChain's callback queue", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(5);
     await awaitAllCallbacks();
+  });
+});
+
+describe("langChain flush on a shared handler", () => {
+  it("each request's flush sends only its own trace when runs overlap", async () => {
+    const fetchMock = ingestFetchMock();
+    const h = handler(fetchMock, { agentName: "support-agent" });
+    const slowRetrieve = gate();
+    const step = (name: string, hold?: Promise<void>) =>
+      RunnableLambda.from(async (x: string) => {
+        await hold;
+        return `${x}>${name}`;
+      }).withConfig({ runName: name });
+    async function callAgent(userMessage: string, hold?: Promise<void>) {
+      const agent = RunnableLambda.from(
+        async (x: string, config?: RunnableConfig) => {
+          const retrieved = await step("retrieve", hold).invoke(x, config);
+          return step("answer").invoke(retrieved, config);
+        },
+      ).withConfig({ runName: "agent" });
+      const out = await agent.invoke(userMessage, { callbacks: [h] });
+      await h.flush();
+      return out;
+    }
+
+    const slow = callAgent("slow", slowRetrieve.opened);
+    // The slow run is still inside its retrieve step when the fast one flushes.
+    await callAgent("fast");
+    slowRetrieve.open();
+    await slow;
+
+    const traces: {
+      input: string;
+      output: string;
+      spans: { name: string; ended_at?: string }[];
+    }[] = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+    expect(
+      traces.map((t) => ({
+        input: t.input,
+        output: t.output,
+        spans: t.spans.map((span) => `${span.name}:${Boolean(span.ended_at)}`),
+      })),
+    ).toEqual([
+      {
+        input: "fast",
+        output: "fast>retrieve>answer",
+        spans: ["retrieve:true", "answer:true"],
+      },
+      {
+        input: "slow",
+        output: "slow>retrieve>answer",
+        spans: ["retrieve:true", "answer:true"],
+      },
+    ]);
   });
 });
 
