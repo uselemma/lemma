@@ -9,6 +9,7 @@ import sys
 import threading
 
 import pydantic
+import pydantic.dataclasses
 import pytest
 from langchain_core.documents import Document
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, ToolMessage
@@ -188,6 +189,20 @@ def test_pydantic_v2_json_only_serializer_applies():
     assert json.loads(dumps_json(value)) == {"user": "svc", "api_key": "***"}
 
 
+def test_pydantic_dataclass_is_sent_through_pydantic_serializer():
+    @pydantic.dataclasses.dataclass
+    class Account:
+        user: str
+        password: str = pydantic.Field(default="hunter2", exclude=True)
+        api_key: str = "sk-live"
+
+        @pydantic.field_serializer("api_key", when_used="json")
+        def _mask(self, _value: str) -> str:
+            return "***"
+
+    assert json.loads(dumps_json(Account(user="svc"))) == {"user": "svc", "api_key": "***"}
+
+
 def test_pydantic_v2_model_pydantic_cannot_dump_as_json_is_sent_as_its_str():
     class Holder(pydantic.BaseModel):
         model_config = pydantic.ConfigDict(arbitrary_types_allowed=True)
@@ -290,7 +305,7 @@ def test_langchain_messages_are_sent_with_role_and_tool_call_fields():
     assert json.loads(dumps_json({"messages": messages})) == {
         "messages": [
             {"role": "system", "content": "Be brief."},
-            {"role": "user", "content": "When does order 1843 ship?", "id": "msg-1"},
+            {"role": "user", "content": "When does order 1843 ship?"},
             {
                 "role": "assistant",
                 "content": "",

@@ -1,9 +1,10 @@
 """Encode trace content as JSON that ingest accepts.
 
 Ingest parses the body with ``JSON.parse``, so a non-finite float is sent as
-``null``, as ``JSON.stringify`` does. An object with fields (a pydantic model,
-a dataclass, a LangChain message or document) is sent as those fields, the
-way ``JSON.stringify`` sends a JavaScript object, and any other object as its
+``null``, as ``JSON.stringify`` does. An object with fields (a pydantic model
+or dataclass, a LangChain message or document) is sent as those fields, the
+way ``JSON.stringify`` sends a JavaScript object. Datetimes, enums, sets and
+bytes have JSON forms of their own, and any other object is sent as its
 ``str()``. A value that can't be encoded, such as a reference cycle or an
 object whose ``str()`` raises, becomes a placeholder in its own field, so one
 bad value never drops the trace.
@@ -48,13 +49,22 @@ def dumps_json(
 def _encode_object(value: Any) -> Any:
     """What a value that isn't a JSON type is sent as."""
     if _is_instance(value, "langchain_core.messages.base", "BaseMessage"):
-        return _langchain_message(value)
+        # Imported here: ``langchain`` imports ``client``, which imports this
+        # module.
+        from .langchain import normalize_message
+
+        return normalize_message(value)
     if _is_instance(value, "langchain_core.documents.base", "Document"):
         return _langchain_document(value)
+    # A pydantic v2 model or pydantic dataclass: the serializer behind
+    # ``model_dump``, which applies ``exclude`` and JSON-only serializers.
+    pydantic_serializer = getattr(type(value), "__pydantic_serializer__", None)
+    if pydantic_serializer is not None:
+        return _pydantic_json(value, pydantic_serializer)
     if _is_instance(value, "pydantic.main", "BaseModel") or _is_instance(
         value, "pydantic.v1.main", "BaseModel"
     ):
-        return _pydantic_model(value)
+        return value.dict()  # pydantic v1
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         # Shallow, unlike ``asdict``, which deep-copies every field value.
         return {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
@@ -76,19 +86,6 @@ def _is_instance(value: Any, module: str, class_name: str) -> bool:
     return cls is not None and isinstance(value, cls)
 
 
-def _langchain_message(message: Any) -> dict[str, Any]:
-    """``normalize_message``'s ``{role, content, ...}`` shape, plus the
-    message ``id``."""
-    # Imported here: ``langchain`` imports ``client``, which imports this
-    # module.
-    from .langchain import normalize_message
-
-    encoded = normalize_message(message)
-    if getattr(message, "id", None):
-        encoded["id"] = message.id
-    return encoded
-
-
 def _langchain_document(document: Any) -> dict[str, Any]:
     encoded = {"page_content": document.page_content, "metadata": document.metadata}
     if getattr(document, "id", None):
@@ -96,16 +93,14 @@ def _langchain_document(document: Any) -> dict[str, Any]:
     return encoded
 
 
-def _pydantic_model(model: Any) -> Any:
-    if not hasattr(model, "model_dump"):
-        return model.dict()  # pydantic v1
+def _pydantic_json(value: Any, serializer: Any) -> Any:
     try:
-        return model.model_dump(mode="json", warnings=False)
+        return serializer.to_python(value, mode="json", warnings=False)
     except Exception:
         # A field pydantic can't write as JSON. Python mode would bypass
         # serializers that apply only to JSON, which can mask a value, so the
-        # model is sent as its ``str()``.
-        return str(model)
+        # object is sent as its ``str()``.
+        return str(value)
 
 
 def _bytes(value: bytes | bytearray | memoryview) -> str:

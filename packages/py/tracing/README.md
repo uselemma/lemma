@@ -383,13 +383,16 @@ Use `attributes` for raw attributes that do not yet have a native SDK keyword.
 Inputs, outputs, metadata, and attributes are sent as JSON:
 
 - pydantic models (v1 and v2) and dataclasses are sent as their fields; a
-  pydantic v2 model is sent as `model_dump(mode="json")`, or as its `str()`
-  when pydantic can't dump it as JSON
+  pydantic v2 model or pydantic dataclass is sent as `model_dump(mode="json")`
+  writes it, or as its `str()` when pydantic can't dump it as JSON
 - LangChain messages are sent as `{"role", "content"}`, plus `tool_calls`,
-  `tool_call_id`, a tool message's `name`, and the message `id` when they are
-  set; LangChain documents are sent as `{"page_content", "metadata"}`, plus
-  `id` when it is set. Messages inside a pydantic model, such as a LangGraph
-  state model, are sent the way `model_dump` writes them
+  `tool_call_id`, and a tool message's `name` when they are set, the shape
+  generation spans use; LangChain documents are sent as
+  `{"page_content", "metadata"}`, plus `id` when it is set. Messages inside a
+  pydantic model, such as a LangGraph state model, are sent the way
+  `model_dump` writes them, by their declared type: annotate a message list as
+  `list[AnyMessage]`, not `list[BaseMessage]`, to keep an AI message's
+  `tool_calls`
 - datetimes, dates, and times are sent as ISO 8601 strings, enums as their
   values, and sets as lists
 - bytes are sent as UTF-8 text, or as `"[binary <n> bytes]"` when they aren't
