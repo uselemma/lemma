@@ -26,8 +26,11 @@ with `lemma-tracing`.
 3. Never show the user a raw UUID or raw JSON. Render traces as an 8-char
    id prefix plus a list ordinal, e.g. `[2] a3f81c92`.
 4. Read traces with the Lemma MCP tools `query_traces`, `get_trace`, and
-   `query_trace_spans`. If a tool is missing or rejects its input, the skill
-   and the server disagree: say so, and don't report it as missing traces.
+   `query_trace_spans`. When the server lists only `search_tools`,
+   `list_tools`, and `call_tool`, run them through `call_tool`. If
+   `call_tool` reports a tool unknown, or a tool rejects its input, the
+   skill and the server disagree: say so, and don't report it as missing
+   traces.
 5. Do not paste the trace contract, quality rubric, or adapter recipes from
    memory. Fetch the live docs, then score received traces against those
    pages. Cite the page and heading for each finding.

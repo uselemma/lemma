@@ -265,6 +265,8 @@ describe("skill citations", () => {
           '```json\n{ "operation_id": "get_trace", }\n```',
           '```jsonc\n{ "operation_id": "get_trace", "input": {} }\n```',
           '~~~json\n{ "operation_id": "list_projects", "arguments": {} }\n~~~',
+          '```ts\ncallTool({ operation_id: "read_issues", input: {} });\n```',
+          "```yaml\noperation_id: read_issues\n```",
           '```text\nnot an example\n```',
         ].join("\n\n"),
       ),
@@ -273,6 +275,8 @@ describe("skill citations", () => {
         "5: an operation example that isn't valid JSON",
         `9: ${shape}`,
         `13: ${shape}`,
+        `17: ${shape}`,
+        `21: ${shape}`,
       ],
     );
   });
@@ -350,6 +354,30 @@ describe("the check", () => {
     });
     assert.equal(code, 0);
     assert.match(lines.at(-1), /^Every MCP tool the skills name/);
+  });
+
+  it("warns and passes when a `$ref` in the document names nothing", async () => {
+    const lines = [];
+    const code = await runCheck({
+      load: async () => ({
+        document: {
+          paths: {
+            "/projects": {
+              get: {
+                operationId: "list_projects",
+                parameters: [{ $ref: "#/components/parameters/Gone" }],
+              },
+            },
+          },
+        },
+      }),
+      root: await repoWith("Use `transition_issues`."),
+      log: (line) => lines.push(line),
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(lines, [
+      `::warning::Skipped the skill MCP tool check: ${OPENAPI_URL} could not be read (\`#/components/parameters/Gone\` names nothing in the document).`,
+    ]);
   });
 
   it("warns and passes when the document can't be read", async () => {

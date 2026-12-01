@@ -64,17 +64,34 @@ const MCP_ONLY_TOOLS = new Set([
 
 const SNAKE_CASE = /^[a-z]+(?:_[a-z0-9]+)+$/;
 
-/** Follows `$ref`s within `openapi` to the schema or parameter they name. */
+/**
+ * Follows `$ref`s within `openapi` to the schema or parameter they name.
+ * Every `$ref` is followed once up front, so one that names nothing fails
+ * here instead of reading as a schema that accepts anything.
+ */
 function resolver(openapi) {
+  const target = (ref) => {
+    const found = ref
+      .replace(/^#\//, "")
+      .split("/")
+      .reduce((parent, key) => parent?.[key], openapi);
+    if (found === undefined) {
+      throw new Error(`\`${ref}\` names nothing in the document`);
+    }
+    return found;
+  };
+  const visit = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (typeof node.$ref === "string") target(node.$ref);
+    Object.values(node).forEach(visit);
+  };
+  visit(openapi);
   return (node) => {
     let current = node;
     while (current && typeof current === "object" && "$ref" in current) {
-      current = current.$ref
-        .replace(/^#\//, "")
-        .split("/")
-        .reduce((parent, key) => parent?.[key], openapi);
+      current = target(current.$ref);
     }
-    return current ?? {};
+    return current;
   };
 }
 
@@ -82,6 +99,7 @@ function resolver(openapi) {
  * Each operation's inputs as one object schema per body alternative: the
  * path and query parameters merged into the body's properties, which is
  * how the MCP tool takes them. An input matches if any alternative does.
+ * Throws when the document can't serve as the catalog.
  */
 export function operationsFrom(openapi) {
   const resolve = resolver(openapi);
@@ -90,9 +108,10 @@ export function operationsFrom(openapi) {
     for (const operation of Object.values(methods)) {
       if (!operation || typeof operation.operationId !== "string") continue;
       const parameters = (operation.parameters ?? []).map(resolve);
-      const body = resolve(
-        resolve(operation.requestBody).content?.["application/json"]?.schema,
-      );
+      const content = operation.requestBody
+        ? resolve(operation.requestBody).content
+        : undefined;
+      const body = resolve(content?.["application/json"]?.schema ?? {});
       const bodies = (body.oneOf ?? body.anyOf ?? [body]).map(resolve);
       operations.set(operation.operationId, {
         oneOf: bodies.map((variant) => ({
@@ -139,9 +158,9 @@ function documentNames(openapi) {
 /**
  * What is wrong with `value` against `schema`: keys the schema doesn't
  * declare, where it allows no others, keys it requires that are missing,
- * and a value outside a declared `const` or `enum`, at every depth. Other
- * types aren't checked, since a REST query string is an array over MCP.
- * With alternatives, the one with the fewest wrong values, then the fewest
+ * and a value outside a declared `const` or `enum`, at every depth. Scalar
+ * types aren't checked: names and shapes are what go stale when the catalog
+ * changes. With alternatives, the one with the fewest wrong values, then the fewest
  * problems, is reported, so a discriminator such as `kind` or `action`
  * selects the alternative it names. `wrong` counts the values outside
  * their `const` or `enum`.
@@ -213,9 +232,9 @@ function keyProblems(value, schema, resolve, at) {
 }
 
 /**
- * The operation example in a code block that names `"operation_id"`, or why
- * it isn't one: it must be a `json` block holding exactly `operation_id` and
- * an `input` object, so no example escapes the check.
+ * The operation example in a code block that names `operation_id`, quoted
+ * or not, or why it isn't one: it must be a `json` block holding exactly
+ * `operation_id` and an `input` object, so no example escapes the check.
  */
 function readExample(fence) {
   const text = fence.lines.join("\n");
@@ -249,10 +268,10 @@ function readExample(fence) {
 
 /**
  * One pass over a skill file: backticked names outside code blocks that
- * `isToolName` accepts, and each code block that names `"operation_id"`,
+ * `isStaleToolName` accepts, and each code block that names `operation_id`,
  * read as an operation example.
  */
-export function readSkill(markdown, isToolName) {
+function readSkill(markdown, isStaleToolName) {
   const mentions = [];
   const examples = [];
   let fence = null;
@@ -268,7 +287,7 @@ export function readSkill(markdown, isToolName) {
       return;
     }
     if (opening && opening[1] === fence.marker) {
-      if (fence.lines.join("\n").includes('"operation_id"')) {
+      if (/\boperation_id\b/.test(fence.lines.join("\n"))) {
         examples.push(readExample(fence));
       }
       fence = null;
@@ -279,7 +298,7 @@ export function readSkill(markdown, isToolName) {
       return;
     }
     for (const [, name] of line.matchAll(/(?<!`)`([^`\s]+)`(?!`)/g)) {
-      if (isToolName(name)) mentions.push({ name, line: index + 1 });
+      if (isStaleToolName(name)) mentions.push({ name, line: index + 1 });
     }
   });
   return { mentions, examples };
@@ -288,21 +307,20 @@ export function readSkill(markdown, isToolName) {
 /** What is wrong with each citation in `files`, given the live catalog. */
 export function checkSkills(files, catalog) {
   const { operations, resolve, names } = catalog;
-  const isToolName = (name) =>
-    operations.has(name) ||
-    MCP_ONLY_TOOLS.has(name) ||
-    (SNAKE_CASE.test(name) &&
-      OPERATION_VERBS.has(name.split("_")[0]) &&
-      !names.has(name));
+  // A name shaped like a tool that is neither live nor a document field.
+  const isStaleToolName = (name) =>
+    SNAKE_CASE.test(name) &&
+    OPERATION_VERBS.has(name.split("_")[0]) &&
+    !operations.has(name) &&
+    !MCP_ONLY_TOOLS.has(name) &&
+    !names.has(name);
   const missing = (name) =>
     `\`${name}\` is not an operation in ${OPENAPI_URL}`;
   const problems = [];
   for (const { path, text } of files) {
-    const { mentions, examples } = readSkill(text, isToolName);
+    const { mentions, examples } = readSkill(text, isStaleToolName);
     for (const { name, line } of mentions) {
-      if (!operations.has(name) && !MCP_ONLY_TOOLS.has(name)) {
-        problems.push({ path, line, message: missing(name) });
-      }
+      problems.push({ path, line, message: missing(name) });
     }
     for (const example of examples) {
       const { line } = example;
@@ -383,14 +401,20 @@ export async function fetchOpenApi(url, fetchImpl = fetch) {
  * when every citation matches or the document can't be read, 1 otherwise.
  */
 export async function runCheck({ load, root, log }) {
-  const loaded = await load();
-  if (loaded.error) {
+  const skip = (reason) => {
     log(
-      `::warning::Skipped the skill MCP tool check: ${OPENAPI_URL} could not be read (${loaded.error}).`,
+      `::warning::Skipped the skill MCP tool check: ${OPENAPI_URL} could not be read (${reason}).`,
     );
     return 0;
+  };
+  const loaded = await load();
+  if (loaded.error) return skip(loaded.error);
+  let catalog;
+  try {
+    catalog = operationsFrom(loaded.document);
+  } catch (error) {
+    return skip(error instanceof Error ? error.message : String(error));
   }
-  const catalog = operationsFrom(loaded.document);
   unlistedVerbWarnings(catalog).forEach(log);
   const files = await markdownFiles(join(root, "skills"), root);
   const problems = checkSkills(files, catalog);

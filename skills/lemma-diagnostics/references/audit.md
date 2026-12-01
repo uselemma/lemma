@@ -22,8 +22,9 @@ still counts:
 - No hits: stop. Tell the user to use `lemma-tracing` for setup
   and delivery. Do not enable debug mode, do not suggest `LEMMA_DEBUG`, and do
   not call ingest-status tools.
-- MCP disconnected, or the tool missing or rejecting its input: say so and
-  stop. That is a connection or skill problem, not missing traces.
+- MCP disconnected, or the tool unknown to `call_tool` or rejecting its
+  input: say so and stop. That is a connection or skill problem, not
+  missing traces.
 
 ## Detect the harness
 

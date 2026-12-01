@@ -12,9 +12,10 @@ Do not restate a cached rubric. Quality criteria live on those pages.
 
 ## Fetch received traces
 
-Call, in order, replacing the placeholder ids and the window:
+Call, in order, replacing the placeholder ids:
 
-1. `query_traces` to pick recent traces:
+1. `query_traces` to pick recent traces. With no window it returns the
+   newest traces, as in [audit.md](audit.md):
 
    ```json
    {
@@ -25,8 +26,6 @@ Call, in order, replacing the placeholder ids and the window:
          "kind": "none",
          "fields": ["timestamp", "agent_name", "span_count"]
        },
-       "start_inclusive": "2026-11-01T00:00:00.000Z",
-       "end_exclusive": "2026-11-08T00:00:00.000Z",
        "limit": 20
      }
    }
@@ -45,14 +44,21 @@ Call, in order, replacing the placeholder ids and the window:
    ```
 
 3. `query_trace_spans` when the tree is incomplete or children are missing;
-   follow its `next_request` until it is null:
+   follow its `next_request` until it is null. Join `parent_otel_span_id` to
+   `otel_span_id`; the returned `id` is Lemma's own span id:
 
    ```json
    {
      "operation_id": "query_trace_spans",
      "input": {
        "trace_id": "44444444-4444-4444-8444-444444444444",
-       "fields": ["name", "kind", "parent_otel_span_id", "status_code"]
+       "fields": [
+         "otel_span_id",
+         "parent_otel_span_id",
+         "name",
+         "kind",
+         "status_code"
+       ]
      }
    }
    ```
