@@ -52,7 +52,7 @@ export LEMMA_DEBUG=1
 
 `LEMMA_DEBUG=true` is also accepted for backwards compatibility.
 
-The SDK reads `LEMMA_DEBUG` from the environment of the process that runs your agent. A runtime that doesn’t inherit your shell’s environment never sees an exported `LEMMA_DEBUG`, for example a container, a serverless function, or a Cloudflare Worker under `wrangler dev`. In a container or serverless function, call `enableDebugMode()` (`enable_debug_mode()` in Python) in code, or set `LEMMA_DEBUG=1` in its own environment, for example with `docker run -e LEMMA_DEBUG=1` or in the function’s settings. In a Worker, call `enableDebugMode()` in code, as [Cloudflare Workers](/tracing/instrumentation/serverless-and-edge#send-the-first-trace-from-the-worker) shows.
+The SDK reads `LEMMA_DEBUG` from the environment of the process that runs your agent. A runtime that doesn’t inherit your shell’s environment never sees an exported `LEMMA_DEBUG`, for example a container, a serverless function, or a Cloudflare Worker under `wrangler dev`. In a container or serverless function, call `enableDebugMode()` (`enable_debug_mode()` in Python) in code, or set `LEMMA_DEBUG=1` in its own environment, for example with `docker run -e LEMMA_DEBUG=1` or in the function’s settings. In a Worker, call `enableDebugMode()` in code, as [Send the first trace from the Worker](/tracing/instrumentation/serverless-and-edge#send-the-first-trace-from-the-worker) shows.
 
 After init, debug mode prints a one-time config banner:
 
