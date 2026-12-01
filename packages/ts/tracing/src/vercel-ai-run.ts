@@ -1,9 +1,10 @@
-import type {
-  Lemma,
-  SpanHandle,
-  TraceContext,
-  TraceEndOptions,
-  TraceHandle,
+import {
+  type Lemma,
+  type SpanHandle,
+  startBackgroundTrace,
+  type TraceContext,
+  type TraceEndOptions,
+  type TraceHandle,
 } from "./client";
 import { describeError } from "./error-message";
 import { scheduleMacrotask } from "./schedule";
@@ -580,14 +581,17 @@ export class VercelAIRun {
   private startManagedTrace(event: RunEvent | undefined, input?: unknown) {
     const metadata = eventMetadata(event);
     this.runMetadata = { ...this.options.metadata, ...(metadata ?? {}) };
-    this.managedTrace = this.ctx.getLemma()?.trace({
-      name: traceName(this.options.agentName, event),
-      input,
-      metadata: this.runMetadata,
-      threadId: this.resolveThreadId(metadata),
-      userId: this.resolveUserId(metadata),
-      startedAt: this.startedAt,
-    });
+    const lemma = this.ctx.getLemma();
+    this.managedTrace = lemma
+      ? startBackgroundTrace(lemma, {
+          name: traceName(this.options.agentName, event),
+          input,
+          metadata: this.runMetadata,
+          threadId: this.resolveThreadId(metadata),
+          userId: this.resolveUserId(metadata),
+          startedAt: this.startedAt,
+        })
+      : undefined;
     return this.managedTrace;
   }
 

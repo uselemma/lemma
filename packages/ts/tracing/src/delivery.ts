@@ -14,16 +14,16 @@ export const INGEST_STRICT_ATTEMPTS = 1;
  */
 export const INGEST_MAX_ATTEMPTS = 3;
 /**
- * Per-request timeout, the OTLP exporter default, for `TraceHandle.end()` and
- * `ingest()`. Ingest answers once the payload is stored and enqueued, so a
- * healthy send finishes well inside it; without one, a stalled connection
- * blocks the caller indefinitely.
+ * Per-request timeout, the OTLP exporter default, for a delivery no request
+ * waits on, and for `ingest()`. Ingest answers once the payload is stored and
+ * enqueued, so a healthy send finishes well inside it; without one, a
+ * stalled connection blocks the caller indefinitely.
  */
 export const INGEST_REQUEST_TIMEOUT_MS = 10_000;
 /**
- * Per-request timeout for a delivery the caller's request waits on, a
- * callback `lemma.trace()` that doesn't return a stream. Two full attempts and their backoff fit
- * inside the total below, which shortens the third.
+ * Per-request timeout for a delivery the caller's request waits on. Two full
+ * attempts and their backoff fit inside the total below, which shortens the
+ * third.
  */
 export const AWAITED_INGEST_REQUEST_TIMEOUT_MS = 4_000;
 /**
@@ -95,19 +95,14 @@ export type DeliveryBudget = {
   totalTimeoutMs: number;
 };
 
-/** A delivery the caller's request waits on. */
+/** A trace the caller created, which a request may be waiting on. */
 export const AWAITED_DELIVERY: DeliveryBudget = {
   maxAttempts: INGEST_MAX_ATTEMPTS,
   requestTimeoutMs: AWAITED_INGEST_REQUEST_TIMEOUT_MS,
   totalTimeoutMs: AWAITED_INGEST_TOTAL_TIMEOUT_MS,
 };
 
-/**
- * `TraceHandle.end()`, and a callback trace sent when its returned stream
- * ends. Integrations that schedule `end()` after the run don't hold the
- * request; any caller or callback that awaits `end()` waits out this whole
- * budget.
- */
+/** A trace the SDK sends after the run, which no request waits on. */
 export const BACKGROUND_DELIVERY: DeliveryBudget = {
   maxAttempts: INGEST_MAX_ATTEMPTS,
   requestTimeoutMs: INGEST_REQUEST_TIMEOUT_MS,

@@ -48,7 +48,7 @@ describe("LemmaMastraExporter when a trace can't be sent", () => {
   it("reports a trace it fails to build as dropped", async () => {
     const warnings = captureWarnings();
     const lemma = new Lemma({ apiKey: "key", projectId: LEMMA_PROJECT_ID });
-    vi.spyOn(lemma, "trace").mockImplementation(() => {
+    vi.spyOn(lemma, "startTrace").mockImplementation(() => {
       throw new TypeError("crypto is not defined");
     });
     const exporter = mastra({ lemma });

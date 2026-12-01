@@ -1079,6 +1079,19 @@ export class TraceHandle extends TraceContext {
   }
 }
 
+/**
+ * A trace handle whose `end()` delivers with the background budget, for an
+ * integration that starts and ends its own trace after the run.
+ *
+ * @internal
+ */
+export function startBackgroundTrace(
+  lemma: Lemma,
+  options: TraceOptions,
+): TraceHandle {
+  return lemma.startTrace(options, BACKGROUND_DELIVERY);
+}
+
 export class Lemma {
   private readonly apiKey: string;
   private readonly projectId: string;
@@ -1239,31 +1252,7 @@ export class Lemma {
   ): TraceHandle | Promise<T> {
     const traceOptions =
       typeof options === "string" ? { name: options } : options;
-    if (!fn) {
-      const handle = new TraceHandle(
-        traceOptions,
-        async (trace, startedAt, endedAt) => {
-          try {
-            await this.flushTraceAutomatic(
-              trace,
-              startedAt,
-              endedAt,
-              BACKGROUND_DELIVERY,
-            );
-          } finally {
-            // Drop the handle once ended so long-lived clients don't retain
-            // every historical TraceHandle (and its spans/payloads) forever.
-            this.traces.delete(trace.id);
-          }
-        },
-      );
-      this.traces.set(handle.id, handle);
-      lemmaDebug("client", "trace handle created", {
-        traceId: handle.id,
-        name: traceOptions.name ?? "trace",
-      });
-      return handle;
-    }
+    if (!fn) return this.startTrace(traceOptions, AWAITED_DELIVERY);
     const context = new TraceContext(traceOptions);
     const startedAt = new Date();
     lemmaDebug("client", "trace started", {
@@ -1337,6 +1326,34 @@ export class Lemma {
     const forget = () => this.pending.delete(promise);
     promise.then(forget, forget);
     return promise;
+  }
+
+  /**
+   * A trace handle whose `end()` delivers within `budget`. A caller's
+   * `lemma.trace()` handle uses `AWAITED_DELIVERY`; `startBackgroundTrace()`
+   * uses `BACKGROUND_DELIVERY`.
+   *
+   * @internal
+   */
+  startTrace(options: TraceOptions, budget: DeliveryBudget): TraceHandle {
+    const handle = new TraceHandle(
+      options,
+      async (trace, startedAt, endedAt) => {
+        try {
+          await this.flushTraceAutomatic(trace, startedAt, endedAt, budget);
+        } finally {
+          // Drop the handle once ended so long-lived clients don't retain
+          // every historical TraceHandle (and its spans/payloads) forever.
+          this.traces.delete(trace.id);
+        }
+      },
+    );
+    this.traces.set(handle.id, handle);
+    lemmaDebug("client", "trace handle created", {
+      traceId: handle.id,
+      name: options.name ?? "trace",
+    });
+    return handle;
   }
 
   /**
