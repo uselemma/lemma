@@ -970,6 +970,51 @@ describe("openAIAgents", () => {
     await processor.forceFlush();
   });
 
+  it("keeps a trace whose metadata and span data hold unserializable and binary values, with placeholders", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const processor = openAIAgents({
+      apiKey: "key",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      fetch: fetchMock as typeof fetch,
+    });
+    const metadata: Record<string, unknown> = {
+      orderId: 9007199254740993n,
+      image: new Uint8Array(4),
+    };
+    metadata.self = metadata;
+    const span = {
+      traceId: "trace_meta",
+      spanId: "span_step",
+      traceMetadata: metadata,
+      spanData: { type: "custom", name: "step", data: { count: 2n } },
+    };
+
+    await processor.onTraceStart({
+      traceId: "trace_meta",
+      name: "agent",
+      metadata,
+    });
+    await processor.onSpanStart(span);
+    await processor.onSpanEnd(span);
+    await processor.onTraceEnd({
+      traceId: "trace_meta",
+      name: "agent",
+      metadata,
+    });
+    await processor.forceFlush();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const { attributes } = jsonBody(fetchMock.mock.calls[0]).trace.spans[0];
+    expect(JSON.parse(attributes["openai.agents.trace_metadata"])).toEqual({
+      orderId: "[unserializable: BigInt]",
+      image: "[binary 4 bytes]",
+      self: "[unserializable: Object]",
+    });
+    expect(JSON.parse(attributes["openai.agents.span_data"])).toMatchObject({
+      data: { count: "[unserializable: BigInt]" },
+    });
+  });
+
   it("forwards release onto the ingest payload", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const processor = openAIAgents({
