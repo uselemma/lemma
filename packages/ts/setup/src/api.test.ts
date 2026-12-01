@@ -1,6 +1,11 @@
 import { afterEach, describe, expect, it } from "vitest";
 
-import { describeApiKey, pollSetupAuthorization } from "./api.js";
+import {
+  apiKeysPageUrl,
+  describeApiKey,
+  isApprovalPageUrl,
+  pollSetupAuthorization,
+} from "./api.js";
 import {
   approved,
   denied,
@@ -160,5 +165,20 @@ describe("the API client", () => {
     await expect(
       describeApiKey(api.url, "lemma_sk_admin_0123456789abcdef", fetch),
     ).resolves.toBeNull();
+  });
+});
+
+describe("the approval page", () => {
+  it("accepts only what start accepts, and locates the API keys page on its dashboard", () => {
+    const page = "https://platform.uselemma.ai/connect/setup?user_code=ABCD";
+    expect(isApprovalPageUrl(page)).toBe(true);
+    expect(isApprovalPageUrl("http://localhost:3000/connect/setup")).toBe(true);
+    for (const refused of ["not a url", "mailto:x", "http://example.com/x"]) {
+      expect(isApprovalPageUrl(refused)).toBe(false);
+    }
+    if (!isApprovalPageUrl(page)) throw new Error("unreachable");
+    expect(apiKeysPageUrl(page)).toBe(
+      "https://platform.uselemma.ai/dashboard/settings/developer",
+    );
   });
 });

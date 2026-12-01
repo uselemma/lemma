@@ -1,4 +1,4 @@
-import type { Approval } from "./api.js";
+import { apiKeysPageUrl, type Approval } from "./api.js";
 import type { RunCommand } from "./command.js";
 import type { SetupEnvironment } from "./context.js";
 import {
@@ -210,7 +210,7 @@ export async function finishSetup(input: {
         remote: setupPlan.remote,
         projectId: approval.projectId,
         appEnv: setupPlan.appEnv,
-        verificationUri: pending.verificationUriComplete,
+        apiKeysPage: apiKeysPageUrl(pending.verificationUriComplete),
       }),
     ]);
   }

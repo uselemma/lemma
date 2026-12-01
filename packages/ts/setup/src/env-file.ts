@@ -48,6 +48,17 @@ export function appEnvFor(apiUrl: LemmaApiUrl): AppEnv {
   };
 }
 
+/**
+ * The values the app needs beside its ingest key, as `NAME=value`: the
+ * project, and each API value the setup sets.
+ */
+export function valuesBesideKey(projectId: string, appEnv: AppEnv): string[] {
+  return setEntries({
+    [PROJECT_ID_VARIABLE]: projectId,
+    ...appEnv.apiValues,
+  }).map(([name, value]) => `${name}=${value}`);
+}
+
 /** The variables `values` sets, as opposed to removes. */
 function setEntries(values: EnvValues): [string, string][] {
   return Object.entries(values).flatMap(([name, value]) =>

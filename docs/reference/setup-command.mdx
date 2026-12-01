@@ -80,7 +80,7 @@ Next.js (including through OpenNext), SvelteKit, and Nuxt run their dev server i
 
 Lemma returns the new key once, so `wait` never drops it. When `.env` can’t take the ingest key although neither `start` nor `wait` found anything wrong before polling, `wait` saves `LEMMA_API_KEY` and `LEMMA_PROJECT_ID`, with `LEMMA_BASE_URL` for an API other than production, to that private file, says where, finishes the other steps, and exits with `1`. Copy the values where the app loads its environment, then delete that file. When `wait` can’t set `LEMMA_BASE_URL` beside a key Lemma kept, or can’t remove a leftover one on a production setup, it says what to change by hand and exits with `1`.
 
-When setup runs in a cloud sandbox or remote VM, the key it saves exists only there and goes away with the environment. Setup recognizes these environments by the variable each one documents:
+When setup runs in a cloud sandbox or remote virtual machine, the key it saves exists only there and goes away with the environment. Setup recognizes these environments by the variable each one documents:
 
 | Environment | Variable |
 | --- | --- |
@@ -88,7 +88,7 @@ When setup runs in a cloud sandbox or remote VM, the key it saves exists only th
 | GitHub Codespaces | `CODESPACES=true` |
 | GitHub Actions | `GITHUB_ACTIONS=true` |
 
-In one of them, setup says so before the approval. Once it saves a new key, it prints a link to **Developer → API keys** on your Lemma dashboard. There, create an ingest key for the approved project to use in your deployment and on your own machine.
+In one of them, setup says so before the approval. Once it saves a new key, it prints a link to **Developer → API keys** in your organization settings. There, create an ingest key for the approved project to use in your deployment and on your own machine.
 
 The `lemma-setup` skill has the coding agent tell you the same in a remote environment that sets none of these, such as Codex cloud or a Cursor cloud agent.
 

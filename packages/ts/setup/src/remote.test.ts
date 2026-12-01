@@ -42,26 +42,25 @@ describe("remote environments", () => {
     );
   });
 
-  it("links key creation on the dashboard the approval page came from, with the values that go beside the key", () => {
+  it("says to create a key on the API keys page, with the values that go beside the key", () => {
     const remote = { name: "GitHub Codespaces", variable: "CODESPACES" };
+    const apiKeysPage = "https://platform.uselemma.ai/dashboard/settings/developer";
     const production = {
       projectId: PROJECT_ID,
       appEnv: appEnvFor(lemmaApiUrl("https://api.uselemma.ai", "--api-url")),
-      verificationUri:
-        "https://platform.uselemma.ai/connect/setup?user_code=ABCD-EFGH",
+      apiKeysPage,
     };
     expect(remoteKeyLines({ remote, ...production })).toEqual([
-      `GitHub Codespaces: the new ingest key exists only in this environment. Create an ingest key for project ${PROJECT_ID} under Developer → API keys at https://platform.uselemma.ai/dashboard/settings/developer, and use it as LEMMA_API_KEY, with LEMMA_PROJECT_ID=${PROJECT_ID}, on your own machine and in the deploy step below.`,
+      `GitHub Codespaces: the new ingest key exists only in this environment. Create an ingest key for project ${PROJECT_ID} under Developer → API keys at ${apiKeysPage}, and use it as LEMMA_API_KEY, with LEMMA_PROJECT_ID=${PROJECT_ID}, on your own machine and in the deploy step below.`,
     ]);
     expect(remoteKeyLines({ remote: null, ...production })).toEqual([]);
     expect(
       remoteKeyLines({
+        ...production,
         remote,
-        projectId: PROJECT_ID,
         appEnv: appEnvFor(
           lemmaApiUrl("https://dev.api.uselemma.ai", "--api-url"),
         ),
-        verificationUri: "https://dev.platform.uselemma.ai/connect/setup",
       })[0],
     ).toContain(
       `with LEMMA_PROJECT_ID=${PROJECT_ID} and LEMMA_BASE_URL=https://dev.api.uselemma.ai,`,

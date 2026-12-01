@@ -3,6 +3,7 @@ import { unlink } from "node:fs/promises";
 import {
   isApprovalPageUrl,
   isLemmaApiUrl,
+  type ApprovalPageUrl,
   type LemmaApiUrl,
 } from "./api.js";
 import { failureReason, SetupError } from "./errors.js";
@@ -21,7 +22,7 @@ export type PendingSetup = {
   /** The command's only proof of the handshake, hence the owner-only file. */
   deviceCode: string;
   userCode: string;
-  verificationUriComplete: string;
+  verificationUriComplete: ApprovalPageUrl;
   /** Epoch milliseconds. */
   expiresAt: number;
   interval: number;

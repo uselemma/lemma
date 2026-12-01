@@ -103,19 +103,36 @@ export function isLemmaApiUrl(value: string): value is LemmaApiUrl {
   return URL.canParse(value) && isAllowedApi(new URL(value));
 }
 
+/**
+ * The approval page's URL, checked as `start` checks it, so an unchecked
+ * one cannot reach the browser or a link built from it.
+ */
+export type ApprovalPageUrl = string & { readonly __brand: "ApprovalPageUrl" };
+
 /** Whether `value` is an approval page URL `start` would have accepted. */
-export function isApprovalPageUrl(value: string): boolean {
+export function isApprovalPageUrl(value: string): value is ApprovalPageUrl {
   return URL.canParse(value) && isApprovalUrl(new URL(value));
 }
 
 /** The approval page's URL, which the browser opens, or a refusal. */
-function approvalUrl(value: string, label: string): string {
+function approvalUrl(value: string, label: string): ApprovalPageUrl {
   return checkedUrl(
     value,
     label,
     isApprovalUrl,
     "use HTTPS (or HTTP on localhost)",
-  );
+  ) as ApprovalPageUrl;
+}
+
+/** The dashboard page where an organization creates API keys. */
+const API_KEYS_PAGE_PATH = "/dashboard/settings/developer";
+
+/**
+ * The API keys page on the dashboard that serves `approvalPage`, which is
+ * the dashboard of the API setup ran against.
+ */
+export function apiKeysPageUrl(approvalPage: ApprovalPageUrl): string {
+  return new URL(API_KEYS_PAGE_PATH, approvalPage).href;
 }
 
 async function readJson(response: Response): Promise<unknown> {
@@ -166,7 +183,7 @@ export type StartRequest = {
 type SetupAuthorization = {
   deviceCode: string;
   userCode: string;
-  verificationUriComplete: string;
+  verificationUriComplete: ApprovalPageUrl;
   expiresIn: number;
   interval: number;
 };
