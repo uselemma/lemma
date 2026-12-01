@@ -564,10 +564,7 @@ export function openAIAgents(
       endSpan(span);
     },
     recordResult,
-    // One processor serves every concurrent run, so a still-open trace may
-    // belong to another request's run in flight: forceFlush awaits only
-    // traces whose onTraceEnd fired. Shutdown also finalizes the open ones
-    // (a one-time terminal send for traces that never received onTraceEnd).
+    // The one-time terminal send for traces that never received onTraceEnd.
     shutdown: async () => {
       await Promise.all(
         Array.from(traces.entries(), ([traceId, stored]) =>

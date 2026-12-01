@@ -139,7 +139,7 @@ await processor.forceFlush();
 await processor.shutdown();
 ```
 
-In Python, `force_flush()` and `shutdown()` both send any still-open traces exactly once. In both languages, a later `onTraceEnd` / `on_trace_end` for a trace already sent is a no-op, so spans are never duplicated in the append-only ingest store.
+In Python, `force_flush()` and `shutdown()` both send any still-open traces exactly once. In both languages, a later `onTraceEnd` / `on_trace_end` for a trace already sent is a no-op, so the append-only ingest store never gets a span twice.
 
 ```python
 from uselemma_tracing import openai_agents

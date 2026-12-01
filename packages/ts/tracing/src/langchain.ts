@@ -1231,16 +1231,9 @@ export class LemmaLangChainCallbackHandler {
   }
 
   private deferredOwnerFor(owningTraceId: string): StoredRun | undefined {
-    for (const run of this.runs.values()) {
-      if (
-        run.ownsTrace &&
-        run.deferFinalize &&
-        run.owningTraceId === owningTraceId
-      ) {
-        return run;
-      }
-    }
-    return undefined;
+    // An owner's run is keyed by its root run id, which is also the trace id.
+    const run = this.runs.get(owningTraceId);
+    return run?.ownsTrace && run.deferFinalize ? run : undefined;
   }
 
   handleLLMEnd(output: LLMResult, runId: RunId) {
