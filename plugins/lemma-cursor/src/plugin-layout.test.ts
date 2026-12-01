@@ -19,7 +19,6 @@ describe("Cursor plugin layout", () => {
       "beforeSubmitPrompt",
       "postToolUse",
       "postToolUseFailure",
-      "preToolUse",
       "sessionEnd",
       "stop",
     ]);

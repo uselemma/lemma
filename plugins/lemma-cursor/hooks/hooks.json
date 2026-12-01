@@ -7,12 +7,6 @@
         "timeout": 5
       }
     ],
-    "preToolUse": [
-      {
-        "command": "node \"${CURSOR_PLUGIN_ROOT}/runtime/hook.mjs\"",
-        "timeout": 5
-      }
-    ],
     "postToolUse": [
       {
         "command": "node \"${CURSOR_PLUGIN_ROOT}/runtime/hook.mjs\"",
