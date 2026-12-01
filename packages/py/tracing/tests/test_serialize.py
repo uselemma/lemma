@@ -40,7 +40,7 @@ class _Status(enum.Enum):
 @pytest.mark.parametrize(
     "options", [{}, {"separators": (",", ":"), "sort_keys": True}]
 )
-def test_a_value_json_dumps_accepts_encodes_the_same(options):
+def test_encodes_as_json_dumps_does_below_the_cap(options):
     small = {"a": [1, 2.5, "x", None, True], "b": {"c": "d"}}
     # Over the string cap in total, with no single string over it.
     large = {
@@ -61,6 +61,10 @@ def test_a_value_json_dumps_accepts_encodes_the_same(options):
         assert dumps_json(value, **options) == json.dumps(
             value, default=_encode_object, allow_nan=False, **options
         )
+
+
+def test_an_int_key_encodes_as_json_dumps_does():
+    assert dumps_json({3: "int key"}) == json.dumps({3: "int key"})
 
 
 def test_non_finite_numbers_become_null_anywhere():
@@ -458,10 +462,19 @@ def test_a_string_over_the_cap_is_cut_and_says_how_much():
 
 
 def test_the_cap_counts_characters_not_encoded_length():
-    # Escaped as é, the text is six times longer than the string.
-    accented = "é" * (TRACE_STRING_MAX_LENGTH // 2)
+    # Each "\u00e9" is one character, two UTF-8 bytes and six escaped characters.
+    accented = "\u00e9" * TRACE_STRING_MAX_LENGTH
 
     assert json.loads(dumps_json([accented])) == [accented]
+
+
+def test_the_cap_counts_code_points_outside_the_basic_plane():
+    # One code point here; the TypeScript SDK counts it as two UTF-16 units.
+    value = "x" * (TRACE_STRING_MAX_LENGTH - 1) + "\U0001f600tail"
+
+    assert json.loads(dumps_json(value)) == (
+        "x" * (TRACE_STRING_MAX_LENGTH - 1) + "\U0001f600…[truncated 4 chars]"
+    )
 
 
 def test_the_cap_applies_at_any_depth_and_to_encoded_objects():
