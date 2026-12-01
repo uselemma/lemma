@@ -4,6 +4,7 @@ import {
   PROJECT_ID_VARIABLE,
   type AppEnv,
 } from "./env-file.js";
+import { listed } from "./shared.js";
 
 /**
  * A remote environment setup recognizes: a cloud VM or runner whose files,
@@ -43,23 +44,27 @@ export function plannedRemoteNote(
 
 /**
  * The line, after approval, that says to create a key outside the
- * environment. The approval page is on the dashboard of the API setup ran
- * against, so its origin locates the API keys page.
+ * environment; none outside a remote environment. The approval page is on
+ * the dashboard of the API setup ran against, so its origin locates the API
+ * keys page.
  */
-export function remoteKeyLine(input: {
-  remote: RemoteEnvironment;
+export function remoteKeyLines(input: {
+  remote: RemoteEnvironment | null;
   projectId: string;
   appEnv: AppEnv;
   verificationUri: string;
-}): string {
+}): string[] {
+  if (input.remote === null) return [];
   const apiKeys = new URL(
     "/dashboard/settings/developer",
     input.verificationUri,
   );
   const baseUrl = input.appEnv.apiValues[BASE_URL_VARIABLE];
-  const values = [
+  const values = listed([
     `${PROJECT_ID_VARIABLE}=${input.projectId}`,
     ...(baseUrl ? [`${BASE_URL_VARIABLE}=${baseUrl}`] : []),
-  ].join(" and ");
-  return `${input.remote.name}: the new ingest key exists only in this environment. Create an ingest key for project ${input.projectId} under Developer → API keys at ${apiKeys.href}, and use it as ${API_KEY_VARIABLE}, with ${values}, on your own machine and in the deploy step below.`;
+  ]);
+  return [
+    `${input.remote.name}: the new ingest key exists only in this environment. Create an ingest key for project ${input.projectId} under Developer → API keys at ${apiKeys.href}, and use it as ${API_KEY_VARIABLE}, with ${values}, on your own machine and in the deploy step below.`,
+  ];
 }
