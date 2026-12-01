@@ -114,9 +114,12 @@ function resolver(openapi) {
  * Throws when the document can't serve as the catalog.
  */
 export function operationsFrom(openapi) {
+  if (typeof openapi?.paths !== "object" || openapi.paths === null) {
+    throw new UnusableDocument("the document has no `paths`");
+  }
   const resolve = resolver(openapi);
   const operations = new Map();
-  for (const methods of Object.values(openapi.paths ?? {})) {
+  for (const methods of Object.values(openapi.paths)) {
     for (const operation of Object.values(methods)) {
       if (!operation || typeof operation.operationId !== "string") continue;
       const parameters = (operation.parameters ?? []).map(resolve);
@@ -390,18 +393,17 @@ async function markdownFiles(directory, root) {
   return files;
 }
 
-/** The live document, or the reason it couldn't be read. */
+/**
+ * The live document, or the reason it couldn't be fetched or parsed;
+ * `operationsFrom` decides whether it serves as the catalog.
+ */
 export async function fetchOpenApi(url, fetchImpl = fetch) {
   try {
     const response = await fetchImpl(url, {
       signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
     });
     if (!response.ok) return { error: `HTTP ${response.status}` };
-    const document = await response.json();
-    if (typeof document?.paths !== "object" || document.paths === null) {
-      return { error: "the response has no `paths`" };
-    }
-    return { document };
+    return { document: await response.json() };
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error) };
   }

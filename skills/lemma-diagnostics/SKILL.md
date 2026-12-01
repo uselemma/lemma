@@ -27,11 +27,12 @@ with `lemma-tracing`.
    id prefix plus a list ordinal, e.g. `[2] a3f81c92`.
 4. Read traces with the Lemma MCP tools `query_traces`, `get_trace`, and
    `query_trace_spans`. When the server lists only `search_tools`,
-   `list_tools`, and `call_tool`, run them through `call_tool`. A tool the
-   server doesn't list, that `list_tools` returns in `not_found`, or that
-   `call_tool` reports unknown is missing. That, or a tool rejecting its
-   input, means the skill and the server disagree: say so, and don't report
-   it as missing traces.
+   `list_tools`, and `call_tool`, run them through `call_tool`; there a tool
+   is missing only when `list_tools` returns it in `not_found` or
+   `call_tool` reports it unknown. Otherwise a tool is missing when the
+   server doesn't list it. A missing tool, or one rejecting its input, means
+   the skill and the server disagree: say so, and don't report it as missing
+   traces.
 5. Do not paste the trace contract, quality rubric, or adapter recipes from
    memory. Fetch the live docs, then score received traces against those
    pages. Cite the page and heading for each finding.

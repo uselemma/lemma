@@ -312,9 +312,6 @@ describe("reading the document", () => {
     assert.deepEqual(await fetchOpenApi(OPENAPI_URL, respond(503, "")), {
       error: "HTTP 503",
     });
-    assert.deepEqual(await fetchOpenApi(OPENAPI_URL, respond(200, {})), {
-      error: "the response has no `paths`",
-    });
     const notJson = await fetchOpenApi(OPENAPI_URL, respond(200, "<html>"));
     assert.ok(notJson.error);
     assert.deepEqual(
@@ -370,6 +367,25 @@ describe("the check", () => {
     });
     assert.equal(code, 0);
     assert.match(lines.at(-1), /^Every MCP tool the skills name/);
+  });
+
+  it("warns and passes when the document has no `paths`, and fails on its own errors", async () => {
+    const lines = [];
+    const run = (document) =>
+      runCheck({
+        load: async () => ({ document }),
+        root: roots.at(-1),
+        log: (line) => lines.push(line),
+      });
+    await repoWith("Use `transition_issues`.");
+    assert.equal(await run({}), 0);
+    assert.deepEqual(lines, [
+      `::warning::Skipped the skill MCP tool check: ${OPENAPI_URL} could not be read (the document has no \`paths\`).`,
+    ]);
+    await assert.rejects(
+      run({ paths: { "/x": { get: { operationId: "get_x", parameters: 5 } } } }),
+      TypeError,
+    );
   });
 
   it("warns and passes when `$ref`s in the document loop", async () => {
