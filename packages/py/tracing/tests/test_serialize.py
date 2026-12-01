@@ -240,6 +240,39 @@ def test_pydantic_v2_binary_field_is_sent_as_its_size_and_honors_exclude():
     }
 
 
+def test_pydantic_v2_field_names_match_model_dump_not_aliases():
+    class Order(pydantic.BaseModel):
+        user_id: int = pydantic.Field(alias="userId")
+
+    @pydantic.dataclasses.dataclass
+    class Line:
+        sku_code: str = pydantic.Field(alias="skuCode")
+
+    value = {"order": Order(userId=1), "line": Line(skuCode="a")}
+
+    assert json.loads(dumps_json(value)) == {
+        "order": {"user_id": 1},
+        "line": {"sku_code": "a"},
+    }
+
+
+def test_pydantic_v2_python_mode_retry_skips_json_only_serializers():
+    # The documented limit: a JSON-mode failure falls back to Python mode.
+    class Upload(pydantic.BaseModel):
+        data: bytes
+        api_key: str = "sk-live"
+
+        @pydantic.field_serializer("api_key", when_used="json")
+        def _mask(self, _value: str) -> str:
+            return "***"
+
+    assert json.loads(dumps_json(Upload(data=b"ok"))) == {"data": "ok", "api_key": "***"}
+    assert json.loads(dumps_json(Upload(data=b"\x89PNG"))) == {
+        "data": "[binary 4 bytes]",
+        "api_key": "sk-live",
+    }
+
+
 def test_only_pydantic_instances_are_dumped_as_models():
     class Answer(pydantic.BaseModel):
         text: str

@@ -5,9 +5,9 @@ Ingest parses the body with ``JSON.parse``, so a non-finite float is sent as
 LangChain document is sent as its fields, the way ``JSON.stringify`` sends a
 JavaScript object, and a LangChain message as ``{role, content, ...}``.
 Datetimes, enums, sets and bytes have JSON forms of their own, and any other
-object is sent as its ``str()``. A value that can't be encoded, such as a reference cycle or an
-object whose ``str()`` raises, becomes a placeholder in its own field, so one
-bad value never drops the trace.
+object is sent as its ``str()``. A value that can't be encoded, such as a
+reference cycle or an object whose ``str()`` raises, becomes a placeholder in
+its own field, so one bad value never drops the trace.
 """
 
 from __future__ import annotations
@@ -58,8 +58,8 @@ def _encode_object(value: Any) -> Any:
         return normalize_message(value)
     if _is_instance(value, "langchain_core.documents.base", "Document"):
         return _langchain_document(value)
-    # A pydantic v2 model or pydantic dataclass: the serializer behind
-    # ``model_dump``, which applies ``exclude`` and JSON-only serializers.
+    # A pydantic v2 model or pydantic dataclass, through the serializer behind
+    # ``model_dump``.
     pydantic_serializer = getattr(type(value), "__pydantic_serializer__", None)
     if pydantic_serializer is not None:
         return _pydantic_json(value, pydantic_serializer)
@@ -97,16 +97,29 @@ def _langchain_document(document: Any) -> dict[str, Any]:
 
 
 def _pydantic_json(value: Any, serializer: Any) -> Any:
+    cls = type(value)
+    config = getattr(cls, "model_config", None) or getattr(
+        cls, "__pydantic_config__", None
+    ) or {}
+    # ``model_dump``'s default; the core serializer's own default was True
+    # before pydantic 2.11.
+    by_alias = bool(config.get("serialize_by_alias", False))
     try:
         # ``fallback`` sends a field value of a type pydantic doesn't know
         # through these rules, keeping the rest of the dump.
         return serializer.to_python(
-            value, mode="json", warnings=False, fallback=_encode_object
+            value,
+            mode="json",
+            by_alias=by_alias,
+            warnings=False,
+            fallback=_encode_object,
         )
     except Exception:
-        # Bytes that aren't UTF-8, or a pydantic-core without ``fallback``.
-        # Python mode still applies ``exclude``; ``str()`` would not.
-        return serializer.to_python(value, warnings=False)
+        # Bytes that aren't UTF-8, a field serializer that raises, or a value
+        # whose ``str()`` raises. Python mode keeps the structure and applies
+        # ``exclude`` and ``SecretStr``, but not ``when_used="json"``
+        # serializers.
+        return serializer.to_python(value, by_alias=by_alias, warnings=False)
 
 
 def _bytes(value: bytes | bytearray | memoryview) -> str:

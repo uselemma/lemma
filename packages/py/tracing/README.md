@@ -406,7 +406,10 @@ Inputs, outputs, metadata, and attributes are sent as JSON:
 
 A field hidden from `repr()` (`field(repr=False)`, `Field(repr=False)`) is
 still sent. Keep a secret out of a trace with pydantic's `SecretStr` or
-`Field(exclude=True)`, or with `before_send`.
+`Field(exclude=True)`, or with `before_send`. A serializer marked
+`when_used="json"` applies only while pydantic can write the whole model as
+JSON: a model that also holds non-UTF-8 bytes, or a field whose serializer
+raises, is sent in Python mode, where that serializer doesn't run.
 
 ## Configuration
 
