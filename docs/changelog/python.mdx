@@ -9,6 +9,18 @@ meta:
   audience: "Engineers using the Python tracing SDK"
 ---
 
+<Update label="7.15.1" description="December 1, 2026" tags={["Bug fixes", "[LangChain]", "[OpenAI Agents]", "[LangGraph]", "[Generations]"]} rss={{ title: "Interrupted model calls are recorded as failed" }}>
+
+  ## LangChain
+
+  - **Interrupted model calls:** In a LangChain chain or a LangGraph graph, when a run fails while a model call is still open, such as when a timeout cancels the run, that call’s generation span is now recorded as failed. It gets an end time, status `ERROR`, and the run’s error, and keeps its model and input. Before, it was sent with no end time and no status, so it looked like a call that returned nothing. See [What Lemma records](/integrations/langchain#what-lemma-records).
+
+  ## OpenAI Agents
+
+  - **Interrupted model calls:** A model call that a timeout or cancellation interrupts is now recorded as failed. Its generation span gets status `ERROR` and the exception that ended it, such as `CancelledError`, and keeps its model and input. This doesn’t mark the root trace as failed. Before, the call looked like one that returned nothing. See [Root input, output, user, and thread](/integrations/openai-agents#root-input-output-user-and-thread).
+
+</Update>
+
 <Update label="7.15.0" description="December 1, 2026" tags={["Improvements", "Bug fixes", "[Tracing]", "[Ingest]", "[LangChain]", "[OpenAI Agents]", "[LangGraph]", "[Tool calls]"]} rss={{ title: "Values sent as structured JSON, and sync trace() rejects async callbacks" }}>
 
   ## Tracing
