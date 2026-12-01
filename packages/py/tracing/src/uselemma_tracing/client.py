@@ -21,6 +21,7 @@ from .payload import (
     apply_payload_cap,
     apply_span_content_dedup,
     encode_payload,
+    id_string,
 )
 from .serialize import dumps_json
 from .debug_delivery import (
@@ -89,12 +90,6 @@ def _iso(value: datetime | str | None) -> str | None:
     if isinstance(value, str):
         return value
     return value.isoformat().replace("+00:00", "Z")
-
-
-def _id_string(value: Any) -> str | None:
-    # Ingest keeps thread_id and user_id only as strings, and an ORM primary
-    # key is an int.
-    return value if value is None or isinstance(value, str) else str(value)
 
 
 def _compact(payload: dict[str, Any]) -> dict[str, Any]:
@@ -979,8 +974,8 @@ class TraceContext:
                 "input": self.input,
                 "output": self.output_value,
                 "metadata": self.metadata,
-                "thread_id": _id_string(self.thread_id),
-                "user_id": _id_string(self.user_id),
+                "thread_id": id_string(self.thread_id),
+                "user_id": id_string(self.user_id),
                 "started_at": _iso(started_at),
                 "ended_at": _iso(ended_at),
                 "duration_ms": self.duration_ms
