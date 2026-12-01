@@ -359,10 +359,11 @@ spans become Lemma generations, function spans become Lemma tool spans, and
 other OpenAI Agents spans are preserved as regular spans.
 
 Put conversation identity on the OpenAI Agents trace (`groupId` → `thread_id`,
-metadata `userId` → `user_id`). Call `forceFlush()` after a run to send its
-trace. It waits only for traces that already ended, so concurrent traces on the
-same processor stay intact; call `shutdown()` before the process exits to also
-send traces still open.
+metadata `userId` → `user_id`). Call `forceFlush()` after a run (for a streamed
+run, after `await result.completed`) to send its trace. It waits only for
+traces that already ended, so concurrent traces on the same processor stay
+intact; call `shutdown()` before the process exits to also send traces still
+open.
 
 Function spans stay nested under their OpenAI parent span. To verify nesting
 locally, enable debug mode and check that the tool span log includes the

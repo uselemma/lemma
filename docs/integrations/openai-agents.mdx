@@ -128,7 +128,7 @@ Soft tool failures (`isError` / `is_error` / Mastra `error: true`) mark the tool
 
 ## Flush and shutdown
 
-In TypeScript, `forceFlush()` waits until every trace that already ended (each `run()`, or each `withTrace()` block) is sent. Traces still in flight stay open, so when concurrent requests share one processor, one request’s flush doesn’t cut short another’s trace. `shutdown()` also sends the traces still open, once each: call it before the process exits.
+In TypeScript, `forceFlush()` returns once Lemma has sent every trace that already ended. A trace ends when `run()` returns, when a streamed run’s `result.completed` resolves, or when a `withTrace()` block returns. A trace that hasn’t ended stays open, so when concurrent requests share one processor, one request’s flush doesn’t cut short another’s trace. `shutdown()` also sends the traces still open, once each: call it before the process exits.
 
 ```typescript
 const processor = openAIAgents();
