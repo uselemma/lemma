@@ -4,11 +4,9 @@
  * trace and runs in memory, unsent, for the life of the process.
  *
  * Staleness is idle time, not age: last activity is the latest of the
- * trace's open time, its latest run end and the start of any run it still
- * tracks (Python's `last_activity_at`), so a long agent loop that still emits
- * callbacks is not evicted. Tracked runs include ended LLM stubs kept for
- * tool calls; their start precedes their recorded end, so they never make a
- * trace look more recent. Sweeps are interval-gated so frequent start
+ * trace's open time, its latest run end and the start of any run still in
+ * flight (Python's `last_activity_at`), so a long agent loop that still emits
+ * callbacks is not evicted. Sweeps are interval-gated so frequent start
  * callbacks stay cheap.
  */
 
@@ -16,7 +14,7 @@ const DEFAULT_OPEN_TRACE_TTL_MS = 2 * 60 * 60 * 1000;
 const DEFAULT_EVICTION_INTERVAL_MS = 5 * 60 * 1000;
 
 type IdleTrace = { ended: boolean; openedAt: Date; latestEnd?: Date };
-type TrackedRun = { owningTraceId: string; startedAt: Date };
+type InFlightRun = { owningTraceId: string; startedAt: Date };
 
 export type IdleTraceOptions = {
   /**
@@ -47,7 +45,7 @@ export class IdleTraceSweeper {
    */
   sweep<T extends IdleTrace>(
     traces: ReadonlyMap<string, T>,
-    runs: Iterable<TrackedRun>,
+    runs: Iterable<InFlightRun>,
     evict: (rootRunId: string, trace: T) => void,
   ): void {
     if (this.ttlMs === null) return;
