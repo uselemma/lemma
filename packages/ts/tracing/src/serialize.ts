@@ -84,22 +84,20 @@ function toJsonSafe(value: unknown, key: string, ancestors: object[]): unknown {
 
 /**
  * What `JSON.stringify` writes in place of `value`: the result of its
- * `toJSON(key)`, and a boxed primitive's own value. Binary data becomes its
- * size, checked first: Buffer's toJSON would expand every byte into a number
- * array. A string is capped.
+ * `toJSON(key)`, and a boxed primitive's own value, each through
+ * {@link compactLeaf}. Binary data is also checked before `toJSON`: Buffer's
+ * toJSON would expand every byte into a number array.
  */
 function toJsonValue(value: unknown, key: string): unknown {
-  if (typeof value === "string") return capString(value);
   if (
     value === null ||
     (typeof value !== "object" &&
       typeof value !== "function" &&
       typeof value !== "bigint")
   ) {
-    return value;
+    return compactLeaf(value);
   }
-  const bytes = binaryByteLength(value);
-  if (bytes !== undefined) return `[binary ${bytes} bytes]`;
+  if (binaryByteLength(value) !== undefined) return compactLeaf(value);
   const toJSON = (value as { toJSON?: unknown }).toJSON;
   const json = typeof toJSON === "function" ? toJSON.call(value, key) : value;
   const unboxed =
@@ -109,7 +107,14 @@ function toJsonValue(value: unknown, key: string): unknown {
     json instanceof BigInt
       ? json.valueOf()
       : json;
-  return typeof unboxed === "string" ? capString(unboxed) : unboxed;
+  return compactLeaf(unboxed);
+}
+
+/** A capped string, or binary data as its size; any other value unchanged. */
+function compactLeaf(value: unknown): unknown {
+  if (typeof value === "string") return capString(value);
+  const bytes = binaryByteLength(value);
+  return bytes === undefined ? value : `[binary ${bytes} bytes]`;
 }
 
 function childrenToJsonSafe(json: object, ancestors: object[]): unknown {
