@@ -128,14 +128,20 @@ Soft tool failures (`isError` / `is_error` / Mastra `error: true`) mark the tool
 
 ## Flush and shutdown
 
-Call `forceFlush()` / `force_flush()` (or `shutdown()`) to send any still-open traces exactly once. A later `onTraceEnd` / `on_trace_end` for a flushed trace is a no-op, so spans are never duplicated in the append-only ingest store.
+In TypeScript, `forceFlush()` returns once Lemma has sent every trace that already ended. A trace ends when `run()` returns, when a streamed run’s `result.completed` resolves, or when a `withTrace()` block returns. A trace that hasn’t ended stays open, so when concurrent requests share one processor, one request’s flush doesn’t cut short another’s trace. `shutdown()` also sends the traces still open, once each: call it before the process exits.
 
 ```typescript
 const processor = openAIAgents();
 addTraceProcessor(processor);
-// ...
+// After each trace ends:
 await processor.forceFlush();
+// Before the process exits:
+await processor.shutdown();
 ```
+
+The Agents SDK calls each processor’s `onTraceEnd` in registration order and waits for each before calling the next. Register Lemma’s processor before any processor whose `onTraceEnd` waits on a timer or I/O: call `addTraceProcessor(processor)` before you add the other one, or pass `setTraceProcessors([processor, other])`. Otherwise the `forceFlush()` after `await result.completed` can return before that trace’s delivery starts; the next `forceFlush()` or `shutdown()` waits for it.
+
+In Python, `force_flush()` and `shutdown()` both send any still-open traces exactly once. In both languages, a later `onTraceEnd` / `on_trace_end` for a trace already sent is a no-op, so the append-only ingest store never gets a span twice.
 
 ```python
 from uselemma_tracing import openai_agents
