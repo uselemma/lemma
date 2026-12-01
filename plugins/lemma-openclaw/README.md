@@ -41,7 +41,8 @@ When Lemma rejects the key (HTTP 401 or 403: it was revoked, or the person
 who approved it left the organization), delivery stops, and the next agent
 run logs a warning to rerun setup, once per rejection. Setup stores a new
 key, and delivery resumes with the queued traces. At most 200 traces wait on
-disk; older ones are dropped, and the warning counts them.
+disk; older ones are dropped, whatever kept them from being sent, and the next
+agent run logs how many.
 
 Generated `runtime/` and `scripts/` are not committed. Build them with
 `pnpm --filter @uselemma/openclaw build` before tests or pack.

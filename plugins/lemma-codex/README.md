@@ -48,7 +48,8 @@ future public plugin-catalog review.
   who approved it left the organization), delivery stops, and `SessionStart`
   warns at each new session to rerun setup. Setup stores a new key, and
   delivery resumes with the queued traces. At most 200 traces wait on disk;
-  older ones are dropped, and the warning counts them.
+  older ones are dropped, whatever kept them from being sent, and the next
+  `SessionStart` says how many.
 - Duplicate delivery is safe because trace and span IDs remain stable.
 - Explicit subagent events are ignored in v1.
 

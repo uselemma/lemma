@@ -25,7 +25,8 @@ import {
   deliverTrace,
   flushPendingTurns,
   prepareFlush,
-  rejectedCredentialNotice,
+  hookSessionStartNotice,
+  sessionStartNotice,
   rejectedCredentialStatus,
   retainedReason,
   stopOnRejectedCredential,
@@ -230,13 +231,16 @@ describe("coding-agent pending queue", () => {
       expect(await readdir(join(directory, "pending"))).toHaveLength(2);
     });
 
-    const notice = (directory: string, credentialId: string) =>
-      rejectedCredentialNotice(
-        directory,
-        credentialId,
-        "Pi",
-        "pnpm dlx @uselemma/pi setup",
-      );
+    const notice = (
+      directory: string,
+      credentialId: string,
+      consume?: boolean,
+    ) =>
+      sessionStartNotice(directory, credentialId, {
+        harness: "Pi",
+        setupCommand: "pnpm dlx @uselemma/pi setup",
+        consume,
+      });
 
     it("stops at a rejected credential until setup stores another", async () => {
       const directory = await dataDir();
@@ -305,7 +309,7 @@ describe("coding-agent pending queue", () => {
       expect(dropped[0]).toMatchObject({ turn: { harness: "pi" } });
       expect((await notice(directory, "credential-a"))?.message).toMatch(
         new RegExp(
-          `\\(HTTP 403\\).* 2 older traces were dropped past the ${MAX_PENDING_TRACES}-trace backlog limit\\.$`,
+          `\\(HTTP 403\\).* 2 older Pi traces were dropped past the ${MAX_PENDING_TRACES}-trace backlog limit\\.$`,
         ),
       );
     });
@@ -331,7 +335,7 @@ describe("coding-agent pending queue", () => {
         MAX_PENDING_TRACES + 1,
       );
       expect((await notice(directory, "credential-a"))?.message).toContain(
-        "1 older trace was dropped",
+        "1 older Pi trace was dropped",
       );
     });
 
@@ -373,6 +377,48 @@ describe("coding-agent pending queue", () => {
       expect(
         retainedReason(new TraceDeliveryError(503, new Error("unavailable"))),
       ).toBe("Lemma answered HTTP 503");
+    });
+
+    it("reports traces dropped during an outage once, at the next session start", async () => {
+      const directory = await dataDir();
+      for (let index = 0; index < MAX_PENDING_TRACES + 3; index += 1) {
+        await writePendingTurn(directory, turn(`turn-${index}`, 1), scope);
+      }
+      expect(await prepareFlush(directory, "credential-a")).toBe("ready");
+
+      const prepared = await notice(directory, "credential-a", false);
+      expect(prepared?.message).toBe(
+        `Lemma could not send Pi traces for a while: 3 older Pi traces were dropped past the ${MAX_PENDING_TRACES}-trace backlog limit.`,
+      );
+      expect(await notice(directory, "credential-a")).toEqual(prepared);
+      expect(await notice(directory, "credential-a")).toBeNull();
+    });
+
+    it("shows a notice only for a session-start hook event", async () => {
+      const directory = await dataDir();
+      await stopOnRejectedCredential(
+        directory,
+        "credential-a",
+        new TraceDeliveryError(401, new Error("unauthorized")),
+      );
+      const options = { harness: "Codex", setupCommand: "setup" };
+      const credentialId = async () => "credential-a";
+      for (const event of ["SessionStart", "sessionStart"]) {
+        expect(
+          await hookSessionStartNotice(event, directory, credentialId, options),
+        ).toMatch(/^Lemma stopped sending Codex traces/);
+      }
+      expect(
+        await hookSessionStartNotice("Stop", directory, credentialId, options),
+      ).toBeNull();
+      expect(
+        await hookSessionStartNotice(
+          "SessionStart",
+          directory,
+          async () => undefined,
+          options,
+        ),
+      ).toBeNull();
     });
 
     it("does not stop for a failure that is not a rejected credential", async () => {

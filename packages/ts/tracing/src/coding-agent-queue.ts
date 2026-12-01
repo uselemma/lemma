@@ -223,13 +223,14 @@ export async function deliverTrace(
 
 /**
  * Pending traces a plugin keeps. Nothing is sent while Lemma rejects the
- * credential, so without a cap every new turn would grow the backlog. Two
- * hundred covers several days of prompts, so a key fixed within that time
- * loses none.
+ * credential or cannot be reached, so without a cap every new turn would grow
+ * the backlog. Two hundred covers several days of prompts, so a key fixed or
+ * an outage over within that time loses none.
  */
 export const MAX_PENDING_TRACES = 200;
 
 const REJECTED_CREDENTIAL_FILE = "last-error.json";
+const DROPPED_TRACES_FILE = "dropped.json";
 
 /** Lemma refused this credential; delivery waits for setup to store another. */
 type RejectedCredential = {
@@ -237,8 +238,14 @@ type RejectedCredential = {
   credentialId: string;
   status: 401 | 403;
   rejectedAt: string;
-  /** Pending traces dropped past MAX_PENDING_TRACES since the rejection. */
-  dropped: number;
+};
+
+/** Traces the cap dropped since the last session-start notice. */
+type DroppedTraces = {
+  version: 1;
+  count: number;
+  /** When the first of them was dropped; identifies this run of drops. */
+  since: string;
 };
 
 function isRejectedCredential(value: unknown): value is RejectedCredential {
@@ -247,19 +254,28 @@ function isRejectedCredential(value: unknown): value is RejectedCredential {
     value.version === 1 &&
     typeof value.credentialId === "string" &&
     (value.status === 401 || value.status === 403) &&
-    typeof value.rejectedAt === "string" &&
-    typeof value.dropped === "number"
+    typeof value.rejectedAt === "string"
   );
 }
 
-async function writeRejectedCredential(
+function isDroppedTraces(value: unknown): value is DroppedTraces {
+  return (
+    isRecord(value) &&
+    value.version === 1 &&
+    typeof value.count === "number" &&
+    typeof value.since === "string"
+  );
+}
+
+async function writeState(
   dataDir: string,
-  rejection: RejectedCredential,
+  name: string,
+  value: unknown,
 ): Promise<void> {
   await mkdir(dataDir, { recursive: true, mode: 0o700 });
-  const path = join(dataDir, REJECTED_CREDENTIAL_FILE);
+  const path = join(dataDir, name);
   const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  await writeFile(temporaryPath, `${JSON.stringify(rejection)}\n`, {
+  await writeFile(temporaryPath, `${JSON.stringify(value)}\n`, {
     encoding: "utf8",
     mode: 0o600,
     flag: "wx",
@@ -267,14 +283,16 @@ async function writeRejectedCredential(
   await rename(temporaryPath, path);
 }
 
-async function readRejectedCredential(
+async function readState<T>(
   dataDir: string,
-): Promise<RejectedCredential | null> {
+  name: string,
+  isState: (value: unknown) => value is T,
+): Promise<T | null> {
   try {
     const value = JSON.parse(
-      await readFile(join(dataDir, REJECTED_CREDENTIAL_FILE), "utf8"),
+      await readFile(join(dataDir, name), "utf8"),
     ) as unknown;
-    return isRejectedCredential(value) ? value : null;
+    return isState(value) ? value : null;
   } catch (error) {
     if (
       (error as NodeJS.ErrnoException).code === "ENOENT" ||
@@ -298,13 +316,12 @@ export async function stopOnRejectedCredential(
 ): Promise<boolean> {
   const status = rejectedCredentialStatus(error);
   if (!status) return false;
-  await writeRejectedCredential(dataDir, {
+  await writeState(dataDir, REJECTED_CREDENTIAL_FILE, {
     version: 1,
     credentialId,
     status,
     rejectedAt: new Date().toISOString(),
-    dropped: 0,
-  });
+  } satisfies RejectedCredential);
   return true;
 }
 
@@ -365,14 +382,20 @@ export async function dropOldestPendingEntries(
 /**
  * Prepare a flush with the stored credential. A rejection of an earlier
  * credential is forgotten, since setup has stored a new one, and the backlog
- * is capped. While Lemma rejects this credential the flush sends nothing.
+ * is capped; each dropped trace is counted for the next session-start
+ * notice, whatever kept it from being sent. While Lemma rejects this
+ * credential the flush sends nothing.
  */
 export async function prepareFlush(
   dataDir: string,
   credentialId: string,
   options: { onDrop?: (pending: unknown) => Promise<void> } = {},
 ): Promise<"ready" | "rejected"> {
-  const recorded = await readRejectedCredential(dataDir);
+  const recorded = await readState(
+    dataDir,
+    REJECTED_CREDENTIAL_FILE,
+    isRejectedCredential,
+  );
   const rejected = recorded?.credentialId === credentialId;
   if (recorded && !rejected) {
     await rm(join(dataDir, REJECTED_CREDENTIAL_FILE), { force: true });
@@ -386,11 +409,17 @@ export async function prepareFlush(
       },
     });
   } finally {
-    if (recorded && rejected && dropped > 0) {
-      await writeRejectedCredential(dataDir, {
-        ...recorded,
-        dropped: recorded.dropped + dropped,
-      });
+    if (dropped > 0) {
+      const earlier = await readState(
+        dataDir,
+        DROPPED_TRACES_FILE,
+        isDroppedTraces,
+      );
+      await writeState(dataDir, DROPPED_TRACES_FILE, {
+        version: 1,
+        count: (earlier?.count ?? 0) + dropped,
+        since: earlier?.since ?? new Date().toISOString(),
+      } satisfies DroppedTraces);
     }
   }
   return rejected ? "rejected" : "ready";
@@ -417,32 +446,69 @@ export function describeRetained(reason: RetainedTurn): string {
   }
 }
 
-export type RejectedCredentialNotice = {
-  /** Identifies one rejection, for showing its notice once. */
-  rejectedAt: string;
+export type SessionStartNotice = {
+  /** Identifies what the notice reports, for showing it once. */
+  id: string;
   message: string;
 };
 
+export type SessionStartNoticeOptions = {
+  harness: string;
+  setupCommand: string;
+  /**
+   * Whether showing this notice uses up its count of dropped traces. A
+   * process that only prepares the notice for another to show passes false.
+   */
+  consume?: boolean;
+};
+
 /**
- * The one-line warning a plugin shows when a session starts, while Lemma
- * rejects the stored credential.
+ * The one-line warning a plugin shows when a session starts: Lemma rejects
+ * the stored credential, or the cap dropped traces since the last notice.
  */
-export async function rejectedCredentialNotice(
+export async function sessionStartNotice(
   dataDir: string,
   credentialId: string,
-  harness: string,
-  setupCommand: string,
-): Promise<RejectedCredentialNotice | null> {
-  const rejection = await readRejectedCredential(dataDir);
-  if (rejection?.credentialId !== credentialId) return null;
-  const dropped =
-    rejection.dropped > 0
-      ? ` ${rejection.dropped} older ${rejection.dropped === 1 ? "trace was" : "traces were"} dropped past the ${MAX_PENDING_TRACES}-trace backlog limit.`
+  options: SessionStartNoticeOptions,
+): Promise<SessionStartNotice | null> {
+  const [rejection, dropped] = await Promise.all([
+    readState(dataDir, REJECTED_CREDENTIAL_FILE, isRejectedCredential),
+    readState(dataDir, DROPPED_TRACES_FILE, isDroppedTraces),
+  ]);
+  const droppedNote =
+    dropped && dropped.count > 0
+      ? `${dropped.count} older ${options.harness} ${dropped.count === 1 ? "trace was" : "traces were"} dropped past the ${MAX_PENDING_TRACES}-trace backlog limit.`
       : "";
+  if (rejection?.credentialId === credentialId) {
+    return {
+      id: `rejected:${rejection.rejectedAt}:${dropped?.count ?? 0}`,
+      message: `Lemma stopped sending ${options.harness} traces: it rejected this plugin's key (HTTP ${rejection.status}), which happens when the key is revoked or the person who approved it leaves the organization. Run \`${options.setupCommand}\` to create a new key; traces queued until then are sent with it.${droppedNote ? ` ${droppedNote}` : ""}`,
+    };
+  }
+  if (!dropped || !droppedNote) return null;
+  if (options.consume !== false) {
+    await rm(join(dataDir, DROPPED_TRACES_FILE), { force: true });
+  }
   return {
-    rejectedAt: rejection.rejectedAt,
-    message: `Lemma stopped sending ${harness} traces: it rejected this plugin's key (HTTP ${rejection.status}), which happens when the key is revoked or the person who approved it leaves the organization. Run \`${setupCommand}\` to create a new key; traces queued until then are sent with it.${dropped}`,
+    id: `dropped:${dropped.since}:${dropped.count}`,
+    message: `Lemma could not send ${options.harness} traces for a while: ${droppedNote}`,
   };
+}
+
+/**
+ * The session-start notice for a hook event, or null when the event is not
+ * a session start or no credential is stored.
+ */
+export async function hookSessionStartNotice(
+  event: unknown,
+  dataDir: string,
+  credentialId: () => Promise<string | undefined>,
+  options: SessionStartNoticeOptions,
+): Promise<string | null> {
+  if (event !== "SessionStart" && event !== "sessionStart") return null;
+  const id = await credentialId();
+  if (!id) return null;
+  return (await sessionStartNotice(dataDir, id, options))?.message ?? null;
 }
 
 /** The API, project and credential a turn was captured under. */

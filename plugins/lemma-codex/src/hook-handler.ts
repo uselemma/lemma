@@ -13,7 +13,7 @@ import {
 import {
   deliverTrace,
   prepareFlush,
-  rejectedCredentialNotice,
+  hookSessionStartNotice,
   stopOnRejectedCredential,
 } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 
@@ -328,17 +328,14 @@ export async function hookResponse(
   input: CodexHookInput,
   dependencies: Pick<HookHandlerDependencies, "dataDir"> = {},
 ): Promise<{ systemMessage?: string }> {
-  if (input.hook_event_name !== "SessionStart") return {};
   const dataDir = resolveDataDir({ dataDir: dependencies.dataDir });
-  const credentials = await readCredentials(dataDir);
-  if (!credentials) return {};
-  const notice = await rejectedCredentialNotice(
+  const message = await hookSessionStartNotice(
+    input.hook_event_name,
     dataDir,
-    credentials.credentialId,
-    "Codex",
-    SETUP_COMMAND,
+    async () => (await readCredentials(dataDir))?.credentialId,
+    { harness: "Codex", setupCommand: SETUP_COMMAND },
   );
-  return notice ? { systemMessage: notice.message } : {};
+  return message ? { systemMessage: message } : {};
 }
 
 export async function flushPendingTurns(
@@ -360,6 +357,8 @@ export async function flushPendingTurns(
   return withSessionLock(dataDir, "lemma-codex-delivery", async () => {
     const credentials = await readCredentials(dataDir);
     if (!credentials) return 0;
+    // A dropped trace's turn file is still open, so removeAbandonedTurns
+    // clears it a day after the turn started.
     if ((await prepareFlush(dataDir, credentials.credentialId)) === "rejected") {
       return 0;
     }

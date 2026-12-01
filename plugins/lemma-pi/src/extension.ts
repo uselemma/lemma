@@ -27,7 +27,7 @@ import {
   type LemmaPiCredentials,
 } from "./credentials.js";
 import {
-  rejectedCredentialNotice,
+  sessionStartNotice,
   rejectedCredentialStatus,
   type RetainedTurn,
 } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
@@ -111,14 +111,13 @@ export function createLemmaPiExtension(
   let activeTurn: OpenCodingAgentTurn | undefined;
   let latestAssistantResponse = "";
 
-  async function warnIfRejected(ctx: ExtensionContext): Promise<void> {
+  async function warnSessionNotice(ctx: ExtensionContext): Promise<void> {
     const credentials = readCredentials();
     if (!credentials) return;
-    const notice = await rejectedCredentialNotice(
+    const notice = await sessionStartNotice(
       resolveDataDir(storage),
       credentials.credentialId,
-      "Pi",
-      LEMMA_PI_SETUP_COMMAND,
+      { harness: "Pi", setupCommand: LEMMA_PI_SETUP_COMMAND },
     );
     if (notice) warn(ctx, notice.message);
   }
@@ -138,7 +137,7 @@ export function createLemmaPiExtension(
             reason.kind === "failed" && rejectedCredentialStatus(reason.error),
         )
       ) {
-        await warnIfRejected(ctx);
+        await warnSessionNotice(ctx);
       }
     } catch (error) {
       warn(
@@ -152,7 +151,7 @@ export function createLemmaPiExtension(
     // Pi waits for session_start handlers before it finishes starting, so
     // the backlog is sent in the background.
     pi.on("session_start", (_event: SessionStartEvent, ctx: ExtensionContext) => {
-      void warnIfRejected(ctx)
+      void warnSessionNotice(ctx)
         .catch(() => undefined)
         .then(() => flush(ctx));
     });

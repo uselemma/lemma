@@ -10,7 +10,7 @@ import {
 import {
   deliverTrace,
   prepareFlush,
-  rejectedCredentialNotice,
+  hookSessionStartNotice,
   stopOnRejectedCredential,
 } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 
@@ -195,17 +195,14 @@ export async function hookResponse(
   input: ClaudeHookInput,
   dependencies: Pick<HookHandlerDependencies, "dataDir"> = {},
 ): Promise<{ systemMessage?: string }> {
-  if (input.hook_event_name !== "SessionStart") return {};
   const dataDir = resolveDataDir({ dataDir: dependencies.dataDir });
-  const credentials = await readCredentials(dataDir);
-  if (!credentials) return {};
-  const notice = await rejectedCredentialNotice(
+  const message = await hookSessionStartNotice(
+    input.hook_event_name,
     dataDir,
-    credentials.credentialId,
-    "Claude Code",
-    SETUP_COMMAND,
+    async () => (await readCredentials(dataDir))?.credentialId,
+    { harness: "Claude Code", setupCommand: SETUP_COMMAND },
   );
-  return notice ? { systemMessage: notice.message } : {};
+  return message ? { systemMessage: message } : {};
 }
 
 export async function flushPendingTurns(

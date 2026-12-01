@@ -5,7 +5,7 @@ import {
   createDeliveryFetch,
   deliverTrace,
   flushPendingTurns as flushQueuedTurns,
-  rejectedCredentialNotice as noticeFor,
+  sessionStartNotice,
   describeRetained,
 } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 import {
@@ -19,19 +19,17 @@ import { PLUGIN_USER_AGENT } from "./user-agent.js";
 
 export { DEFAULT_FLUSH_TIMEOUT_MS };
 
-/** The warning for a key Lemma rejected, while it is still the stored one. */
-export async function rejectedCredentialNotice(
+/** The notice to show when OpenCode starts, if there is one. */
+export async function startupNotice(
   options: StorageOptions = {},
 ): Promise<string | null> {
   const dataDir = resolveDataDir(options);
   const credentials = await readCredentials({ ...options, dataDir });
   if (!credentials) return null;
-  const notice = await noticeFor(
-    dataDir,
-    credentials.credentialId,
-    "OpenCode",
-    LEMMA_OPENCODE_SETUP_COMMAND,
-  );
+  const notice = await sessionStartNotice(dataDir, credentials.credentialId, {
+    harness: "OpenCode",
+    setupCommand: LEMMA_OPENCODE_SETUP_COMMAND,
+  });
   return notice?.message ?? null;
 }
 

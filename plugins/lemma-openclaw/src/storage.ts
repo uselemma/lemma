@@ -12,8 +12,8 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 import {
-  rejectedCredentialNotice as noticeFor,
-  type RejectedCredentialNotice,
+  sessionStartNotice as noticeFor,
+  type SessionStartNotice,
 } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 
 export type LemmaOpenClawCredentials = {
@@ -158,17 +158,15 @@ export async function writeDataDirLocation(
   await writeSecureJson(locationPath, { version: 1, dataDir: absolute });
 }
 
-/** The warning for a key Lemma rejected, while it is still the stored one. */
-export async function rejectedCredentialNotice(
+/** The notice for the next agent run, if there is one to show. */
+export async function sessionStartNotice(
   options: StorageOptions = {},
-): Promise<RejectedCredentialNotice | null> {
+): Promise<SessionStartNotice | null> {
   const dataDir = resolveDataDir(options);
   const credentials = await readCredentials({ ...options, dataDir });
   if (!credentials) return null;
-  return noticeFor(
-    dataDir,
-    credentials.credentialId,
-    "OpenClaw",
-    "pnpm dlx @uselemma/openclaw setup",
-  );
+  return noticeFor(dataDir, credentials.credentialId, {
+    harness: "OpenClaw",
+    setupCommand: "pnpm dlx @uselemma/openclaw setup",
+  });
 }

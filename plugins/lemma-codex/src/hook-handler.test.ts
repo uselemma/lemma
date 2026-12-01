@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,7 +9,10 @@ import {
 } from "../../../packages/ts/tracing/src/index.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { TraceDeliveryError } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+import {
+  MAX_PENDING_TRACES,
+  TraceDeliveryError,
+} from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 import {
   flushPendingTurns,
   handleCodexHook,
@@ -19,7 +22,9 @@ import {
   listPendingTurns,
   queueCompletedTurn,
   readTurn,
+  removeAbandonedTurns,
   writeCredentials,
+  writeTurn,
 } from "./storage.js";
 
 const temporaryDirectories: string[] = [];
@@ -962,5 +967,60 @@ describe("Codex rejected key", () => {
     expect((await hookResponse(sessionStart, { dataDir })).systemMessage).toMatch(
       /^Lemma stopped sending Codex traces: it rejected this plugin's key \(HTTP 403\).*scripts\/setup\.mjs/,
     );
+  });
+  it("leaves a dropped trace's open turn to the abandoned-turn sweep", async () => {
+    const dataDir = await temporaryDataDir();
+    const open = startCodingAgentTurn({
+      harness: "codex",
+      sessionId: "session-1",
+      turnId: "turn-oldest",
+      prompt: "Oldest",
+      startedAt: "2026-11-18T10:00:00.000Z",
+    });
+    await writeTurn(dataDir, open);
+    await queueCompletedTurn(
+      dataDir,
+      completeCodingAgentTurn(open, {
+        response: "Done",
+        endedAt: "2026-11-18T10:00:01.000Z",
+      }),
+      {
+        apiUrl: "https://api.example.test",
+        projectId: "10000000-0000-0000-0000-000000000001",
+      },
+    );
+    const [oldest] = await listPendingTurns(dataDir);
+    const past = new Date(Date.now() - 60_000);
+    await utimes(oldest.path, past, past);
+    for (let index = 0; index < MAX_PENDING_TRACES; index += 1) {
+      await queueCompletedTurn(
+        dataDir,
+        completeCodingAgentTurn(
+          startCodingAgentTurn({
+            harness: "codex",
+            sessionId: "session-2",
+            turnId: `turn-${index}`,
+            prompt: "Later",
+            startedAt: "2026-11-18T10:00:00.000Z",
+          }),
+          { response: "Done", endedAt: "2026-11-18T10:00:01.000Z" },
+        ),
+        {
+          apiUrl: "https://api.example.test",
+          projectId: "10000000-0000-0000-0000-000000000001",
+        },
+      );
+    }
+
+    await flushPendingTurns({ dataDir, sendTrace: async () => undefined });
+    expect(await readTurn(dataDir, "session-1", "turn-oldest")).toMatchObject({
+      status: "open",
+    });
+    expect(
+      await removeAbandonedTurns(dataDir, {
+        olderThan: new Date("2026-11-19T10:00:01.000Z"),
+      }),
+    ).toBe(1);
+    expect(await readTurn(dataDir, "session-1", "turn-oldest")).toBeNull();
   });
 });

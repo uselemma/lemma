@@ -8,7 +8,7 @@ import {
 } from "@uselemma/tracing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { flushPendingTurns, rejectedCredentialNotice } from "./flush.js";
+import { flushPendingTurns, startupNotice } from "./flush.js";
 import { writePendingTurn } from "./pending.js";
 import { writeCredentials } from "./storage.js";
 
@@ -287,7 +287,7 @@ describe("OpenCode pending delivery", () => {
 
     await flushPendingTurns({ dataDir, fetch: fetchMock });
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(await rejectedCredentialNotice({ dataDir })).toMatch(
+    expect(await startupNotice({ dataDir })).toMatch(
       /^Lemma stopped sending OpenCode traces: .*\(HTTP 401\).*pnpm dlx @uselemma\/opencode setup/,
     );
   });
