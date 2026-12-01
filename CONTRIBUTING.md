@@ -93,10 +93,9 @@ uv pip install --python .venv-floor/bin/python "packages/py/tracing[dev]"
 
 Keep runtime expressions 3.9-compatible: `X | Y` is safe only in
 annotations of a module with `from __future__ import annotations`; write a
-runtime union as `Optional[...]` / `Union[...]` or an `isinstance` tuple. On
-3.9, LangChain resolves to 0.3 and OpenAI Agents is not installed, so
-`test_langchain_framework.py` and `test_openai_agents_framework.py` are skipped
-there.
+runtime union as `Optional[...]` / `Union[...]` or an `isinstance` tuple.
+Framework test modules that need Python 3.10+ are listed in `collect_ignore` in
+`packages/py/tracing/tests/conftest.py`.
 
 Setup command:
 
