@@ -837,6 +837,8 @@ export class TraceContext {
    * Marks that this trace's last send can't change anymore: an automatic
    * send once its payload is built, a strict send once it succeeded. Debug
    * mode then logs the first later change, which isn't delivered.
+   *
+   * @internal
    */
   markSent() {
     this.sent = true;
