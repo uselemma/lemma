@@ -196,12 +196,6 @@ try {
   const apiUrl = `http://127.0.0.1:${address.port}`;
   const packDir = join(root, "pack");
   const consumerDir = join(root, "consumer");
-  // OpenCode loads plugins from, and installs dependencies into, its global
-  // config directory ($XDG_CONFIG_HOME/opencode) as well as
-  // OPENCODE_CONFIG_DIR, and the isolated HOME does not move the former off
-  // the host's. Pointing both at one directory keeps the host's OpenCode
-  // config out of the run; OpenCode deduplicates identical config
-  // directories, so this one is provisioned and loaded once.
   const xdgConfigDir = join(root, "xdg-config");
   const configDir = join(xdgConfigDir, "opencode");
   const dataDir = join(root, "lemma-data");
@@ -367,15 +361,17 @@ try {
   ]);
 
   const isolatedHome = join(root, "home");
-  const openCodeNpmCache = join(root, "opencode-npm-cache");
+  const openCodeNpmCache = join(isolatedHome, ".npm");
   const environment = {
     ...process.env,
     HOME: isolatedHome,
     npm_config_cache: openCodeNpmCache,
-    OPENCODE_CONFIG_DIR: configDir,
-    XDG_CONFIG_HOME: xdgConfigDir,
     OPENCODE_DISABLE_AUTOUPDATE: "true",
     LEMMA_OPENCODE_DATA_DIR: dataDir,
+    // configDir is OpenCode's global config directory under this value.
+    // Without it OpenCode loads plugins from, and installs dependencies into,
+    // the host's ~/.config/opencode even with HOME isolated.
+    XDG_CONFIG_HOME: xdgConfigDir,
     XDG_DATA_HOME: join(root, "xdg-data"),
     XDG_CACHE_HOME: join(root, "xdg-cache"),
     XDG_STATE_HOME: join(root, "xdg-state"),
@@ -410,7 +406,8 @@ try {
     ],
     { cwd: workspaceDir, env: environment, timeoutMilliseconds: 180_000 },
   );
-  // OpenCode's embedded npm client reads npm_config_cache, so this cache
+  // OpenCode's npm client caches in npm_config_cache when it loads npm
+  // config and in $HOME/.npm otherwise. Both are openCodeNpmCache, so it
   // exists only if OpenCode installed a package at runtime.
   assert(
     !existsSync(openCodeNpmCache),
