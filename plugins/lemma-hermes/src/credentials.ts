@@ -186,7 +186,7 @@ export async function writeDataDirLocation(
 export async function writeSessionNotice(
   dataDir: string,
   credentialId: string,
-  notice: { id: string; message: string } | null,
+  notice: { id: string; message: string; dropRecords: string[] } | null,
 ): Promise<void> {
   const path = join(dataDir, "notice.json");
   if (!notice) {

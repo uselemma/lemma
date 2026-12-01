@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   chmod,
   mkdir,
@@ -10,7 +10,7 @@ import {
   unlink,
   writeFile,
 } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import type {
   CodingAgentHarnessId,
@@ -230,7 +230,8 @@ export async function deliverTrace(
 export const MAX_PENDING_TRACES = 200;
 
 const REJECTED_CREDENTIAL_FILE = "last-error.json";
-const DROPPED_TRACES_FILE = "dropped.json";
+const DROPPED_TRACES_DIR = "dropped";
+const DROP_RECORD = /^dropped\/[0-9]+-[0-9a-f-]+\.json$/;
 
 /** Lemma refused this credential; delivery waits for setup to store another. */
 type RejectedCredential = {
@@ -240,12 +241,14 @@ type RejectedCredential = {
   rejectedAt: string;
 };
 
-/** Traces the cap dropped since the last session-start notice. */
+/**
+ * The traces one flush dropped. Each flush writes its own record once, and
+ * the notice that reports it removes it, so neither reads and rewrites a
+ * shared count.
+ */
 type DroppedTraces = {
   version: 1;
   count: number;
-  /** When the first of them was dropped; identifies this run of drops. */
-  since: string;
 };
 
 function isRejectedCredential(value: unknown): value is RejectedCredential {
@@ -260,20 +263,17 @@ function isRejectedCredential(value: unknown): value is RejectedCredential {
 
 function isDroppedTraces(value: unknown): value is DroppedTraces {
   return (
-    isRecord(value) &&
-    value.version === 1 &&
-    typeof value.count === "number" &&
-    typeof value.since === "string"
+    isRecord(value) && value.version === 1 && typeof value.count === "number"
   );
 }
 
-async function writeState(
+async function writeState<T>(
   dataDir: string,
   name: string,
-  value: unknown,
+  value: T,
 ): Promise<void> {
-  await mkdir(dataDir, { recursive: true, mode: 0o700 });
   const path = join(dataDir, name);
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const temporaryPath = `${path}.${process.pid}.${randomUUID()}.tmp`;
   await writeFile(temporaryPath, `${JSON.stringify(value)}\n`, {
     encoding: "utf8",
@@ -316,12 +316,12 @@ export async function stopOnRejectedCredential(
 ): Promise<boolean> {
   const status = rejectedCredentialStatus(error);
   if (!status) return false;
-  await writeState(dataDir, REJECTED_CREDENTIAL_FILE, {
+  await writeState<RejectedCredential>(dataDir, REJECTED_CREDENTIAL_FILE, {
     version: 1,
     credentialId,
     status,
     rejectedAt: new Date().toISOString(),
-  } satisfies RejectedCredential);
+  });
   return true;
 }
 
@@ -410,16 +410,11 @@ export async function prepareFlush(
     });
   } finally {
     if (dropped > 0) {
-      const earlier = await readState(
+      await writeState<DroppedTraces>(
         dataDir,
-        DROPPED_TRACES_FILE,
-        isDroppedTraces,
+        `${DROPPED_TRACES_DIR}/${Date.now()}-${randomUUID()}.json`,
+        { version: 1, count: dropped },
       );
-      await writeState(dataDir, DROPPED_TRACES_FILE, {
-        version: 1,
-        count: (earlier?.count ?? 0) + dropped,
-        since: earlier?.since ?? new Date().toISOString(),
-      } satisfies DroppedTraces);
     }
   }
   return rejected ? "rejected" : "ready";
@@ -450,65 +445,103 @@ export type SessionStartNotice = {
   /** Identifies what the notice reports, for showing it once. */
   id: string;
   message: string;
+  /**
+   * The drop records this notice reports, as `dropped/<name>.json` relative
+   * to the data dir. Consuming the notice removes exactly these.
+   */
+  dropRecords: string[];
 };
 
 export type SessionStartNoticeOptions = {
   harness: string;
   setupCommand: string;
-  /**
-   * Whether showing this notice uses up its count of dropped traces. A
-   * process that only prepares the notice for another to show passes false.
-   */
-  consume?: boolean;
 };
 
+async function readDropRecords(
+  dataDir: string,
+): Promise<{ count: number; records: string[] }> {
+  const names = await readdir(join(dataDir, DROPPED_TRACES_DIR))
+    .then((entries) => entries.filter((name) => name.endsWith(".json")).sort())
+    .catch((error: unknown) => {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    });
+  let count = 0;
+  const records: string[] = [];
+  for (const name of names) {
+    const record = `${DROPPED_TRACES_DIR}/${name}`;
+    const value = await readState(dataDir, record, isDroppedTraces);
+    if (!value || !DROP_RECORD.test(record)) continue;
+    count += value.count;
+    records.push(record);
+  }
+  return { count, records };
+}
+
 /**
- * The one-line warning a plugin shows when a session starts: Lemma rejects
- * the stored credential, or the cap dropped traces since the last notice.
+ * The one-line warning for the next session start: Lemma rejects the stored
+ * credential, or the cap dropped traces since the last notice. Reading it
+ * changes nothing; consumeSessionStartNotice marks it shown.
  */
-export async function sessionStartNotice(
+export async function readSessionStartNotice(
   dataDir: string,
   credentialId: string,
   options: SessionStartNoticeOptions,
 ): Promise<SessionStartNotice | null> {
   const [rejection, dropped] = await Promise.all([
     readState(dataDir, REJECTED_CREDENTIAL_FILE, isRejectedCredential),
-    readState(dataDir, DROPPED_TRACES_FILE, isDroppedTraces),
+    readDropRecords(dataDir),
   ]);
   const droppedNote =
-    dropped && dropped.count > 0
-      ? `${dropped.count} older ${options.harness} ${dropped.count === 1 ? "trace was" : "traces were"} dropped past the ${MAX_PENDING_TRACES}-trace backlog limit.`
+    dropped.count > 0
+      ? `${dropped.count} older ${dropped.count === 1 ? "trace was" : "traces were"} dropped past the ${MAX_PENDING_TRACES}-trace backlog limit.`
       : "";
   if (rejection?.credentialId === credentialId) {
     return {
-      id: `rejected:${rejection.rejectedAt}:${dropped?.count ?? 0}`,
+      id: `rejected:${rejection.rejectedAt}`,
       message: `Lemma stopped sending ${options.harness} traces: it rejected this plugin's key (HTTP ${rejection.status}), which happens when the key is revoked or the person who approved it leaves the organization. Run \`${options.setupCommand}\` to create a new key; traces queued until then are sent with it.${droppedNote ? ` ${droppedNote}` : ""}`,
+      dropRecords: dropped.records,
     };
   }
-  if (!dropped || !droppedNote) return null;
-  if (options.consume !== false) {
-    await rm(join(dataDir, DROPPED_TRACES_FILE), { force: true });
-  }
+  if (dropped.count === 0) return null;
   return {
-    id: `dropped:${dropped.since}:${dropped.count}`,
+    id: `dropped:${createHash("sha256").update(dropped.records.join("\n")).digest("hex").slice(0, 16)}`,
     message: `Lemma could not send ${options.harness} traces for a while: ${droppedNote}`,
+    dropRecords: dropped.records,
   };
 }
 
+/** Mark a notice shown: its dropped traces are not reported again. */
+export async function consumeSessionStartNotice(
+  dataDir: string,
+  notice: SessionStartNotice,
+): Promise<void> {
+  await Promise.all(
+    notice.dropRecords
+      .filter((record) => DROP_RECORD.test(record))
+      .map((record) => rm(join(dataDir, record), { force: true })),
+  );
+}
+
 /**
- * The session-start notice for a hook event, or null when the event is not
- * a session start or no credential is stored.
+ * Show the session-start notice for a hook event: return its message and
+ * mark it shown, or return null when `event` is not one of `startEvents` or
+ * no credential is stored.
  */
 export async function hookSessionStartNotice(
   event: unknown,
+  startEvents: readonly string[],
   dataDir: string,
   credentialId: () => Promise<string | undefined>,
   options: SessionStartNoticeOptions,
 ): Promise<string | null> {
-  if (event !== "SessionStart" && event !== "sessionStart") return null;
+  if (typeof event !== "string" || !startEvents.includes(event)) return null;
   const id = await credentialId();
   if (!id) return null;
-  return (await sessionStartNotice(dataDir, id, options))?.message ?? null;
+  const notice = await readSessionStartNotice(dataDir, id, options);
+  if (!notice) return null;
+  await consumeSessionStartNotice(dataDir, notice);
+  return notice.message;
 }
 
 /** The API, project and credential a turn was captured under. */

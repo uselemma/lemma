@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -18,6 +19,7 @@ _LOGGER = logging.getLogger("lemma")
 _WARNED: Set[str] = set()
 _SETUP_COMMAND = "pnpm dlx @uselemma/hermes setup"
 _RUNTIME = Path(__file__).resolve().parent / "runtime" / "flush.mjs"
+_DROP_RECORD = re.compile(r"dropped/[0-9]+-[0-9a-f-]+\.json")
 _SENSITIVE_KEY_PARTS = {
     "authorization",
     "cookie",
@@ -146,13 +148,22 @@ def _warn_session_notice() -> None:
         or not isinstance(message, str)
     ):
         return
-    if _warn_once(f"notice:{notice_id}", message) and notice_id.startswith("dropped:"):
-        # A count of dropped traces is reported once.
-        for name in ("notice.json", "dropped.json"):
-            try:
-                os.remove(data_dir / name)
-            except OSError:
-                pass
+    records = notice.get("dropRecords")
+    if not _warn_once(f"notice:{notice_id}", message) or not isinstance(records, list):
+        return
+    # The drop records this notice reported are not reported again; the next
+    # flush writes a notice without them.
+    reported = [r for r in records if isinstance(r, str) and _DROP_RECORD.fullmatch(r)]
+    for record in reported:
+        try:
+            os.remove(data_dir / record)
+        except OSError:
+            pass
+    if reported:
+        try:
+            os.remove(data_dir / "notice.json")
+        except OSError:
+            pass
 
 
 def _write_pending(turn: Dict[str, Any]) -> Optional[Path]:

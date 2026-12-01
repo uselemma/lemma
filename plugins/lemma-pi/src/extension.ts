@@ -27,7 +27,8 @@ import {
   type LemmaPiCredentials,
 } from "./credentials.js";
 import {
-  sessionStartNotice,
+  consumeSessionStartNotice,
+  readSessionStartNotice,
   rejectedCredentialStatus,
   type RetainedTurn,
 } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
@@ -114,12 +115,15 @@ export function createLemmaPiExtension(
   async function warnSessionNotice(ctx: ExtensionContext): Promise<void> {
     const credentials = readCredentials();
     if (!credentials) return;
-    const notice = await sessionStartNotice(
-      resolveDataDir(storage),
+    const dataDir = resolveDataDir(storage);
+    const notice = await readSessionStartNotice(
+      dataDir,
       credentials.credentialId,
       { harness: "Pi", setupCommand: LEMMA_PI_SETUP_COMMAND },
     );
-    if (notice) warn(ctx, notice.message);
+    if (!notice) return;
+    warn(ctx, notice.message);
+    await consumeSessionStartNotice(dataDir, notice);
   }
 
   async function flush(ctx: ExtensionContext): Promise<void> {

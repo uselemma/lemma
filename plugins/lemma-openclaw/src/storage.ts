@@ -12,8 +12,8 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
 import {
-  sessionStartNotice as noticeFor,
-  type SessionStartNotice,
+  consumeSessionStartNotice,
+  readSessionStartNotice,
 } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 
 export type LemmaOpenClawCredentials = {
@@ -158,15 +158,26 @@ export async function writeDataDirLocation(
   await writeSecureJson(locationPath, { version: 1, dataDir: absolute });
 }
 
-/** The notice for the next agent run, if there is one to show. */
-export async function sessionStartNotice(
-  options: StorageOptions = {},
-): Promise<SessionStartNotice | null> {
+/**
+ * The notice for the next agent run, with a callback that marks it shown.
+ */
+export async function sessionStartNotice(options: StorageOptions = {}): Promise<{
+  id: string;
+  message: string;
+  shown: () => Promise<void>;
+} | null> {
   const dataDir = resolveDataDir(options);
   const credentials = await readCredentials({ ...options, dataDir });
   if (!credentials) return null;
-  return noticeFor(dataDir, credentials.credentialId, {
+  const notice = await readSessionStartNotice(dataDir, credentials.credentialId, {
     harness: "OpenClaw",
     setupCommand: "pnpm dlx @uselemma/openclaw setup",
   });
+  return notice
+    ? {
+        id: notice.id,
+        message: notice.message,
+        shown: () => consumeSessionStartNotice(dataDir, notice),
+      }
+    : null;
 }
