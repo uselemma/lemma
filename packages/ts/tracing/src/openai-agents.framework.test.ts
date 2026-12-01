@@ -147,12 +147,16 @@ describe("openAIAgents through real Agents SDK", () => {
     slowModel.open();
     await slow;
 
-    const traces: { output: string; spans: { type: string; ended_at?: string }[] }[] =
-      fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+    const traces: {
+      output: string;
+      spans: { type: string; ended_at?: string }[];
+    }[] = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
     expect(
       traces.map((trace) => ({
         output: trace.output,
-        spans: trace.spans.map((span) => `${span.type}:${Boolean(span.ended_at)}`),
+        spans: trace.spans.map(
+          (span) => `${span.type}:${Boolean(span.ended_at)}`,
+        ),
       })),
     ).toEqual([
       { output: "answer to fast", spans: ["span:true", "generation:true"] },
@@ -160,25 +164,44 @@ describe("openAIAgents through real Agents SDK", () => {
     ]);
   });
 
-  it("forceFlush after a streamed run completes sends its trace", async () => {
-    const fetchMock = ingestFetchMock();
-    const processor = openAIAgents({
-      apiKey: "key",
-      projectId: LEMMA_PROJECT_ID,
-      fetch: fetchMock as typeof fetch,
-    });
-    setTracingDisabled(false);
-    setTraceProcessors([processor]);
-    const agent = new Agent({
-      name: "support-agent",
-      instructions: "Be brief.",
-      model: scriptedModel("streamed answer"),
-    });
+  // The SDK's default processor, BatchTraceProcessor, has a no-op onTraceEnd;
+  // `earlier` stands in for one registered before Lemma's that settles on
+  // microtasks.
+  it.each([
+    ["alone", false],
+    ["behind an earlier processor", true],
+  ])(
+    "forceFlush after a streamed run completes sends its trace (%s)",
+    async (_label, withEarlier) => {
+      const fetchMock = ingestFetchMock();
+      const processor = openAIAgents({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+      const earlier = {
+        onTraceStart: async () => {},
+        onTraceEnd: async () => {
+          await Promise.resolve();
+        },
+        onSpanStart: async () => {},
+        onSpanEnd: async () => {},
+        shutdown: async () => {},
+        forceFlush: async () => {},
+      };
+      setTracingDisabled(false);
+      setTraceProcessors(withEarlier ? [earlier, processor] : [processor]);
+      const agent = new Agent({
+        name: "support-agent",
+        instructions: "Be brief.",
+        model: scriptedModel("streamed answer"),
+      });
 
-    const result = await run(agent, "hi", { stream: true });
-    await result.completed;
-    await processor.forceFlush();
+      const result = await run(agent, "hi", { stream: true });
+      await result.completed;
+      await processor.forceFlush();
 
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-  });
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    },
+  );
 });

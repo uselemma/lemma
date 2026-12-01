@@ -7,6 +7,7 @@ import {
 } from "./client";
 import { describeError } from "./error-message";
 import { IdleTraceSweeper, type IdleTraceOptions } from "./langchain-eviction";
+import { RunRegistry } from "./langchain-runs";
 import { scheduleMacrotask } from "./schedule";
 import { toolResultError } from "./tool-result";
 import { pickGenerationModelIdentity, pickModelIdentity } from "./model";
@@ -57,12 +58,6 @@ type StoredRun = {
   parentRunId?: string;
   /** True when this run created and owns the managed trace. */
   ownsTrace: boolean;
-  /**
-   * LLM ended with tool_calls: the run is kept as an ended stub so later
-   * tools / generations can nest under it. An owned one defers its trace's
-   * finalize until a final answer or flush.
-   */
-  awaitingTools?: boolean;
 };
 
 type StoredTrace = {
@@ -713,7 +708,7 @@ export class LemmaLangChainCallbackHandler {
    */
   readonly awaitHandlers = true;
   private lemma: Lemma | undefined;
-  private readonly runs = new Map<RunId, StoredRun>();
+  private readonly runs = new RunRegistry<StoredRun>();
   private readonly traces = new Map<string, StoredTrace>();
   private readonly pending = new Set<Promise<void>>();
   private readonly idleTraces: IdleTraceSweeper;
@@ -921,12 +916,6 @@ export class LemmaLangChainCallbackHandler {
     };
   }
 
-  private forgetTraceRuns(owningTraceId: string) {
-    for (const [runId, run] of this.runs) {
-      if (run.owningTraceId === owningTraceId) this.runs.delete(runId);
-    }
-  }
-
   private endStoredRun(
     run: StoredRun,
     options: Omit<SpanOptions, "id" | "name" | "type" | "startedAt">,
@@ -943,7 +932,7 @@ export class LemmaLangChainCallbackHandler {
     // delayed send runs; the newer trace then owns the key and its runs.
     if (this.traces.get(owningTraceId) === stored) {
       this.traces.delete(owningTraceId);
-      this.forgetTraceRuns(owningTraceId);
+      this.runs.forgetTrace(owningTraceId);
     }
     if (stored.ended) return;
     stored.ended = true;
@@ -1248,12 +1237,6 @@ export class LemmaLangChainCallbackHandler {
     });
   }
 
-  private deferredOwnerFor(owningTraceId: string): StoredRun | undefined {
-    // An owner's run is keyed by its root run id, which is also the trace id.
-    const run = this.runs.get(owningTraceId);
-    return run?.ownsTrace && run.awaitingTools ? run : undefined;
-  }
-
   handleLLMEnd(output: LLMResult, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run?.handle) return;
@@ -1290,7 +1273,7 @@ export class LemmaLangChainCallbackHandler {
     if (awaitingTools) {
       // Keep the run stub so tool/follow-up generation callbacks can nest
       // under this generation (whether or not this run owns the root trace).
-      run.awaitingTools = true;
+      this.runs.markAwaitingTools(runId);
       return;
     }
 
@@ -1306,7 +1289,7 @@ export class LemmaLangChainCallbackHandler {
   }
 
   private finalizeDeferredOwner(owningTraceId: string, rootError?: string) {
-    const deferred = this.deferredOwnerFor(owningTraceId);
+    const deferred = this.runs.toolLoopOwner(owningTraceId);
     if (!deferred) return;
     const stored = this.storedTrace(deferred.owningTraceId);
     if (stored && rootError) this.noteRootError(stored, rootError);
@@ -1553,15 +1536,9 @@ export class LemmaLangChainCallbackHandler {
    */
   async flush(): Promise<void> {
     // An owned LLM that ended with tool_calls has ended its root run; its
-    // trace stays open only while runs nested under it are in flight.
-    const deferred: string[] = [];
-    const busy = new Set<string>();
-    for (const run of this.runs.values()) {
-      if (!run.awaitingTools) busy.add(run.owningTraceId);
-      else if (run.ownsTrace) deferred.push(run.owningTraceId);
-    }
-    for (const traceId of deferred) {
-      if (!busy.has(traceId)) this.finalizeDeferredOwner(traceId);
+    // trace stays open only while runs nested under it are still running.
+    for (const traceId of Array.from(this.traces.keys())) {
+      if (!this.runs.isRunning(traceId)) this.finalizeDeferredOwner(traceId);
     }
     await Promise.all(this.pending);
   }

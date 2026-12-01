@@ -61,7 +61,9 @@ export type OpenAIAgentsTracingProcessor = {
   /**
    * Await delivery of every trace whose `onTraceEnd` fired. Open traces stay
    * open, since they can belong to another request's run; `shutdown()` sends
-   * them.
+   * them. A streamed run's trace is covered after `await result.completed`
+   * when processors registered before this one settle `onTraceEnd` on
+   * microtasks.
    */
   forceFlush: () => Promise<void>;
 };
@@ -574,10 +576,12 @@ export function openAIAgents(
       await Promise.all(pending);
     },
     forceFlush: async () => {
-      // A streamed run ends its trace on microtasks after `result.completed`
-      // resolves; one macrotask lets that onTraceEnd add its send to `pending`,
-      // provided processors registered before this one settle onTraceEnd on
-      // microtasks (the SDK's default exporter's is a no-op).
+      // agents-core resolves a streamed run's `result.completed` before it
+      // calls `trace.end()` (in `streamLoopPromise.finally`), and awaits each
+      // processor's onTraceEnd in registration order; no earlier signal
+      // reaches a processor. One macrotask lets that onTraceEnd add its send
+      // to `pending` when earlier processors settle on microtasks (the SDK's
+      // default processor's onTraceEnd is a no-op).
       await new Promise<void>((resolve) => scheduleMacrotask(resolve));
       await Promise.all(pending);
     },
