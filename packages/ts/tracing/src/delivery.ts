@@ -169,17 +169,20 @@ export function failedBeforeSending(error: unknown): DeliveryFailure {
   return { ok: false, error, cause: `before sending: ${describeError(error)}` };
 }
 
+type StopReason = "rejected" | "attempts" | "ceiling";
+
 /**
- * `ceilingMs` names the total ceiling when it ended delivery, so a shortened
- * last attempt doesn't read as Lemma failing fast.
+ * Names the total ceiling when it ended delivery, so a shortened last
+ * attempt doesn't read as Lemma failing fast.
  */
 function failedAfter(
   attempts: number,
   attempt: SendFailed,
-  ceilingMs?: number,
+  stop: StopReason,
+  totalTimeoutMs: number,
 ): DeliveryFailure {
   const ceiling =
-    ceilingMs === undefined ? "" : ` (${ceilingMs}ms delivery ceiling reached)`;
+    stop === "ceiling" ? ` (${totalTimeoutMs}ms delivery ceiling reached)` : "";
   return {
     ok: false,
     error: attempt.error,
@@ -193,7 +196,7 @@ function stopReason(
   attempts: number,
   maxAttempts: number,
   timing: { deadline: number; delayMs: number },
-): "rejected" | "attempts" | "ceiling" | undefined {
+): StopReason | undefined {
   if (!attempt.retryable) return "rejected";
   const now = Date.now();
   if (now >= timing.deadline) return "ceiling";
@@ -277,13 +280,7 @@ export async function deliver(
       deadline,
       delayMs,
     });
-    if (stop) {
-      return failedAfter(
-        attempts,
-        attempt,
-        stop === "ceiling" ? totalTimeoutMs : undefined,
-      );
-    }
+    if (stop) return failedAfter(attempts, attempt, stop, totalTimeoutMs);
     lemmaDebug("client", "retrying trace ingest", {
       ...log,
       attempt: attempts,

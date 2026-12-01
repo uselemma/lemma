@@ -205,12 +205,15 @@ describe("delivery", () => {
           }),
       );
 
-      const { elapsedMs } = await timed(() =>
+      const { result, elapsedMs } = await timed(() =>
         deliver(post, LOG, { ...AWAITED_DELIVERY, totalTimeoutMs: 1_000 }),
       );
 
       expect(post).toHaveBeenCalledTimes(1);
       expect(elapsedMs).toBe(0);
+      expect(result.ok ? "" : result.cause).toContain(
+        "(1000ms delivery ceiling reached)",
+      );
     });
 
     it("names the ceiling only when it ended delivery", async () => {
