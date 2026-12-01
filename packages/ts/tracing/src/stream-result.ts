@@ -1,3 +1,6 @@
+import type { TraceContext } from "./client";
+import { lemmaDebug } from "./debug-mode";
+
 /** Why a returned stream stopped: undefined when it ended or was cancelled. */
 export type StreamFailure = { error: unknown } | undefined;
 
@@ -37,6 +40,29 @@ export function wrapReturnedStream<T>(value: T): WrappedStream<T> | undefined {
       ? readableEndingWith(value as ReadableStream<unknown>, finish)
       : iterate(value as AsyncGenerator<unknown, unknown>, finish);
   return { stream: stream as T, ended };
+}
+
+/**
+ * Keeps a callback trace open while the stream its callback returned is
+ * read, and sends it with `send` once the stream ends, marked failed if the
+ * stream failed. The stream isn't recorded as the root output. Undefined
+ * when `value` isn't a stream that can be wrapped.
+ */
+export function holdTraceForStream<T>(
+  value: T,
+  context: TraceContext,
+  send: () => Promise<void>,
+): { stream: T; sent: Promise<void> } | undefined {
+  const wrapped = wrapReturnedStream(value);
+  if (!wrapped) return undefined;
+  const sent = wrapped.ended.then((failure) => {
+    if (failure) context.fail(failure.error);
+    return send();
+  });
+  lemmaDebug("client", "trace stays open until the returned stream ends", {
+    traceId: context.id,
+  });
+  return { stream: wrapped.stream, sent };
 }
 
 function streamKind(value: unknown): "readable" | "generator" | undefined {
