@@ -22,6 +22,7 @@ import {
 } from "./credentials.js";
 import { sanitizeRecord } from "./sanitize.js";
 import { PLUGIN_USER_AGENT } from "./user-agent.js";
+import { credentialRejectedWarning } from "./warnings.js";
 
 type TelemetryEvent = {
   name: string;
@@ -221,8 +222,25 @@ class LemmaTelemetrySpan implements TelemetrySpan {
   }
 }
 
+function deliveryFailureMessage(
+  status: number | undefined,
+  error: unknown,
+): string {
+  if (status === 401 || status === 403) {
+    return credentialRejectedWarning(status);
+  }
+  const reason =
+    status !== undefined
+      ? `Lemma answered HTTP ${status}`
+      : error instanceof Error && error.name === "TimeoutError"
+        ? "the request to Lemma timed out"
+        : "Lemma could not be reached";
+  return `Lemma Pi trace delivery failed: ${reason}.`;
+}
+
 class LemmaTelemetryContext implements TelemetryContext {
-  private readonly client: Lemma;
+  private readonly clientOptions: LemmaClientOptions;
+  private readonly fetch: typeof fetch;
   private readonly now: () => Date;
   private readonly createId: () => string;
   private readonly onDeliveryError: (message: string) => void;
@@ -231,23 +249,17 @@ class LemmaTelemetryContext implements TelemetryContext {
     credentials: LemmaPiCredentials,
     options: LemmaPiTelemetryOptions,
   ) {
-    const clientOptions: LemmaClientOptions = {
+    this.clientOptions = {
       apiKey: credentials.accessToken,
       projectId: credentials.projectId,
       baseUrl: credentials.apiUrl,
-      fetch: options.fetch,
       userAgent: PLUGIN_USER_AGENT,
     };
-    this.client = new Lemma(clientOptions);
+    this.fetch = options.fetch ?? fetch;
     this.now = options.now ?? (() => new Date());
     this.createId = options.createId ?? randomUUID;
     this.onDeliveryError =
-      options.onDeliveryError ??
-      (() => {
-        console.warn(
-          "Lemma Pi trace delivery failed. Run `pnpm dlx @uselemma/pi setup` to reconnect or rotate the scoped credential.",
-        );
-      });
+      options.onDeliveryError ?? ((message) => console.warn(message));
   }
 
   startSpan<T>(
@@ -292,18 +304,28 @@ class LemmaTelemetryContext implements TelemetryContext {
       throw error;
     } finally {
       node.endedAt = this.now();
-      if (!parent) {
-        try {
-          await this.client.ingest(traceForRoot(node), {
-            startedAt: node.startedAt,
-            endedAt: node.endedAt,
-          });
-        } catch {
-          this.onDeliveryError(
-            "Lemma Pi trace delivery failed. Reconnect or rotate the scoped credential.",
-          );
-        }
-      }
+      if (!parent) await this.deliver(node);
+    }
+  }
+
+  private async deliver(root: TelemetryNode): Promise<void> {
+    // The SDK's error carries the response body, which can echo request
+    // content, so the warning names only the status.
+    let status: number | undefined;
+    try {
+      await new Lemma({
+        ...this.clientOptions,
+        fetch: async (request, init) => {
+          const response = await this.fetch(request, init);
+          status = response.status;
+          return response;
+        },
+      }).ingest(traceForRoot(root), {
+        startedAt: root.startedAt,
+        endedAt: root.endedAt,
+      });
+    } catch (error) {
+      this.onDeliveryError(deliveryFailureMessage(status, error));
     }
   }
 }

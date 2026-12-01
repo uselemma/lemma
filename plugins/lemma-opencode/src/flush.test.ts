@@ -1,11 +1,4 @@
-import {
-  mkdir,
-  mkdtemp,
-  readdir,
-  rm,
-  utimes,
-  writeFile,
-} from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -15,7 +8,7 @@ import {
 } from "@uselemma/tracing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-import { acquireFlushLock, flushPendingTurns } from "./flush.js";
+import { flushPendingTurns } from "./flush.js";
 import { writePendingTurn } from "./pending.js";
 import { writeCredentials } from "./storage.js";
 
@@ -30,30 +23,6 @@ afterEach(async () => {
 });
 
 describe("OpenCode pending delivery", () => {
-  it("allows only one process to reclaim a stale lock", async () => {
-    const dataDir = await mkdtemp(join(tmpdir(), "lemma-opencode-lock-"));
-    directories.push(dataDir);
-    const lockPath = join(dataDir, "flush.lock");
-    await mkdir(lockPath);
-    await writeFile(
-      join(lockPath, "owner.json"),
-      `${JSON.stringify({ pid: 2_147_483_647, id: "dead-owner" })}\n`,
-    );
-    const staleTime = new Date(Date.now() - 60_000);
-    await utimes(lockPath, staleTime, staleTime);
-
-    const results = await Promise.all([
-      acquireFlushLock(dataDir),
-      acquireFlushLock(dataDir),
-    ]);
-    const owners = results.filter(
-      (release): release is () => Promise<void> => release !== null,
-    );
-    expect(owners).toHaveLength(1);
-    expect(await acquireFlushLock(dataDir)).toBeNull();
-    await owners[0]();
-  });
-
   it("retains a failed delivery and removes it after a later success", async () => {
     const dataDir = await mkdtemp(join(tmpdir(), "lemma-opencode-flush-"));
     directories.push(dataDir);

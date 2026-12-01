@@ -135,7 +135,23 @@ describe("Pi telemetry exporter", () => {
     await expect(
       context.startSpan({ name: "pi.harness.run" }, () => "completed"),
     ).resolves.toBe("completed");
-    expect(warnings.join("\n")).toContain("rotate the scoped credential");
-    expect(warnings.join("\n")).not.toContain(credentials.accessToken);
+    expect(warnings).toEqual([
+      "Lemma rejected the Pi credential (HTTP 401). Run `pnpm dlx @uselemma/pi setup` to reconnect or rotate it.",
+    ]);
+  });
+
+  it("does not send the user to setup for a transient failure", async () => {
+    const warnings: string[] = [];
+    const context = createLemmaPiTelemetryContext({
+      credentials,
+      fetch: vi
+        .fn<typeof fetch>()
+        .mockResolvedValue(new Response("busy", { status: 503 })),
+      onDeliveryError: (message) => warnings.push(message),
+    });
+    await context.startSpan({ name: "pi.harness.run" }, () => "completed");
+    expect(warnings).toEqual([
+      "Lemma Pi trace delivery failed: Lemma answered HTTP 503.",
+    ]);
   });
 });

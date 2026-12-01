@@ -6,18 +6,16 @@ import type {
   BeforeAgentStartEvent,
   ExtensionAPI,
   ExtensionContext,
+  SessionStartEvent,
   ToolExecutionEndEvent,
   ToolExecutionStartEvent,
 } from "@earendil-works/pi-coding-agent";
 
 import {
-  Lemma,
-  codingAgentTurnTrace,
   completeCodingAgentTurn,
   recordCodingAgentToolResult,
   recordCodingAgentToolStart,
   startCodingAgentTurn,
-  type CompletedCodingAgentTurn,
   type OpenCodingAgentTurn,
 } from "@uselemma/tracing";
 
@@ -26,17 +24,21 @@ import {
   readCredentialsSync,
   type LemmaPiCredentials,
 } from "./credentials.js";
+import { TraceDeliveryError } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+import {
+  flushPendingTurns,
+  writePendingTurn,
+  type SendPiTrace,
+} from "./pending.js";
 import { sanitizeValue } from "./sanitize.js";
-import { PLUGIN_USER_AGENT } from "./user-agent.js";
+import { credentialRejectedWarning } from "./warnings.js";
 
 type ExtensionDependencies = {
   now?: () => Date;
   createId?: () => string;
+  dataDir?: string;
   readCredentials?: () => LemmaPiCredentials | null;
-  sendTrace?: (
-    turn: CompletedCodingAgentTurn,
-    credentials: LemmaPiCredentials,
-  ) => Promise<void>;
+  sendTrace?: SendPiTrace;
 };
 
 function messageText(value: unknown): string {
@@ -65,24 +67,31 @@ function assistantResponse(event: AgentEndEvent): string {
   return "";
 }
 
-async function defaultSendTrace(
-  turn: CompletedCodingAgentTurn,
-  credentials: LemmaPiCredentials,
-): Promise<void> {
-  const trace = codingAgentTurnTrace(turn);
-  await new Lemma({
-    apiKey: credentials.accessToken,
-    projectId: credentials.projectId,
-    baseUrl: credentials.apiUrl,
-    userAgent: PLUGIN_USER_AGENT,
-  }).ingest(trace.context, {
-    startedAt: new Date(trace.startedAt),
-    endedAt: new Date(trace.endedAt),
-  });
+/**
+ * Only a failed send is worth a notice; a turn queued for another project
+ * waits silently until setup points back at it.
+ */
+function retainedWarning(retained: unknown[]): string | undefined {
+  const failures = retained.filter(
+    (error): error is TraceDeliveryError => error instanceof TraceDeliveryError,
+  );
+  const latest = failures.at(-1);
+  if (!latest) return undefined;
+  if (latest.credentialRejected && latest.status !== undefined) {
+    return credentialRejectedWarning(latest.status);
+  }
+  const count = failures.length === 1 ? "1 trace" : `${failures.length} traces`;
+  return `Lemma Pi will retry ${count} after the next turn: ${latest.message}.`;
 }
 
 function warn(ctx: ExtensionContext, message: string): void {
-  ctx.ui.notify(message, "warning");
+  // A context goes stale when the session is replaced; its ui getter then
+  // throws, and a rejection from the background flush would end Pi.
+  try {
+    ctx.ui.notify(message, "warning");
+  } catch {
+    // The session that would show the notice is gone.
+  }
 }
 
 export function createLemmaPiExtension(
@@ -90,13 +99,36 @@ export function createLemmaPiExtension(
 ): (pi: ExtensionAPI) => void {
   const now = dependencies.now ?? (() => new Date());
   const createId = dependencies.createId ?? randomUUID;
+  const storage = { dataDir: dependencies.dataDir };
   const readCredentials =
-    dependencies.readCredentials ?? (() => readCredentialsSync());
-  const sendTrace = dependencies.sendTrace ?? defaultSendTrace;
+    dependencies.readCredentials ?? (() => readCredentialsSync(storage));
   let activeTurn: OpenCodingAgentTurn | undefined;
   let latestAssistantResponse = "";
 
+  async function flush(ctx: ExtensionContext): Promise<void> {
+    try {
+      const { retained } = await flushPendingTurns({
+        ...storage,
+        readCredentials,
+        sendTrace: dependencies.sendTrace,
+      });
+      const message = retainedWarning(retained);
+      if (message) warn(ctx, message);
+    } catch (error) {
+      warn(
+        ctx,
+        `Lemma Pi could not send queued traces: ${error instanceof Error ? error.message : String(error)}`,
+      );
+    }
+  }
+
   return (pi) => {
+    // Pi waits for session_start handlers before it finishes starting, so
+    // the backlog is sent in the background.
+    pi.on("session_start", (_event: SessionStartEvent, ctx: ExtensionContext) => {
+      void flush(ctx);
+    });
+
     pi.on(
       "before_agent_start",
       (event: BeforeAgentStartEvent, ctx: ExtensionContext) => {
@@ -167,13 +199,15 @@ export function createLemmaPiExtension(
           provider: ctx.model?.provider,
         });
         try {
-          await sendTrace(completed, credentials);
-        } catch {
+          await writePendingTurn(completed, credentials, storage);
+        } catch (error) {
           warn(
             ctx,
-            "Lemma Pi trace delivery failed. Run `pnpm dlx @uselemma/pi setup` to reconnect or rotate the scoped credential.",
+            `Lemma Pi could not queue the completed turn: ${error instanceof Error ? error.message : String(error)}`,
           );
+          return;
         }
+        await flush(ctx);
       },
     );
   };
