@@ -442,6 +442,11 @@ export function describeRetained(reason: RetainedTurn): string {
 }
 
 export type SessionStartNotice = {
+  /**
+   * A rejected key is shown at every session start until setup replaces it;
+   * dropped traces are shown once, by whoever claims their records.
+   */
+  kind: "rejected" | "dropped";
   /** Identifies what the notice reports, for showing it once. */
   id: string;
   message: string;
@@ -460,28 +465,30 @@ export type SessionStartNoticeOptions = {
 async function readDropRecords(
   dataDir: string,
 ): Promise<{ count: number; records: string[] }> {
-  const names = await readdir(join(dataDir, DROPPED_TRACES_DIR))
-    .then((entries) => entries.filter((name) => name.endsWith(".json")).sort())
+  const records = await readdir(join(dataDir, DROPPED_TRACES_DIR))
+    .then((entries) =>
+      entries
+        .map((name) => `${DROPPED_TRACES_DIR}/${name}`)
+        .filter((record) => DROP_RECORD.test(record))
+        .sort(),
+    )
     .catch((error: unknown) => {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
       throw error;
     });
-  let count = 0;
-  const records: string[] = [];
-  for (const name of names) {
-    const record = `${DROPPED_TRACES_DIR}/${name}`;
-    const value = await readState(dataDir, record, isDroppedTraces);
-    if (!value || !DROP_RECORD.test(record)) continue;
-    count += value.count;
-    records.push(record);
-  }
-  return { count, records };
+  const values = await Promise.all(
+    records.map((record) => readState(dataDir, record, isDroppedTraces)),
+  );
+  return {
+    count: values.reduce((sum, value) => sum + (value?.count ?? 0), 0),
+    records: records.filter((_record, index) => values[index] !== null),
+  };
 }
 
 /**
  * The one-line warning for the next session start: Lemma rejects the stored
  * credential, or the cap dropped traces since the last notice. Reading it
- * changes nothing; consumeSessionStartNotice marks it shown.
+ * changes nothing; claimSessionStartNotice marks it shown.
  */
 export async function readSessionStartNotice(
   dataDir: string,
@@ -498,6 +505,7 @@ export async function readSessionStartNotice(
       : "";
   if (rejection?.credentialId === credentialId) {
     return {
+      kind: "rejected",
       id: `rejected:${rejection.rejectedAt}`,
       message: `Lemma stopped sending ${options.harness} traces: it rejected this plugin's key (HTTP ${rejection.status}), which happens when the key is revoked or the person who approved it leaves the organization. Run \`${options.setupCommand}\` to create a new key; traces queued until then are sent with it.${droppedNote ? ` ${droppedNote}` : ""}`,
       dropRecords: dropped.records,
@@ -505,28 +513,43 @@ export async function readSessionStartNotice(
   }
   if (dropped.count === 0) return null;
   return {
+    kind: "dropped",
     id: `dropped:${createHash("sha256").update(dropped.records.join("\n")).digest("hex").slice(0, 16)}`,
     message: `Lemma could not send ${options.harness} traces for a while: ${droppedNote}`,
     dropRecords: dropped.records,
   };
 }
 
-/** Mark a notice shown: its dropped traces are not reported again. */
-export async function consumeSessionStartNotice(
+/**
+ * Claim a notice before showing it: remove the drop records it reports and
+ * return whether it should be shown. A dropped-traces notice is shown only
+ * by the caller that removed at least one of its records, so two sessions
+ * starting together report the same drops once.
+ */
+export async function claimSessionStartNotice(
   dataDir: string,
   notice: SessionStartNotice,
-): Promise<void> {
-  await Promise.all(
+): Promise<boolean> {
+  const removed = await Promise.all(
     notice.dropRecords
       .filter((record) => DROP_RECORD.test(record))
-      .map((record) => rm(join(dataDir, record), { force: true })),
+      .map((record) =>
+        unlink(join(dataDir, record)).then(
+          () => true,
+          (error: unknown) => {
+            if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+            throw error;
+          },
+        ),
+      ),
   );
+  return notice.kind === "rejected" || removed.some(Boolean);
 }
 
 /**
- * Show the session-start notice for a hook event: return its message and
- * mark it shown, or return null when `event` is not one of `startEvents` or
- * no credential is stored.
+ * Show the session-start notice for a hook event: claim it and return its
+ * message, or return null when `event` is not one of `startEvents`, no
+ * credential is stored, or another session already reported it.
  */
 export async function hookSessionStartNotice(
   event: unknown,
@@ -539,8 +562,7 @@ export async function hookSessionStartNotice(
   const id = await credentialId();
   if (!id) return null;
   const notice = await readSessionStartNotice(dataDir, id, options);
-  if (!notice) return null;
-  await consumeSessionStartNotice(dataDir, notice);
+  if (!notice || !(await claimSessionStartNotice(dataDir, notice))) return null;
   return notice.message;
 }
 

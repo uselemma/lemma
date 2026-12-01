@@ -12,6 +12,8 @@ import {
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 
+import type { SessionStartNotice } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
+
 export type LemmaHermesCredentials = {
   version: 1;
   apiUrl: string;
@@ -186,7 +188,7 @@ export async function writeDataDirLocation(
 export async function writeSessionNotice(
   dataDir: string,
   credentialId: string,
-  notice: { id: string; message: string; dropRecords: string[] } | null,
+  notice: SessionStartNotice | null,
 ): Promise<void> {
   const path = join(dataDir, "notice.json");
   if (!notice) {

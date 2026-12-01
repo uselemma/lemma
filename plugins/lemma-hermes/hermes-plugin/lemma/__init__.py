@@ -141,29 +141,36 @@ def _warn_session_notice() -> None:
         return
     notice_id = notice.get("id")
     message = notice.get("message")
+    records = notice.get("dropRecords")
     if (
         notice.get("version") != 1
         or notice.get("credentialId") != credentials.get("credentialId")
         or not isinstance(notice_id, str)
         or not isinstance(message, str)
+        or not isinstance(records, list)
     ):
         return
-    records = notice.get("dropRecords")
-    if not _warn_once(f"notice:{notice_id}", message) or not isinstance(records, list):
-        return
-    # The drop records this notice reported are not reported again; the next
-    # flush writes a notice without them.
-    reported = [r for r in records if isinstance(r, str) and _DROP_RECORD.fullmatch(r)]
-    for record in reported:
-        try:
-            os.remove(data_dir / record)
-        except OSError:
-            pass
-    if reported:
+    with _LOCK:
+        if f"notice:{notice_id}" in _WARNED:
+            return
+    # Removing a drop record claims it, so drops reach one log once; a
+    # rejected key is logged whatever another process claimed.
+    claimed = False
+    for record in records:
+        if isinstance(record, str) and _DROP_RECORD.fullmatch(record):
+            try:
+                os.remove(data_dir / record)
+                claimed = True
+            except OSError:
+                pass
+    if notice.get("kind") == "dropped":
         try:
             os.remove(data_dir / "notice.json")
         except OSError:
             pass
+        if not claimed:
+            return
+    _warn_once(f"notice:{notice_id}", message)
 
 
 def _write_pending(turn: Dict[str, Any]) -> Optional[Path]:
