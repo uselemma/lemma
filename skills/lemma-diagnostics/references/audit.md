@@ -4,13 +4,26 @@ Read-only. Do not create, edit, or delete files.
 
 ## Confirm traces exist
 
-Call `has_ready_traces` with `project_id`. If that is false or the tool
-is unavailable, call `list_dashboard_traces` with `project_id`.
+Call `query_traces` with no window, so a project that has been quiet lately
+still counts:
 
-- Ready traces exist: continue.
-- No traces, empty list, or MCP disconnected: stop. Tell the user to use
-  `lemma-tracing` for setup and delivery. Do not enable debug mode, do not
-  suggest `LEMMA_DEBUG`, and do not call ingest-status tools.
+```json
+{
+  "operation_id": "query_traces",
+  "input": {
+    "project_id": "11111111-1111-4111-8111-111111111111",
+    "match": { "kind": "none", "fields": ["timestamp", "agent_name"] },
+    "limit": 1
+  }
+}
+```
+
+- A hit: continue.
+- No hits: stop. Tell the user to use `lemma-tracing` for setup
+  and delivery. Do not enable debug mode, do not suggest `LEMMA_DEBUG`, and do
+  not call ingest-status tools.
+- MCP disconnected, or the tool missing or rejecting its input: say so and
+  stop. That is a connection or skill problem, not missing traces.
 
 ## Detect the harness
 

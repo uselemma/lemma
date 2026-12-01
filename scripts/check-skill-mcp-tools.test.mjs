@@ -1,0 +1,367 @@
+import assert from "node:assert/strict";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, describe, it } from "node:test";
+
+import {
+  checkSkills,
+  fetchOpenApi,
+  OPENAPI_URL,
+  operationsFrom,
+  runCheck,
+  unlistedVerbWarnings,
+} from "./check-skill-mcp-tools.mjs";
+
+/** A slice of the public document's shape: path, query, and body inputs. */
+const OPENAPI = {
+  paths: {
+    "/traces/{trace_id}": {
+      get: {
+        operationId: "get_trace",
+        parameters: [
+          { name: "trace_id", in: "path", required: true },
+          { name: "fields", in: "query", required: true },
+        ],
+      },
+    },
+    "/traces/query": {
+      post: {
+        operationId: "query_traces",
+        requestBody: {
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                additionalProperties: false,
+                required: ["match"],
+                properties: {
+                  match: {
+                    type: "object",
+                    additionalProperties: false,
+                    required: ["kind"],
+                    properties: {
+                      kind: { enum: ["none", "span_content"] },
+                      fields: {
+                        type: "array",
+                        items: { enum: ["has_error", "timestamp"] },
+                      },
+                    },
+                  },
+                  filters: { type: "object" },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    "/issues/{issue_id}/linear-ticket": {
+      put: {
+        operationId: "link_linear_ticket",
+        parameters: [{ $ref: "#/components/parameters/IssueId" }],
+        requestBody: {
+          content: {
+            "application/json": {
+              schema: { $ref: "#/components/schemas/LinkTicket" },
+            },
+          },
+        },
+      },
+    },
+    "/monitors/{monitor_id}/corrections": {
+      post: {
+        operationId: "correct_monitor_judgment",
+        parameters: [{ name: "monitor_id", in: "path", required: true }],
+        requestBody: {
+          content: {
+            "application/json": {
+              schema: {
+                oneOf: [
+                  {
+                    additionalProperties: false,
+                    properties: {
+                      action: { const: "record" },
+                      trace_id: {},
+                      verdict: {},
+                    },
+                    required: ["action", "trace_id", "verdict"],
+                  },
+                  {
+                    additionalProperties: false,
+                    properties: {
+                      action: { const: "undo" },
+                      correction_id: {},
+                    },
+                    required: ["action", "correction_id"],
+                  },
+                ],
+              },
+            },
+          },
+        },
+      },
+    },
+  },
+  components: {
+    parameters: { IssueId: { name: "issue_id", in: "path", required: true } },
+    schemas: {
+      LinkTicket: {
+        additionalProperties: false,
+        properties: { preview_token: {} },
+        required: ["preview_token"],
+      },
+    },
+  },
+};
+
+const catalog = operationsFrom(OPENAPI);
+
+function example(operationId, input) {
+  return [
+    "```json",
+    JSON.stringify({ operation_id: operationId, input }, null, 2),
+    "```",
+  ].join("\n");
+}
+
+function problems(text) {
+  return checkSkills([{ path: "skills/x/SKILL.md", text }], catalog).map(
+    ({ line, message }) => `${line}: ${message}`,
+  );
+}
+
+describe("skill citations", () => {
+  it("passes live tools, MCP-only tools, document field and enum names, and other code", () => {
+    assert.deepEqual(
+      problems(
+        [
+          "Call `get_trace`, then `link_linear_ticket` with its `preview_token`.",
+          "Filter on `has_error`; `call_tool` runs a tool in discovery mode.",
+          "Keep `trace_id`, `start_span`, and `LEMMA_API_KEY` as written.",
+          "```ts",
+          "await get_weather(city);",
+          "```",
+        ].join("\n"),
+      ),
+      [],
+    );
+  });
+
+  it("flags a backticked tool name the document doesn't have, with its line", () => {
+    assert.deepEqual(problems("Intro.\nCall `list_dashboard_traces` first."), [
+      `2: \`list_dashboard_traces\` is not an operation in ${OPENAPI_URL}`,
+    ]);
+  });
+
+  it("passes examples that match an operation, nested keys and alternatives included", () => {
+    assert.deepEqual(
+      problems(
+        [
+          example("get_trace", { trace_id: "t", fields: ["agent_name"] }),
+          example("query_traces", {
+            match: { kind: "none", fields: ["timestamp"] },
+            filters: { anything: true },
+          }),
+          example("correct_monitor_judgment", {
+            monitor_id: "m",
+            action: "undo",
+            correction_id: "c",
+          }),
+        ].join("\n\n"),
+      ),
+      [],
+    );
+  });
+
+  it("flags an unknown tool, an unknown or missing parameter at any depth, and a mixed alternative", () => {
+    assert.deepEqual(
+      problems(
+        [
+          example("read_issues", {}),
+          example("get_trace", { trace_id: "t", response_version: "sections" }),
+          example("query_traces", {
+            match: { kind: "none", include_total: true },
+            sort: "relevance",
+          }),
+          example("correct_monitor_judgment", {
+            action: "undo",
+            trace_id: "t",
+            correction_id: "c",
+          }),
+        ].join("\n\n"),
+      ),
+      [
+        `1: \`read_issues\` is not an operation in ${OPENAPI_URL}`,
+        "8: `get_trace` has no parameter `response_version`",
+        "8: `get_trace` requires `fields`",
+        "18: `query_traces` has no parameter `match.include_total`",
+        "18: `query_traces` has no parameter `sort`",
+        "31: `correct_monitor_judgment` has no parameter `trace_id`",
+        "31: `correct_monitor_judgment` requires `monitor_id`",
+      ],
+    );
+  });
+
+  it("reads a discriminator to pick the alternative, and flags a value outside an enum", () => {
+    assert.deepEqual(
+      problems(
+        [
+          example("correct_monitor_judgment", {
+            monitor_id: "m",
+            action: "record",
+            correction_id: "c",
+          }),
+          example("query_traces", {
+            match: { kind: "all", fields: ["attributes"] },
+          }),
+        ].join("\n\n"),
+      ),
+      [
+        "1: `correct_monitor_judgment` has no parameter `correction_id`",
+        "1: `correct_monitor_judgment` requires `trace_id`",
+        "1: `correct_monitor_judgment` requires `verdict`",
+        '12: `query_traces` has `match.kind` "all", not "none" or "span_content"',
+        '12: `query_traces` has `match.fields[0]` "attributes", not "has_error" or "timestamp"',
+      ],
+    );
+  });
+
+  it("warns, without failing, about a live operation whose verb the list doesn't have", () => {
+    const withNewVerb = operationsFrom({
+      paths: { "/x": { post: { operationId: "export_traces" } } },
+    });
+    assert.deepEqual(checkSkills([], withNewVerb), []);
+    assert.deepEqual(unlistedVerbWarnings(withNewVerb), [
+      "::warning::Add the verb of `export_traces` to OPERATION_VERBS in scripts/check-skill-mcp-tools.mjs.",
+    ]);
+  });
+
+  it("flags a value of the wrong shape where an object or a list belongs", () => {
+    assert.deepEqual(
+      problems(
+        example("query_traces", {
+          match: "none",
+        }) +
+          "\n\n" +
+          example("query_traces", {
+            match: { kind: "none", fields: "timestamp" },
+          }),
+      ),
+      [
+        "1: `query_traces` has `match` that isn't an object",
+        "10: `query_traces` has `match.fields` that isn't a list",
+      ],
+    );
+  });
+
+  it("flags any code block naming an operation that isn't a json example with only operation_id and input", () => {
+    const shape =
+      "an operation example must be a ```json block holding only `operation_id` and an `input` object";
+    assert.deepEqual(
+      problems(
+        [
+          '```json\n{ "operation_id": "get_trace" }\n```',
+          '```json\n{ "operation_id": "get_trace", }\n```',
+          '```jsonc\n{ "operation_id": "get_trace", "input": {} }\n```',
+          '~~~json\n{ "operation_id": "list_projects", "arguments": {} }\n~~~',
+          '```text\nnot an example\n```',
+        ].join("\n\n"),
+      ),
+      [
+        `1: ${shape}`,
+        "5: an operation example that isn't valid JSON",
+        `9: ${shape}`,
+        `13: ${shape}`,
+      ],
+    );
+  });
+});
+
+describe("reading the document", () => {
+  const respond = (status, body) => async () =>
+    new Response(typeof body === "string" ? body : JSON.stringify(body), {
+      status,
+    });
+
+  it("returns the document, or why it couldn't be read", async () => {
+    assert.deepEqual(
+      await fetchOpenApi(OPENAPI_URL, respond(200, { paths: {} })),
+      { document: { paths: {} } },
+    );
+    assert.deepEqual(await fetchOpenApi(OPENAPI_URL, respond(503, "")), {
+      error: "HTTP 503",
+    });
+    assert.deepEqual(await fetchOpenApi(OPENAPI_URL, respond(200, {})), {
+      error: "the response has no `paths`",
+    });
+    const notJson = await fetchOpenApi(OPENAPI_URL, respond(200, "<html>"));
+    assert.ok(notJson.error);
+    assert.deepEqual(
+      await fetchOpenApi(OPENAPI_URL, async () => {
+        throw new TypeError("fetch failed");
+      }),
+      { error: "fetch failed" },
+    );
+  });
+});
+
+describe("the check", () => {
+  const roots = [];
+  after(() =>
+    Promise.all(
+      roots.map((root) => rm(root, { recursive: true, force: true })),
+    ),
+  );
+
+  async function repoWith(text) {
+    const root = await mkdtemp(join(tmpdir(), "lemma-skill-check-"));
+    roots.push(root);
+    await mkdir(join(root, "skills", "lemma-x", "references"), {
+      recursive: true,
+    });
+    await writeFile(
+      join(root, "skills", "lemma-x", "references", "a.md"),
+      text,
+    );
+    return root;
+  }
+
+  it("fails with one annotated line per problem", async () => {
+    const lines = [];
+    const code = await runCheck({
+      load: async () => ({ document: OPENAPI }),
+      root: await repoWith("Use `transition_issues`."),
+      log: (line) => lines.push(line),
+    });
+    assert.equal(code, 1);
+    assert.equal(
+      lines[0],
+      `::error file=skills/lemma-x/references/a.md,line=1::\`transition_issues\` is not an operation in ${OPENAPI_URL}`,
+    );
+  });
+
+  it("passes when every citation matches", async () => {
+    const lines = [];
+    const code = await runCheck({
+      load: async () => ({ document: OPENAPI }),
+      root: await repoWith(example("get_trace", { trace_id: "t", fields: [] })),
+      log: (line) => lines.push(line),
+    });
+    assert.equal(code, 0);
+    assert.match(lines.at(-1), /^Every MCP tool the skills name/);
+  });
+
+  it("warns and passes when the document can't be read", async () => {
+    const lines = [];
+    const code = await runCheck({
+      load: async () => ({ error: "fetch failed" }),
+      root: await repoWith("Use `transition_issues`."),
+      log: (line) => lines.push(line),
+    });
+    assert.equal(code, 0);
+    assert.deepEqual(lines, [
+      `::warning::Skipped the skill MCP tool check: ${OPENAPI_URL} could not be read (fetch failed).`,
+    ]);
+  });
+});

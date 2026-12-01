@@ -91,6 +91,13 @@ pnpm --filter @uselemma/setup build
 
 Plugin packages use `pnpm --filter <package> type-check`, `test`, and `build`. Examples: `@uselemma/codex-plugin`, `@uselemma/opencode`, `@uselemma/pi`. See each plugin README.
 
+Skills: every Lemma MCP tool a skill names in backticks, and every `operation_id` example with its `input` keys, must match an operation in production's public [OpenAPI document](https://api.uselemma.ai/openapi.json). CI checks this on each change to `skills/` and weekly, and warns instead of failing when the document can't be read:
+
+```bash
+node --test scripts/check-skill-mcp-tools.test.mjs
+node scripts/check-skill-mcp-tools.mjs
+```
+
 If you edit Mintlify docs, validate the config:
 
 ```bash
