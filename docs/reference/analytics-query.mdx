@@ -11,9 +11,9 @@ Project analytics has three surfaces: the catalog lists what you can query, the 
 
 | Surface | REST | MCP tool |
 | --- | --- | --- |
-| Catalog | `GET /projects/{project_id}/analytics/catalog` | `describe_project_analytics` |
+| Catalog | `GET /projects/{project_id}/analytics` | `describe_project_analytics` |
 | Query | `POST /projects/{project_id}/analytics/query` | `query_project_analytics` |
-| Preset view | `GET /projects/{project_id}/analytics?view=...` | One tool per view, see [Preset views](#preset-views) |
+| Preset view | `GET /projects/{project_id}/analytics/views?view=...` | `get_project_analytics` with `view`, see [Preset views](#preset-views) |
 
 All routes need an organization API key with read or admin scope, sent as `Authorization: Bearer your_organization_api_key`. Analytics keeps 90 days of events.
 
@@ -85,7 +85,7 @@ One row per failed span of any type. Fields: `span_name`, `trace_id`, `span_id`,
 
 ## Query request
 
-A query body names one event, a window, and at least one measure. REST uses the snake_case keys below. MCP uses `endExclusive`, `groupBy`, and `orderBy` for those three keys and takes `project_id` in the body. Unknown keys are rejected.
+A query body names one event, a window, and at least one measure. REST and MCP use the same snake_case keys below; MCP also takes `project_id` in the body. Unknown keys are rejected.
 
 | Key | Required | Rule |
 | --- | --- | --- |
@@ -200,36 +200,35 @@ An unknown project, or a key limited to another project, returns HTTP 404. A que
 
 ## Preset views
 
-A preset view returns one precomputed dashboard payload, so its numbers match the [Analytics](/platform/analytics) page. Over REST, pass the view as `view`. On MCP, call the view’s tool.
+A preset view returns one precomputed dashboard payload, so its numbers match the [Analytics](/platform/analytics) page. Over REST, call `GET /projects/{project_id}/analytics/views` and pass the view in `view`. On MCP, call `get_project_analytics` with `project_id` and the parameters below.
 
-| View | MCP tool | Window | Returns |
-| --- | --- | --- | --- |
-| `window` | `get_project_analytics_window` | Required | Latency, totals, coverage, estimated cost |
-| `base` | `get_project_analytics_base` | Required | Series of traces, errors, tokens, cost, and cost by model |
-| `agent_scorecard` | `get_project_agent_scorecard` | Required | One row per agent |
-| `tool_aggregates` | `get_project_tool_aggregates` | Required | One row per tool, tool volume, error concentration |
-| `model_scorecard` | `get_project_model_scorecard` | `start`, optional end | One row per model |
-| `roi` | `get_project_roi` | None | Issue series and lifetime counts |
+| `view` | Window | Returns |
+| --- | --- | --- |
+| `window` | Required | Latency, totals, coverage, estimated cost |
+| `base` | Required | Series of traces, errors, tokens, cost, and cost by model |
+| `agent_scorecard` | Required | One row per agent |
+| `tool_aggregates` | Required | One row per tool, tool volume, error concentration |
+| `model_scorecard` | Required | One row per model |
+| `roi` | None; `start_inclusive` or `end_exclusive` fails the call | Issue, trace, and error series and counts over the 90 days analytics keeps |
 
-Preset parameters are query parameters:
+Preset parameters are query parameters over REST and arguments on MCP:
 
-- `start`: inclusive, ISO 8601, UTC, whole second
-- `endExclusive`: exclusive end, required where the table says so. REST also accepts `end_exclusive`
-- `end`: `model_scorecard` only, in place of `endExclusive`
-- `granularity`: `day` (default), `week`, or `month`
-
-The older per-view paths, such as `/projects/{project_id}/agent-scorecard`, are deprecated aliases for `?view=`.
+- `view`: one of the views above. Required
+- `start_inclusive`: inclusive start, ISO 8601, UTC, whole second
+- `end_exclusive`: exclusive end, ISO 8601, UTC, whole second, after `start_inclusive`
+- `granularity`: `day` (default), `week`, or `month`. Only `window`, `base`, `agent_scorecard`, and `tool_aggregates` accept it; `model_scorecard` and `roi` reject it
+- `max_bytes`: optional response budget, 1 to 65,536 bytes (64 KB). A view larger than the budget fails with `code: "item_too_large"` (HTTP 400 over REST) instead of returning a truncated payload. Narrow the window or raise `max_bytes`
 
 ### Preset responses
 
-Each view returns these keys:
+The response is `{ "view": "window", "payload": { … } }`, with `view` echoing the requested view. Each view’s `payload` has these keys:
 
 - `window`: `totals` (`traces`, `p50`, `p95`, `error_rate`, `failed_runs`, `root_status_known`, `root_absent`), `latency` (`granularity`, `points` of `date`, `p50`, `p95`), `coverage`, and `cost`
 - `base`: `traces`, `errors` (`span_errors`, `failed_runs`, `root_status_known`, `root_absent`, `traces` per date), `tokens`, `cost`, `cost_by_model`, and `cost_by_model_coverage`
 - `agent_scorecard`: `rows` with `agent`, `traces`, `p50`, `p95`, `error_rate`, `root_status_known`, `tools_used`, `tokens`, `cost`, and lower-bound flags
 - `tool_aggregates`: `comparison` rows (`tool`, `calls`, `errors`, `error_rate`, `p50`, `p95`, `traces`, `output_tokens`), `volume`, `failing_volume`, and `error_concentration`
 - `model_scorecard`: `rows` with `model`, `traces`, `tokens`, `input_tokens`, `output_tokens`, `avg_speed`, `priced`, and `estimated_cost_usd`, plus overall cost fields and `cost_attribution_coverage`
-- `roi`: `state` (`connect`, `waiting`, or `populated`), lifetime `counts`, and daily `base` series for `caught`, `resolved`, `dismissed`, `traces`, `errors`, `artifact_iterations`, and `resolution_days`
+- `roi`: `state` (`connect`, `waiting`, or `populated`), `counts` (`agents`, `lifetime_traces`, `issues`, and `resolved`) over the 90 days analytics keeps, daily `base` series for `caught`, `resolved`, `dismissed`, `traces`, `analyzed_traces`, `errors`, `artifact_iterations`, and `resolution_days`, and `results_state` (`waiting_for_results` or `has_results`) with `results_estimate` and `results_progress`
 
 `coverage` in the `window` view reports, per capability (`root_status`, `root_duration`, `agents`, `tokens`, `model`, `provider`, `cost_basis`, `tools`), whether the project sends it at all and how many window traces have it (`observed` of `eligible`). A missing capability explains an empty metric; see [Analytics telemetry](/reference/analytics-telemetry).
 

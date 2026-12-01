@@ -36,5 +36,5 @@ jobs:
       - name: Test the check
         run: node --test scripts/check-skill-mcp-tools.test.mjs
 
-      - name: Check MCP tools named in skills against production
+      - name: Check MCP tools and REST routes named in skills against production
         run: node scripts/check-skill-mcp-tools.mjs
