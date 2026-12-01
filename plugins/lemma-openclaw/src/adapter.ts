@@ -74,10 +74,11 @@ export function createOpenClawAdapter(dependencies: AdapterDependencies = {}) {
       const warn = dependencies.warn;
       if (warn) {
         void sessionStartNotice(dependencies)
-          .then((notice) => {
+          .then(async (notice) => {
             if (!notice || notice.id === warnedNotice) return;
             warnedNotice = notice.id;
             warn(notice.message);
+            await notice.shown();
           })
           .catch(() => undefined);
       }

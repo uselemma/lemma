@@ -331,6 +331,7 @@ export async function hookResponse(
   const dataDir = resolveDataDir({ dataDir: dependencies.dataDir });
   const message = await hookSessionStartNotice(
     input.hook_event_name,
+    ["SessionStart"],
     dataDir,
     async () => (await readCredentials(dataDir))?.credentialId,
     { harness: "Codex", setupCommand: SETUP_COMMAND },

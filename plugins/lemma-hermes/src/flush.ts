@@ -13,7 +13,7 @@ import {
 import {
   deliverTrace,
   prepareFlush,
-  sessionStartNotice,
+  readSessionStartNotice,
   retainedReason,
   stopOnRejectedCredential,
 } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
@@ -153,10 +153,9 @@ export async function flushPendingTurns(options: FlushOptions = {}): Promise<num
       await writeSessionNotice(
         dataDir,
         credentials.credentialId,
-        await sessionStartNotice(dataDir, credentials.credentialId, {
+        await readSessionStartNotice(dataDir, credentials.credentialId, {
           harness: "Hermes",
           setupCommand: LEMMA_HERMES_SETUP_COMMAND,
-          consume: false,
         }),
       );
     }

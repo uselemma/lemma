@@ -5,7 +5,8 @@ import {
   createDeliveryFetch,
   deliverTrace,
   flushPendingTurns as flushQueuedTurns,
-  sessionStartNotice,
+  consumeSessionStartNotice,
+  readSessionStartNotice,
   describeRetained,
 } from "../../../packages/ts/tracing/src/coding-agent-queue.js";
 import {
@@ -19,18 +20,21 @@ import { PLUGIN_USER_AGENT } from "./user-agent.js";
 
 export { DEFAULT_FLUSH_TIMEOUT_MS };
 
-/** The notice to show when OpenCode starts, if there is one. */
+/** The notice to show when OpenCode starts, marked shown; null if none. */
 export async function startupNotice(
   options: StorageOptions = {},
 ): Promise<string | null> {
   const dataDir = resolveDataDir(options);
   const credentials = await readCredentials({ ...options, dataDir });
   if (!credentials) return null;
-  const notice = await sessionStartNotice(dataDir, credentials.credentialId, {
-    harness: "OpenCode",
-    setupCommand: LEMMA_OPENCODE_SETUP_COMMAND,
-  });
-  return notice?.message ?? null;
+  const notice = await readSessionStartNotice(
+    dataDir,
+    credentials.credentialId,
+    { harness: "OpenCode", setupCommand: LEMMA_OPENCODE_SETUP_COMMAND },
+  );
+  if (!notice) return null;
+  await consumeSessionStartNotice(dataDir, notice);
+  return notice.message;
 }
 
 export type FlushOptions = StorageOptions & {

@@ -289,6 +289,7 @@ export async function sessionStartWarning(
   const dataDir = resolveDataDir({ dataDir: dependencies.dataDir });
   return hookSessionStartNotice(
     input.hook_event_name,
+    ["sessionStart", "SessionStart"],
     dataDir,
     async () => (await readCredentials(dataDir))?.credentialId,
     { harness: "Cursor", setupCommand: SETUP_COMMAND },

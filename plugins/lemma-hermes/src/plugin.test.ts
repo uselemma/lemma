@@ -259,20 +259,24 @@ os.environ["NODE"] = sys.executable`,
   });
 
   it(
-    "logs the runtime's notice once and uses up a count of dropped traces",
+    "logs the runtime's notice once and removes the drops it reported",
     async () => {
       const dataDir = await mkdtemp(join(tmpdir(), "lemma-hermes-notice-"));
       directories.push(dataDir);
-      const credentials = (credentialId: string) =>
+      await writeFile(
+        join(dataDir, "credentials.json"),
         JSON.stringify({
           version: 1,
           apiUrl: "https://dev.api.uselemma.ai",
           projectId: "project-1",
-          credentialId,
+          credentialId: "credential-1",
           accessToken: "secret-token",
-        });
-      await writeFile(join(dataDir, "credentials.json"), credentials("credential-1"));
-      await writeFile(join(dataDir, "dropped.json"), "{}");
+        }),
+      );
+      await mkdir(join(dataDir, "dropped"));
+      for (const name of ["1-aa.json", "2-bb.json"]) {
+        await writeFile(join(dataDir, "dropped", name), '{"version":1,"count":1}');
+      }
       const script = String.raw`
 import importlib.util, json, logging, pathlib, sys
 logging.basicConfig(stream=sys.stdout, format="%(name)s|%(levelname)s|%(message)s")
@@ -281,23 +285,28 @@ spec = importlib.util.spec_from_file_location("lemma_plugin", plugin_path)
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
 data_dir = pathlib.Path(sys.argv[2])
-def turn(index):
-    module.on_pre_llm_call(session_id="session-1", turn_id=f"turn-{index}", user_message="Fix it")
-for notice_id, credential_id in [("rejected:1", "credential-1"), ("rejected:1", "credential-1"), ("dropped:2", "credential-1"), ("rejected:3", "credential-old")]:
-    (data_dir / "notice.json").write_text(json.dumps({"version": 1, "id": notice_id, "credentialId": credential_id, "message": f"notice {notice_id}"}))
-    turn(notice_id)
-    print("FILES " + " ".join(sorted(path.name for path in data_dir.iterdir())))
+notices = [
+    ("rejected:1", "credential-1", []),
+    ("rejected:1", "credential-1", []),
+    ("dropped:x", "credential-1", ["dropped/1-aa.json", "../credentials.json"]),
+    ("rejected:2", "credential-old", ["dropped/2-bb.json"]),
+]
+for notice_id, credential_id, records in notices:
+    (data_dir / "notice.json").write_text(json.dumps({"version": 1, "id": notice_id, "credentialId": credential_id, "message": f"notice {notice_id}", "dropRecords": records}))
+    module.on_pre_llm_call(session_id="session-1", turn_id=notice_id, user_message="Fix it")
+    print("FILES " + " ".join(sorted(str(path.relative_to(data_dir)) for path in data_dir.rglob("*.json"))))
 `;
       const result = await run("python3", ["-c", script, pluginRoot, dataDir], {
         env: { ...process.env, LEMMA_HERMES_DATA_DIR: dataDir },
       });
+      const files = "credentials.json dropped/1-aa.json dropped/2-bb.json";
       expect(result.stdout.trim().split(/\r?\n/)).toEqual([
         "lemma|WARNING|notice rejected:1",
-        "FILES credentials.json dropped.json notice.json",
-        "FILES credentials.json dropped.json notice.json",
-        "lemma|WARNING|notice dropped:2",
-        "FILES credentials.json",
-        "FILES credentials.json notice.json",
+        `FILES ${files} notice.json`,
+        `FILES ${files} notice.json`,
+        "lemma|WARNING|notice dropped:x",
+        "FILES credentials.json dropped/2-bb.json",
+        "FILES credentials.json dropped/2-bb.json notice.json",
       ]);
     },
     15_000,
