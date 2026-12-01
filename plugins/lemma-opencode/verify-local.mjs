@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { access, mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { access, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -414,12 +414,42 @@ try {
     XDG_STATE_HOME: join(root, "xdg-state"),
   };
   diagnosticPaths.push(configDir, join(root, "xdg-cache"), join(root, "xdg-data"), join(root, "xdg-state"), isolatedHome);
+  diagnosticPaths.push(join(homedir(), ".config", "opencode"));
+  {
+    const controlDir = join(root, "npm-control");
+    await mkdir(controlDir, { recursive: true });
+    const started = Date.now();
+    const control = await run(
+      "npm",
+      ["install", "--prefix", controlDir, "--ignore-scripts", "--no-audit", "--no-fund", "--cache", join(root, "npm-control-cache"), "@opencode-ai/plugin@1.18.19"],
+      { cwd: controlDir, timeoutMilliseconds: 300_000, stream: true },
+    ).catch((error) => ({ stdout: "", stderr: String(error) }));
+    console.log(`[diag] node npm install of @opencode-ai/plugin took ${Date.now() - started}ms: ${control.stdout.trim()} ${control.stderr.trim()}`);
+  }
+  const sampler = setInterval(async () => {
+    const lines = [];
+    for (const dir of [join(isolatedHome, ".npm", "_cacache", "tmp"), join(homedir(), ".npm", "_cacache", "tmp")]) {
+      for (const name of await readdir(dir).catch(() => [])) {
+        const info = await stat(join(dir, name)).catch(() => undefined);
+        lines.push(`${join(dir, name)}=${info?.size}`);
+      }
+    }
+    for (const base of [configDir, join(homedir(), ".config", "opencode")]) {
+      const effectFiles = await readdir(join(base, "node_modules", "effect"), { recursive: true }).catch(() => []);
+      const modules = await readdir(join(base, "node_modules")).catch(() => []);
+      lines.push(`${base}: modules=${modules.length} effectFiles=${effectFiles.length}`);
+    }
+    const sockets = await run("ss", ["-tnp"], { timeoutMilliseconds: 5_000 }).catch((error) => ({ stdout: String(error) }));
+    lines.push(...sockets.stdout.split("\n").filter((line) => line.includes("opencode")));
+    console.log(`[${new Date().toISOString()}] [sample] ${lines.join(" | ")}`);
+  }, 5_000);
   console.log(`[${new Date().toISOString()}] starting opencode debug info`);
   const debugInfo = await run(opencodePath, ["debug", "info", "--print-logs", "--log-level", "DEBUG"], {
     cwd: workspaceDir,
     env: environment,
     stream: true,
-  });
+    timeoutMilliseconds: 360_000,
+  }).finally(() => clearInterval(sampler));
   assert(
     debugInfo.stdout.includes("uselemma-opencode.js"),
     `OpenCode did not discover the installed Lemma plugin:\n${debugInfo.stdout}\n${debugInfo.stderr}`,
