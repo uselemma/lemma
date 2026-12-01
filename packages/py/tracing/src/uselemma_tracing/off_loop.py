@@ -4,7 +4,7 @@ Automatic delivery blocks on the transport and on retry backoff. Delivery its
 caller does not wait for goes to the fire-and-forget pool: from a sync hook that
 an async framework calls on its loop thread, and from an ``async_trace``
 cancelled while its callback runs. Otherwise ``async_trace`` awaits delivery on
-the awaited pool, and OpenAI Agents' ``run_sync`` waits for it there with a
+the awaited pool, and a sync caller on a loop thread waits for it there with a
 deadline. An async flush waits for the fire-and-forget pool on the event loop.
 """
 
@@ -35,8 +35,8 @@ OFF_LOOP_MAX_BACKLOG = 1_000
 # Awaited-delivery worker threads, sized like asyncio's default executor. The
 # pool is the SDK's own: the default executor also serves the host's DNS lookups
 # and to_thread work, which a stalled delivery would otherwise hold up. During
-# an outage, concurrent async_trace and run_sync deliveries beyond this many
-# queue; each is still delivered or reported.
+# an outage, concurrent awaited and deadline-bounded deliveries beyond this
+# many queue; each is still delivered or reported.
 AWAITED_WORKERS = min(32, (os.cpu_count() or 1) + 4)
 # One delivery's worst case: every attempt times out and every retry waits the
 # longest backoff. Flush and exit wait at most this long for queued deliveries,
@@ -185,8 +185,7 @@ def run_until_deadline(fn: Callable[[], None], trace_id: str, timeout: float) ->
     on its own budget.
     """
     pending = {_awaited.submit(fn, trace_id): trace_id}
-    wait(pending, timeout=timeout)
-    _cut_unstarted([_awaited], pending, "wait deadline")
+    _wait_then_cut([_awaited], pending, timeout, "wait deadline")
 
 
 async def run_awaited(fn: Callable[[], None], trace_id: str) -> None:
@@ -259,7 +258,17 @@ def _drain(pools: list[_Pool], moment: _DropMoment) -> None:
     pending: dict[Future[None], str] = {}
     for pool in pools:
         pending.update(pool.snapshot())
-    wait(pending, timeout=OFF_LOOP_DRAIN_DEADLINE_SECONDS)
+    _wait_then_cut(pools, pending, OFF_LOOP_DRAIN_DEADLINE_SECONDS, moment)
+
+
+def _wait_then_cut(
+    pools: list[_Pool],
+    pending: dict[Future[None], str],
+    timeout: float,
+    moment: _DropMoment,
+) -> None:
+    """Wait up to ``timeout`` for ``pending``, then drop and report what hasn't started."""
+    wait(pending, timeout=timeout)
     _cut_unstarted(pools, pending, moment)
 
 

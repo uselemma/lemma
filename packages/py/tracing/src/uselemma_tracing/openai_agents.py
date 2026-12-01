@@ -233,7 +233,10 @@ def _called_from_run_sync() -> bool:
 
     ``run_sync`` drives an event loop on the caller's thread, so trace hooks
     see a running loop there just as they do under ``await Runner.run``; only
-    the call stack tells the two apart.
+    the call stack tells the two apart. Wrapping ``run_sync`` to set a flag
+    instead would patch the SDK for every caller and add a frame that keeps
+    the run's input alive in a redacted error's traceback, which ``run_sync``
+    deliberately clears.
     """
     codes = _run_sync_codes()
     frame = inspect.currentframe()
