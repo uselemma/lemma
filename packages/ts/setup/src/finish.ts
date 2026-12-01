@@ -82,6 +82,7 @@ async function finishIngestKey(input: {
     apiKey: ingest.key,
     appEnv,
     reason: placement.reason,
+    advice: planned ? target.advice : null,
   });
   return privateSaveOutcome(saved, planned);
 }

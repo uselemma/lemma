@@ -52,7 +52,8 @@ export type SetupRun = {
 export type SetupRunInput = {
   api?: MockApiOptions;
   prepare?: (app: string, home: string) => Promise<void>;
-  gitIgnored?: boolean;
+  /** What git does with `.env`; ignored by default. */
+  envInGit?: "ignored" | "not-ignored" | "tracked";
   /** Whether a person is at the terminal; off by default, as when a coding agent runs setup. */
   interactive?: boolean;
   /** How the sign-in command ends; it exits with 0 by default. */
@@ -103,10 +104,19 @@ export function setupRuns(): {
     const opened: string[] = [];
     const interactiveCalls: InteractiveCall[] = [];
     let clock = 1_000_000;
+    const envInGit = input.envInGit ?? "ignored";
     const run: RunCommand = async (command, args) => {
       if (command === "git" && args[0] === "check-ignore") {
+        // A tracked file is never ignored.
         return {
-          code: input.gitIgnored === false ? 1 : 0,
+          code: envInGit === "ignored" ? 0 : 1,
+          stdout: "",
+          stderr: "",
+        };
+      }
+      if (command === "git" && args[0] === "ls-files") {
+        return {
+          code: envInGit === "tracked" ? 0 : 1,
           stdout: "",
           stderr: "",
         };

@@ -1,3 +1,5 @@
+import { dirname } from "node:path";
+
 import { DEFAULT_API_URL, type LemmaApiUrl } from "./api.js";
 import type { RunCommand } from "./command.js";
 import { failureReason } from "./errors.js";
@@ -10,9 +12,10 @@ import {
   writePrivateFile,
   type NotEditableWhy,
 } from "./files.js";
-import { isGitIgnored } from "./git.js";
+import { isGitIgnored, isGitTracked } from "./git.js";
 import type { Placement } from "./placement.js";
 import { isUuid, lineEnding, listed } from "./shared.js";
+import { shownCommandIn } from "./shell.js";
 
 export const API_KEY_VARIABLE = "LEMMA_API_KEY";
 export const PROJECT_ID_VARIABLE = "LEMMA_PROJECT_ID";
@@ -183,26 +186,42 @@ function existingIngestKey(
     : { kind: "unusable" };
 }
 
+/** Why setup does not write `.env`; each reads after the path. */
+type NotWrittenWhy = NotEditableWhy | "is tracked by git";
+
 /** `.env` as setup sees it: a file it may write (or create), or not. */
 type EnvFile =
-  | { kind: "not-editable"; why: NotEditableWhy }
+  | { kind: "not-editable"; why: NotWrittenWhy }
   | { kind: "editable"; contents: string | null; mode: number | null };
 
-/** The one reader of `.env`, for planning and for writing. */
-async function readEnvFile(path: string): Promise<EnvFile> {
+/**
+ * The one reader of `.env`, for planning and for writing. A file git tracks
+ * is not editable: whatever `.gitignore` says, it stays in every commit.
+ */
+async function readEnvFile(path: string, run: RunCommand): Promise<EnvFile> {
   const state = await inspectFile(path);
-  switch (state.kind) {
-    case "not-editable":
-      return state;
-    case "missing":
-      return { kind: "editable", contents: null, mode: null };
-    case "file":
-      return { kind: "editable", contents: state.contents, mode: state.mode };
+  if (state.kind === "not-editable") return state;
+  if ((await isGitTracked(path, run)) === true) {
+    return { kind: "not-editable", why: "is tracked by git" };
   }
+  return state.kind === "missing"
+    ? { kind: "editable", contents: null, mode: null }
+    : { kind: "editable", contents: state.contents, mode: state.mode };
 }
 
-function notWrittenReason(path: string, why: NotEditableWhy): string {
+function notWrittenReason(path: string, why: NotWrittenWhy): string {
   return `${path} ${why}, so setup does not write it`;
+}
+
+/**
+ * What to do before a key goes into `.env`, said with each line about the
+ * private file: `git rm --cached` untracks a file, `.gitignore` alone never
+ * does.
+ */
+function notWrittenAdvice(path: string, why: NotWrittenWhy): string | null {
+  return why === "is tracked by git"
+    ? `Add .env to .gitignore and run \`${shownCommandIn(dirname(path), "git", ["rm", "--cached", ".env"])}\` so git stops tracking it, before a key goes into it.`
+    : null;
 }
 
 /**
@@ -225,13 +244,20 @@ type EnvFileTarget = EnvTargetBase & { kind: "env-file"; path: string };
 /**
  * A key announced, before approval, to go to its private file. `reason` is
  * a clause: the line that prints it adds the `.env:` prefix and the period.
+ * `advice` is a sentence that follows the note before approval and the
+ * line naming the saved file.
  */
-type PrivateTarget = { kind: "private"; reason: string };
+type PrivateTarget = {
+  kind: "private";
+  reason: string;
+  advice: string | null;
+};
 
 /**
  * Where the app's ingest key goes, decided before the handshake starts.
- * `.env` is never written through a symlink or over something that is not
- * a file; then the key goes to its private file, announced up front.
+ * `.env` is never written through a symlink, over something that is not
+ * a file, or while git tracks it; then the key goes to its private file,
+ * announced up front.
  */
 export type EnvTarget = EnvFileTarget | (EnvTargetBase & PrivateTarget);
 
@@ -241,12 +267,15 @@ export type PlaceableEnvTarget = Exclude<EnvTarget, PrivateTarget>;
 export async function planEnvTarget(
   path: string,
   fallbackPath: string,
+  run: RunCommand,
 ): Promise<EnvTarget> {
-  const file = await readEnvFile(path);
+  const file = await readEnvFile(path, run);
   if (file.kind === "not-editable") {
+    // Setup doesn't use this `.env`: it reuses no key and writes nothing.
     return {
       kind: "private",
       reason: notWrittenReason(path, file.why),
+      advice: notWrittenAdvice(path, file.why),
       existing: { kind: "none" },
       assignments: new Map(),
       fallbackPath,
@@ -268,8 +297,15 @@ export function plannedEnvNote(
   appEnv: AppEnv,
 ): string | null {
   return target.kind === "private"
-    ? `.env: ${target.reason}. After approval, setup saves ${listed(appEnv.variables)} to ${target.fallbackPath} (readable only by you) instead.`
+    ? withAdvice(
+        `.env: ${target.reason}. After approval, setup saves ${listed(appEnv.variables)} to ${target.fallbackPath} (readable only by you) instead.`,
+        target.advice,
+      )
     : null;
+}
+
+function withAdvice(line: string, advice: string | null): string {
+  return advice === null ? line : `${line} ${advice}`;
 }
 
 async function gitIgnoreWarning(
@@ -301,9 +337,10 @@ type EnvWrite =
 async function upsertEnvFile(
   path: string,
   values: EnvValues,
+  run: RunCommand,
 ): Promise<EnvWrite> {
   try {
-    const file = await readEnvFile(path);
+    const file = await readEnvFile(path, run);
     if (file.kind === "not-editable") {
       return { written: false, reason: notWrittenReason(path, file.why) };
     }
@@ -353,7 +390,7 @@ export async function placeIngestKey(input: {
   run: RunCommand;
 }): Promise<Placement> {
   const { path } = input.target;
-  const write = await upsertEnvFile(path, newKeyValues(input));
+  const write = await upsertEnvFile(path, newKeyValues(input), input.run);
   if (!write.written) return { placed: false, reason: write.reason };
   const variables = listed(input.appEnv.variables);
   return {
@@ -384,18 +421,18 @@ function removedLines(removed: readonly string[]): string[] {
  * Writes the app's API values beside a kept key. Incomplete when a value the
  * app needs, or the removal of a leftover one, could not be written; the
  * line then says what to change by hand. What `.env` holds is read when
- * setup plans, and setup doesn't read through a symlink or a non-file, so
- * for such a `.env` it records nothing to remove.
+ * setup plans, and a private target records nothing to remove.
  */
 async function writeKeptApiValues(
   target: EnvTarget,
   appEnv: AppEnv,
+  run: RunCommand,
 ): Promise<{ complete: boolean; lines: string[] }> {
   const needed = setEntries(appEnv.apiValues);
   const write: EnvWrite =
     target.kind === "private"
       ? { written: false, reason: target.reason }
-      : await upsertEnvFile(target.path, appEnv.apiValues);
+      : await upsertEnvFile(target.path, appEnv.apiValues, run);
   if (!write.written) {
     const add = needed.map(([name, value]) => `${name}=${value}`);
     const remove = leftovers(appEnv.apiValues, target.assignments);
@@ -436,7 +473,7 @@ export async function keepIngestKey(input: {
   run: RunCommand;
 }): Promise<{ complete: boolean; lines: string[] }> {
   const { target, appEnv, run } = input;
-  const api = await writeKeptApiValues(target, appEnv);
+  const api = await writeKeptApiValues(target, appEnv, run);
   return {
     complete: api.complete,
     lines: [
@@ -479,6 +516,8 @@ export async function saveIngestKeyPrivately(input: {
   apiKey: string;
   appEnv: AppEnv;
   reason: string;
+  /** A sentence that follows the line naming the private file. */
+  advice: string | null;
 }): Promise<PrivateSave> {
   const { reason } = input;
   try {
@@ -497,7 +536,10 @@ export async function saveIngestKeyPrivately(input: {
   return {
     saved: true,
     lines: [
-      `.env: ${reason}. ${listed(input.appEnv.variables)} are in ${input.fallbackPath} (readable only by you); copy them where the app loads its environment, then delete that file.`,
+      withAdvice(
+        `.env: ${reason}. ${listed(input.appEnv.variables)} are in ${input.fallbackPath} (readable only by you); copy them where the app loads its environment, then delete that file.`,
+        input.advice,
+      ),
     ],
   };
 }

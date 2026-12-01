@@ -20,7 +20,7 @@ import {
   writeFileAtomic,
   writePrivateFile,
 } from "./files.js";
-import { gitRoot, isGitIgnored } from "./git.js";
+import { gitRoot, isGitIgnored, isGitTracked } from "./git.js";
 import { posix, temporaryDirectories } from "./testing/temp.js";
 
 const tempDir = temporaryDirectories("lemma-setup-files-");
@@ -126,6 +126,25 @@ describe("git", () => {
     ).resolves.toBeNull();
     await expect(
       isGitIgnored("/app/.env", runReturning(null).run),
+    ).resolves.toBeNull();
+  });
+
+  it("maps ls-files --error-unmatch exit codes, and a missing git to unknown", async () => {
+    const tracked = runReturning(0);
+    await expect(isGitTracked("/app/.env", tracked.run)).resolves.toBe(true);
+    expect(tracked.calls[0]).toEqual({
+      command: "git",
+      args: ["ls-files", "--error-unmatch", "--", ".env"],
+      cwd: "/app",
+    });
+    await expect(isGitTracked("/app/.env", runReturning(1).run)).resolves.toBe(
+      false,
+    );
+    await expect(
+      isGitTracked("/app/.env", runReturning(128).run),
+    ).resolves.toBeNull();
+    await expect(
+      isGitTracked("/app/.env", runReturning(null).run),
     ).resolves.toBeNull();
   });
 

@@ -45,7 +45,7 @@ describe("wait", () => {
   it("writes .env, .env.example, and the MCP config once approved, reporting each as it lands", async () => {
     const run = await setUp({
       api: { polls: [pending, slowDown, approvedWithKey] },
-      gitIgnored: false,
+      envInGit: "not-ignored",
     });
     await run.start();
     run.lines.length = 0;

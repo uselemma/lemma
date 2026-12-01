@@ -1,6 +1,6 @@
 import type { McpSignIn, SignInCommand } from "../agents.js";
 import type { SetupEnvironment } from "../context.js";
-import { shellWord, shownCommand } from "../shell.js";
+import { shownCommand, shownCommandIn } from "../shell.js";
 
 /**
  * The agent's sign-in for this run, with the directory its command runs
@@ -11,7 +11,7 @@ export type PlannedSignIn = McpSignIn & { cwd: string };
 
 /** The agent's sign-in command as a person runs it, from its directory. */
 function shownSignIn(cwd: string, command: SignInCommand): string {
-  return `(cd ${shellWord(cwd)} && ${shownCommand(command.command, command.args)})`;
+  return shownCommandIn(cwd, command.command, command.args);
 }
 
 /**
