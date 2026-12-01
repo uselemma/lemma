@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { captureWarnings, jsonBody, withFakeTimers } from "../test-helpers";
+import {
+  captureWarnings,
+  gate,
+  jsonBody,
+  settlesWithin,
+  withFakeTimers,
+} from "../test-helpers";
 import { INGEST_MAX_ATTEMPTS } from "./delivery";
 import { langChain, langGraph } from "./langchain";
 
@@ -893,6 +899,75 @@ describe("langChain", () => {
     ).resolves.toBeUndefined();
     expect(fetchMock).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns from root end callbacks before ingest answers, and flush awaits the sends", async () => {
+    const ingest = gate();
+    const fetchMock = vi.fn(async () => {
+      await ingest.opened;
+      return new Response("{}", { status: 201 });
+    });
+    const h = handler(fetchMock);
+
+    h.handleChainStart({ name: "ok-agent" }, "hi", "chain-1");
+    h.handleChainStart({ name: "failing-agent" }, "hi", "chain-2");
+    // LangChain awaits these inline, so they must not wait on delivery;
+    // returning undefined keeps that checkable.
+    expect(h.handleChainEnd("done", "chain-1")).toBeUndefined();
+    expect(h.handleChainError(new Error("boom"), "chain-2")).toBeUndefined();
+
+    const flushing = h.flush();
+    expect(await settlesWithin(flushing, 50)).toBe(false);
+    ingest.open();
+    await flushing;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("an overlapping shutdown waits for a send another shutdown started", async () => {
+    const ingest = gate();
+    const fetchMock = vi.fn(async () => {
+      await ingest.opened;
+      return new Response("{}", { status: 201 });
+    });
+    const h = handler(fetchMock);
+
+    h.handleChainStart({ name: "open" }, "hi", "chain-1");
+    const first = h.shutdown();
+    const second = h.shutdown();
+    expect(await settlesWithin(second, 50)).toBe(false);
+
+    ingest.open();
+    await Promise.all([first, second]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a trace whose root reuses the run id of a trace not yet sent", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const h = handler(fetchMock);
+
+    h.handleChainStart({ name: "agent" }, "first", "run-1");
+    await h.handleChainEnd("first answer", "run-1");
+    h.handleChainStart({ name: "agent" }, "second", "run-1");
+    h.handleToolStart({ name: "lookup" }, "q", "tool-1", "run-1");
+    // Let the first trace's delayed send run while the second is open.
+    await new Promise((resolve) => setImmediate(resolve));
+    await h.handleToolEnd("found", "tool-1");
+    await h.handleChainEnd("second answer", "run-1");
+    await h.flush();
+
+    const traces = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+    expect(
+      traces.map(
+        (t: { input: string; output: string; spans: { name: string }[] }) => ({
+          input: t.input,
+          output: t.output,
+          spans: t.spans.map((span) => span.name),
+        }),
+      ),
+    ).toEqual([
+      { input: "first", output: "first answer", spans: [] },
+      { input: "second", output: "second answer", spans: ["lookup"] },
+    ]);
   });
 
   it("forwards release onto the ingest payload", async () => {

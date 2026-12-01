@@ -703,6 +703,13 @@ export class LemmaLangChainCallbackHandler {
   ignore_chain = false;
   ignore_agent = false;
   ignore_retriever = false;
+  /**
+   * Callbacks only record in memory and schedule delivery, so LangChain runs
+   * them inline instead of on its process-wide callback queue (concurrency 1).
+   * A root's end callback has therefore run before `invoke()` resolves, and
+   * `flush()` sees its send.
+   */
+  readonly awaitHandlers = true;
   private lemma: Lemma | undefined;
   private readonly runs = new Map<RunId, StoredRun>();
   private readonly traces = new Map<string, StoredTrace>();
@@ -928,8 +935,12 @@ export class LemmaLangChainCallbackHandler {
   }
 
   private async finalizeTrace(owningTraceId: string, stored: StoredTrace) {
-    this.traces.delete(owningTraceId);
-    this.forgetTraceRuns(owningTraceId);
+    // A caller can reuse a root runId (config.runId) before this trace's
+    // delayed send runs; the newer trace then owns the key and its runs.
+    if (this.traces.get(owningTraceId) === stored) {
+      this.traces.delete(owningTraceId);
+      this.forgetTraceRuns(owningTraceId);
+    }
     if (stored.ended) return;
     stored.ended = true;
 
@@ -941,43 +952,31 @@ export class LemmaLangChainCallbackHandler {
       durationMs: durationMs(startedAt, endedAt),
     };
 
-    if (stored.rootError) {
-      stored.handle.fail(stored.rootError);
-      const promise = stored.handle.end(timing);
-      this.trackPending(promise);
-      await promise;
-      return;
-    }
-
-    if (stored.rootOutput === undefined) {
-      const promise = stored.handle.end(timing);
-      this.trackPending(promise);
-      await promise;
-      return;
-    }
-
-    const promise = stored.handle.end({
-      output: stored.rootOutput,
-      ...timing,
-    });
-    this.trackPending(promise);
-    await promise;
+    if (stored.rootError) stored.handle.fail(stored.rootError);
+    const output = stored.rootError ? undefined : stored.rootOutput;
+    // Tracked so a flush or shutdown that overlaps this one waits for it.
+    const sent = stored.handle.end(
+      output === undefined ? timing : { output, ...timing },
+    );
+    this.trackPending(sent);
+    await sent;
   }
 
-  private maybeFinalizeOwner(run: StoredRun, endedAt: Date) {
+  /**
+   * Send an owner's trace on a later macrotask and track it in `pending`.
+   * Callbacks never await delivery, and recordResult(invoke return) can still
+   * stamp usage onto generations whose callback event omitted it.
+   */
+  private maybeFinalizeOwner(run: StoredRun) {
     if (!run.ownsTrace) return;
     const stored = this.traces.get(run.owningTraceId);
     if (!stored || stored.ended) return;
-    this.noteBounds(stored, run.startedAt, endedAt);
-    // Delay the HTTP send so recordResult(invoke return) can stamp usage
-    // onto generations whose callback event omitted it.
     const promise = new Promise<void>((resolve, reject) => {
       scheduleMacrotask(() => {
         this.finalizeTrace(run.owningTraceId, stored).then(resolve, reject);
       });
     });
     this.trackPending(promise);
-    return promise;
   }
 
   /**
@@ -1065,7 +1064,7 @@ export class LemmaLangChainCallbackHandler {
     });
   }
 
-  async handleChainEnd(outputs: unknown, runId: RunId) {
+  handleChainEnd(outputs: unknown, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1085,12 +1084,10 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    if (run.ownsTrace && stored) {
-      await this.finalizeTrace(run.owningTraceId, stored);
-    }
+    this.maybeFinalizeOwner(run);
   }
 
-  async handleChainError(error: unknown, runId: RunId) {
+  handleChainError(error: unknown, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1112,9 +1109,7 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    if (run.ownsTrace && stored) {
-      await this.finalizeTrace(run.owningTraceId, stored);
-    }
+    this.maybeFinalizeOwner(run);
   }
 
   handleLLMStart(
@@ -1248,7 +1243,7 @@ export class LemmaLangChainCallbackHandler {
     return undefined;
   }
 
-  async handleLLMEnd(output: LLMResult, runId: RunId) {
+  handleLLMEnd(output: LLMResult, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run?.handle) return;
     const endedAt = new Date();
@@ -1291,7 +1286,7 @@ export class LemmaLangChainCallbackHandler {
     this.runs.delete(runId);
 
     if (run.ownsTrace) {
-      void this.maybeFinalizeOwner(run, endedAt);
+      this.maybeFinalizeOwner(run);
       return;
     }
 
@@ -1299,24 +1294,20 @@ export class LemmaLangChainCallbackHandler {
     const deferred = this.deferredOwnerFor(run.owningTraceId);
     if (deferred) {
       this.runs.delete(deferred.rootRunId);
-      void this.maybeFinalizeOwner(deferred, endedAt);
+      this.maybeFinalizeOwner(deferred);
     }
   }
 
-  private async finalizeDeferredOwner(
-    owningTraceId: string,
-    endedAt: Date,
-    rootError?: string,
-  ) {
+  private finalizeDeferredOwner(owningTraceId: string, rootError?: string) {
     const deferred = this.deferredOwnerFor(owningTraceId);
     if (!deferred) return;
     const stored = this.storedTrace(deferred.owningTraceId);
     if (stored && rootError) this.noteRootError(stored, rootError);
     this.runs.delete(deferred.rootRunId);
-    void this.maybeFinalizeOwner(deferred, endedAt);
+    this.maybeFinalizeOwner(deferred);
   }
 
-  async handleLLMError(error: unknown, runId: RunId) {
+  handleLLMError(error: unknown, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1337,10 +1328,10 @@ export class LemmaLangChainCallbackHandler {
 
     this.runs.delete(runId);
     if (run.ownsTrace) {
-      void this.maybeFinalizeOwner(run, endedAt);
+      this.maybeFinalizeOwner(run);
       return;
     }
-    void this.finalizeDeferredOwner(run.owningTraceId, endedAt, message);
+    this.finalizeDeferredOwner(run.owningTraceId, message);
   }
 
   handleToolStart(
@@ -1393,7 +1384,7 @@ export class LemmaLangChainCallbackHandler {
     });
   }
 
-  async handleToolEnd(output: unknown, runId: RunId) {
+  handleToolEnd(output: unknown, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1424,10 +1415,10 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    void this.maybeFinalizeOwner(run, endedAt);
+    this.maybeFinalizeOwner(run);
   }
 
-  async handleToolError(error: unknown, runId: RunId) {
+  handleToolError(error: unknown, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1448,10 +1439,10 @@ export class LemmaLangChainCallbackHandler {
 
     this.runs.delete(runId);
     if (run.ownsTrace) {
-      void this.maybeFinalizeOwner(run, endedAt);
+      this.maybeFinalizeOwner(run);
       return;
     }
-    void this.finalizeDeferredOwner(run.owningTraceId, endedAt, message);
+    this.finalizeDeferredOwner(run.owningTraceId, message);
   }
 
   handleRetrieverStart(
@@ -1501,7 +1492,7 @@ export class LemmaLangChainCallbackHandler {
     });
   }
 
-  async handleRetrieverEnd(documents: unknown[], runId: RunId) {
+  handleRetrieverEnd(documents: unknown[], runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1519,10 +1510,10 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    void this.maybeFinalizeOwner(run, endedAt);
+    this.maybeFinalizeOwner(run);
   }
 
-  async handleRetrieverError(error: unknown, runId: RunId) {
+  handleRetrieverError(error: unknown, runId: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1542,7 +1533,7 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    void this.maybeFinalizeOwner(run, endedAt);
+    this.maybeFinalizeOwner(run);
   }
 
   /** Send completed traces and await ingest delivery. */
