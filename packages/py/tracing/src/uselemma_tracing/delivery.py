@@ -90,9 +90,10 @@ def ingest_failure_hint(status: int, body: str) -> str | None:
 
 def _response_detail(body: str) -> str | None:
     try:
-        detail = json.loads(body).get("detail")
-    except (TypeError, ValueError, AttributeError):
+        parsed = json.loads(body)
+    except (TypeError, ValueError):
         return None
+    detail = parsed.get("detail") if isinstance(parsed, dict) else None
     return detail if isinstance(detail, str) and detail else None
 
 

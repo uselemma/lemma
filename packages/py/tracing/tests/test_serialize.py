@@ -6,16 +6,8 @@ import sys
 
 import pytest
 
+from helpers import parse_like_ingest
 from uselemma_tracing.serialize import dumps_json
-
-
-def _parse_like_ingest(text: str):
-    """``JSON.parse`` semantics: the ``NaN`` / ``Infinity`` tokens are invalid."""
-
-    def reject(token):
-        raise ValueError(f"invalid JSON token {token}")
-
-    return json.loads(text, parse_constant=reject)
 
 
 class _Score(float):
@@ -40,7 +32,7 @@ def test_non_finite_numbers_become_null_anywhere():
         "rows": [{"cell": _Score("nan")}, {"cell": _Score(2.0)}],
     }
 
-    assert _parse_like_ingest(dumps_json(value)) == {
+    assert parse_like_ingest(dumps_json(value)) == {
         "score": None,
         "bounds": [None, None, 0.5],
         "rows": [{"cell": None}, {"cell": 2.0}],
@@ -54,7 +46,7 @@ def test_a_reference_cycle_degrades_only_the_repeated_value():
     items.append(items)
     shared = {"k": "v"}
 
-    decoded = _parse_like_ingest(
+    decoded = parse_like_ingest(
         dumps_json({"doc": doc, "items": items, "twice": [shared, shared]})
     )
 
@@ -66,7 +58,7 @@ def test_a_reference_cycle_degrades_only_the_repeated_value():
 
 
 def test_an_object_that_cannot_be_encoded_degrades_to_a_placeholder():
-    decoded = _parse_like_ingest(
+    decoded = parse_like_ingest(
         dumps_json({"ok": float("nan"), "bad": _Unprintable(), "kept": "yes"})
     )
 
@@ -87,7 +79,7 @@ def test_keys_json_cannot_encode_are_stringified():
         "n": math.nan,
     }
 
-    assert _parse_like_ingest(dumps_json(value)) == {
+    assert parse_like_ingest(dumps_json(value)) == {
         "('order', 1)": "tuple",
         "2": "int",
         "null": "none",
@@ -114,7 +106,7 @@ def test_a_container_that_fails_to_iterate_degrades_to_a_placeholder():
         def __iter__(self):
             raise RuntimeError("closed")
 
-    decoded = _parse_like_ingest(
+    decoded = parse_like_ingest(
         dumps_json(
             {"a": BrokenDict(x=1), "b": BrokenList([1]), "n": math.nan, "kept": 1}
         )
@@ -133,7 +125,7 @@ def test_nesting_past_the_recursion_limit_degrades_only_the_deep_part():
     for _ in range(sys.getrecursionlimit() * 2):
         deep = [deep]
 
-    decoded = _parse_like_ingest(dumps_json({"deep": deep, "kept": "yes"}))
+    decoded = parse_like_ingest(dumps_json({"deep": deep, "kept": "yes"}))
 
     assert decoded["kept"] == "yes"
     assert "[unserializable: list]" in json.dumps(decoded["deep"])

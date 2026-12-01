@@ -7,6 +7,7 @@ from decimal import Decimal
 
 import pytest
 
+from helpers import make_transport
 from uselemma_tracing.client import Lemma, SpanHandle, TraceContext
 from uselemma_tracing.delivery import (
     INGEST_MAX_ATTEMPTS,
@@ -1277,22 +1278,9 @@ def test_rejects_non_positive_max_payload_bytes():
         Lemma(api_key="key", project_id=PROJECT_ID, max_payload_bytes=0)
 
 
-def _parse_like_ingest(body: bytes):
-    """``JSON.parse`` semantics: the ``NaN`` / ``Infinity`` tokens are invalid."""
-
-    def reject(token):
-        raise ValueError(f"invalid JSON token {token}")
-
-    return json.loads(body.decode(), parse_constant=reject)
-
-
 def test_trace_with_non_finite_numbers_is_delivered_with_them_as_null():
-    bodies = []
-    lemma = Lemma(
-        api_key="key",
-        project_id=PROJECT_ID,
-        transport=lambda _url, _headers, body: bodies.append(body) or (201, "{}"),
-    )
+    calls = []
+    lemma = Lemma(api_key="key", project_id=PROJECT_ID, transport=make_transport(calls))
 
     def run(trace):
         trace.record_generation(
@@ -1310,8 +1298,7 @@ def test_trace_with_non_finite_numbers_is_delivered_with_them_as_null():
 
     lemma.trace("analyst", run, metadata={"threshold": float("inf")})
 
-    payload = _parse_like_ingest(bodies[0])
-    trace = payload["trace"]
+    trace = calls[0]["body"]["trace"]
     generation, tool = trace["spans"]
     assert trace["output"] == {"score": None}
     assert trace["metadata"] == {"threshold": None}
@@ -1324,11 +1311,11 @@ def test_trace_with_non_finite_numbers_is_delivered_with_them_as_null():
 
 
 def test_trace_with_an_unencodable_value_keeps_every_other_field():
-    bodies = []
+    calls = []
     lemma = Lemma(
         api_key="key",
         project_id=PROJECT_ID,
-        transport=lambda _url, _headers, body: bodies.append(body) or (201, "{}"),
+        transport=make_transport(calls),
         deduplicate_span_content=True,
     )
     document: dict = {"id": "doc-1"}
@@ -1347,7 +1334,7 @@ def test_trace_with_an_unencodable_value_keeps_every_other_field():
 
     lemma.trace("reader", run, input={("order", 1843): "lookup"})
 
-    trace = _parse_like_ingest(bodies[0])["trace"]
+    trace = calls[0]["body"]["trace"]
     agent, tool, generation = trace["spans"]
     assert trace["input"] == {"('order', 1843)": "lookup"}
     assert trace["output"] == "done"
@@ -1378,12 +1365,7 @@ def test_a_400_drop_warning_names_what_ingest_rejected(caplog):
 
 def test_attribute_values_that_are_not_json_types_are_sent_json_encoded():
     calls = []
-    lemma = Lemma(
-        api_key="key",
-        project_id=PROJECT_ID,
-        transport=lambda _url, _headers, body: calls.append(json.loads(body.decode()))
-        or (201, "{}"),
-    )
+    lemma = Lemma(api_key="key", project_id=PROJECT_ID, transport=make_transport(calls))
 
     def run(trace):
         trace.record_generation(
@@ -1396,7 +1378,7 @@ def test_attribute_values_that_are_not_json_types_are_sent_json_encoded():
 
     lemma.trace("support-agent", run)
 
-    attributes = calls[0]["trace"]["spans"][0]["attributes"]
+    attributes = calls[0]["body"]["trace"]["spans"][0]["attributes"]
     # JSON text, as the TypeScript SDK's JSON.stringify writes it.
     assert attributes["llm.invocation_parameters"] == '{"temperature":"0.2","seed":7}'
     assert attributes["llm.prompt_template.variables"] == '"1.5"'

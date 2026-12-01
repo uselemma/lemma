@@ -80,6 +80,7 @@ def _stringify(error: dict[str, Any]) -> str:
         text = dumps_json(error, separators=(",", ":"))
         if text and text != "{}":
             return text
-    except (TypeError, ValueError):
+    except ValueError:
+        # An int too long to print as text; every other value encodes.
         pass
     return str(error).strip() or GENERIC_ERROR_NAME
