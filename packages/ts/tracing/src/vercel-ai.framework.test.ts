@@ -387,6 +387,127 @@ describe("vercelAI through real AI SDK", () => {
     });
   });
 
+  describe("per-call identity on one shared AI SDK 7 integration", () => {
+    const includeIdentity = { threadId: true, userId: true };
+
+    /** A tool step, then a text step, each a few milliseconds late. */
+    function slowTwoStepModel() {
+      const results = twoStepResults();
+      return new MockLanguageModelV3({
+        doGenerate: async () => {
+          await new Promise((resolve) => setTimeout(resolve, 5));
+          const next = results.shift();
+          if (!next) throw new Error("model ran out of results");
+          return next;
+        },
+      });
+    }
+
+    function identities(fetchMock: ReturnType<typeof ingestFetchMock>) {
+      return sentTraces(fetchMock)
+        .map((trace) => [trace.input, trace.thread_id, trace.user_id])
+        .sort();
+    }
+
+    it("sends concurrent calls with their own runtimeContext threadId and userId", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemmaTelemetry = vercelAI({
+        lemma: clientWith(fetchMock),
+        metadata: { threadId: "setup-thread", userId: "setup-user" },
+      });
+      const ask = (prompt: string, runtimeContext: Record<string, string>) =>
+        generateText({
+          model: slowTwoStepModel(),
+          prompt,
+          tools: { lookup: tool(lookupTool) },
+          stopWhen: stepCountIs(2),
+          runtimeContext,
+          telemetry: {
+            functionId: "agent",
+            includeRuntimeContext: includeIdentity,
+            integrations: [lemmaTelemetry],
+          },
+        });
+
+      await Promise.all([
+        ask("question A", { threadId: "thread-A", userId: "user-A" }),
+        ask("question B", { threadId: "thread-B" }),
+        ask("question C", {}),
+      ]);
+      await lemmaTelemetry.flush();
+
+      expect(identities(fetchMock)).toEqual([
+        ["question A", "thread-A", "user-A"],
+        ["question B", "thread-B", "setup-user"],
+        ["question C", "setup-thread", "setup-user"],
+      ]);
+    });
+
+    it("reads custom identity keys from runtimeContext", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemmaTelemetry = vercelAI({
+        lemma: clientWith(fetchMock),
+        threadIdKey: "conversationId",
+        userIdKey: "customerId",
+      });
+
+      await generateText({
+        model: mockModel("answer"),
+        prompt: "question K",
+        runtimeContext: {
+          conversationId: "conv-9",
+          customerId: "cust-3",
+          threadId: "default-key",
+        },
+        telemetry: {
+          functionId: "agent",
+          includeRuntimeContext: {
+            conversationId: true,
+            customerId: true,
+            threadId: true,
+          },
+          integrations: [lemmaTelemetry],
+        },
+      });
+      await lemmaTelemetry.flush();
+
+      expect(identities(fetchMock)).toEqual([
+        ["question K", "conv-9", "cust-3"],
+      ]);
+    });
+
+    it("keeps a failed call's own identity", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemmaTelemetry = vercelAI({
+        lemma: clientWith(fetchMock),
+        metadata: { threadId: "setup-thread", userId: "setup-user" },
+      });
+
+      await expect(
+        generateText({
+          model: new MockLanguageModelV3({
+            doGenerate: async () => {
+              throw new Error("provider down");
+            },
+          }),
+          prompt: "question F",
+          maxRetries: 0,
+          runtimeContext: { threadId: "thread-F", userId: "user-F" },
+          telemetry: {
+            functionId: "agent",
+            includeRuntimeContext: includeIdentity,
+            integrations: [lemmaTelemetry],
+          },
+        }),
+      ).rejects.toThrow("provider down");
+      await lemmaTelemetry.flush();
+
+      expect(identities(fetchMock)).toEqual([
+        ["question F", "thread-F", "user-F"],
+      ]);
+    });
+  });
+
   describe("when credentials are missing", () => {
     beforeEach(() => {
       resetIntegrationClientErrors();

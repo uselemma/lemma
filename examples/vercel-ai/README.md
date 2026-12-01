@@ -19,14 +19,16 @@ npm install @uselemma/tracing ai @ai-sdk/openai zod
 ## Instrumentation
 
 ```ts
-const lemmaTelemetry = vercelAI({ metadata: { threadId, userId } });
+const lemmaTelemetry = vercelAI();
 
 try {
   const result = await generateText({
     model,
     tools,
+    runtimeContext: { threadId, userId },
     telemetry: {
       functionId: "lemma-docs-agent",
+      includeRuntimeContext: { threadId: true, userId: true },
       integrations: [lemmaTelemetry],
     },
   });
@@ -36,7 +38,7 @@ try {
 }
 ```
 
-Create one `vercelAI()` per turn here, because its `metadata` carries that turn's `threadId` / `userId`. Call `flush()` in short-lived CLIs. AI SDK v7 reports a thrown `generateText` error to the integration, which sends the trace as failed.
+One `vercelAI()` serves every turn. Each turn passes its `threadId` / `userId` in `runtimeContext`, and `includeRuntimeContext` lets those two keys through to telemetry. Call `flush()` in short-lived CLIs. AI SDK v7 reports a thrown `generateText` error to the integration, which sends the trace as failed.
 
 ## Trace shape
 

@@ -1041,6 +1041,30 @@ describe("vercelAI", () => {
     });
   });
 
+  it("keeps an AI SDK 6 call's own threadId and userId when fail() ends it", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const integration = vercelAI({
+      apiKey: "key",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      fetch: fetchMock as typeof fetch,
+      metadata: { threadId: "setup-thread", userId: "setup-user" },
+    });
+
+    integration.onStart?.({
+      model: { provider: "openai", modelId: "gpt-4o" },
+      prompt: "q",
+      metadata: { threadId: "thread-42", userId: "user-7" },
+    });
+    await integration.fail(new Error("boom"));
+    await integration.flush();
+
+    expect(jsonBody(fetchMock.mock.calls[0]).trace).toMatchObject({
+      status: "ERROR",
+      thread_id: "thread-42",
+      user_id: "user-7",
+    });
+  });
+
   it("normalizes v6 system + prompt into generation messages", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const integration = vercelAI({
