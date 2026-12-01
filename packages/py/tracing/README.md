@@ -46,7 +46,8 @@ answer = lemma.trace(
 ```
 
 `lemma.trace()` measures the trace from callback start to completion. Use
-`async_trace()` for async callbacks.
+`await lemma.async_trace()` for async callbacks: `trace()` raises a `TypeError`
+when its callback is async or returns an awaitable, and sends nothing.
 
 Set `LEMMA_RELEASE` to the deployed version, such as the commit SHA, to stamp
 it on every ingest payload; that needs no code. To reuse a variable your host

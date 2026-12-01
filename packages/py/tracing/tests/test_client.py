@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import json
 import os
 from datetime import datetime, timezone
@@ -470,6 +471,67 @@ def test_lemma_trace_preserves_callback_error_when_ingest_fails():
 
     with pytest.raises(RuntimeError, match="boom"):
         lemma.trace("support-agent", run)
+
+
+async def _async_agent(_trace):
+    return "answer"
+
+
+class _AsyncCallable:
+    async def __call__(self, _trace):
+        return "answer"
+
+
+class _Awaitable:
+    def __await__(self):
+        yield
+
+
+@pytest.mark.parametrize(
+    "callback",
+    [
+        _async_agent,
+        lambda trace: _async_agent(trace),
+        _AsyncCallable(),
+        lambda _trace: _Awaitable(),
+    ],
+    ids=[
+        "coroutine-function",
+        "returns-coroutine",
+        "async-callable",
+        "returns-awaitable",
+    ],
+)
+def test_lemma_trace_rejects_an_async_callback_without_sending(callback):
+    calls = []
+    lemma = Lemma(
+        api_key="key",
+        project_id=PROJECT_ID,
+        transport=lambda _url, _headers, body: calls.append(body) or (201, "{}"),
+    )
+
+    with pytest.raises(TypeError, match=r"await lemma\.async_trace"):
+        lemma.trace("support-agent", callback)
+
+    assert calls == []
+
+
+def test_lemma_trace_closes_the_coroutine_it_rejects():
+    lemma = Lemma(
+        api_key="key",
+        project_id=PROJECT_ID,
+        transport=lambda _url, _headers, _body: (201, "{}"),
+    )
+    returned = []
+
+    def callback(trace):
+        returned.append(_async_agent(trace))
+        return returned[0]
+
+    with pytest.raises(TypeError):
+        lemma.trace("support-agent", callback)
+
+    assert inspect.getcoroutinestate(returned[0]) == inspect.CORO_CLOSED
 
 
 async def test_lemma_async_trace_fails_open_on_ingest_failures():

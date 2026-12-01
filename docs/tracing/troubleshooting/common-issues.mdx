@@ -314,7 +314,7 @@ See [Generations](/tracing/instrumentation/generations).
   </Tab>
   <Tab title="Python">
     ```python
-    lemma.trace(
+    await lemma.async_trace(
         "support-agent",
         lambda trace: run_agent(user_message, trace),
         input=user_message,
@@ -379,9 +379,28 @@ support-agent
 
 **Cause:** the request exits before the SDK request finishes, or a background task records work after the trace callback has returned.
 
-**Fix:** `await lemma.trace(...)` inside the handler and keep trace recording inside the callback. The SDK sends the completed payload before `lemma.trace()` resolves.
+**Fix:** await the trace inside the handler and keep trace recording inside the callback. The SDK sends the completed payload before the call returns. In Python async code, await `lemma.async_trace(...)`: sync `lemma.trace()` raises a `TypeError` when its callback is async.
 
-**Debug with Debug mode:** check whether the ingest log appears before the function returns. If it appears after the response is sent, or never appears, await the trace promise and avoid detached background recording unless you explicitly end the trace handle.
+<Tabs>
+  <Tab title="TypeScript">
+    ```typescript
+    return await lemma.trace(
+      { name: "support-agent", input: userMessage },
+      async (trace) => runAgent(userMessage, trace),
+    );
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    async def run(trace):
+        return await run_agent(user_message, trace)
+
+    return await lemma.async_trace("support-agent", run, input=user_message)
+    ```
+  </Tab>
+</Tabs>
+
+**Debug with Debug mode:** check whether the ingest log appears before the function returns. If it appears after the response is sent, or never appears, await the trace and avoid detached background recording unless you explicitly end the trace handle.
 
 ## Traces render but there are no issues
 
