@@ -65,6 +65,7 @@ If no traces are arriving, start with [No traces in Lemma](#no-traces-in-lemma) 
 </Tabs>
 
 - Look for a `dropped trace <id>` warning in your app’s logs. It names the status Lemma returned or the network error, such as `ingest returned 401 (check LEMMA_API_KEY)`. After a warning, drops in the next minute are counted, and the next warning says how many were dropped since the last one.
+- With `vercelAI()` or the Mastra exporter, look for a `can't send traces: Missing LEMMA_API_KEY` error (or `LEMMA_PROJECT_ID`). Each integration logs this error once per process when neither its options nor the environment set the variable. Your app keeps running.
 - Confirm `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` come from the same project.
 - Confirm your runtime can reach `https://api.uselemma.ai`, or the API in `LEMMA_BASE_URL` when it’s set.
 - Set `LEMMA_BASE_URL`, or pass `baseUrl` / `base_url`, only when using a self-hosted or staging endpoint. When you pass `baseUrl` / `base_url`, the SDK ignores `LEMMA_BASE_URL`.
@@ -314,7 +315,7 @@ See [Generations](/tracing/instrumentation/generations).
   </Tab>
   <Tab title="Python">
     ```python
-    lemma.trace(
+    await lemma.async_trace(
         "support-agent",
         lambda trace: run_agent(user_message, trace),
         input=user_message,
@@ -379,11 +380,30 @@ support-agent
 
 **Cause:** the request exits before the SDK request finishes, or a background task records work after the trace callback has returned.
 
-**Fix:** `await lemma.trace(...)` inside the handler and keep trace recording inside the callback. The SDK sends the completed payload before `lemma.trace()` resolves.
+**Fix:** await the trace inside the handler and keep trace recording inside the callback. The SDK sends the completed payload before the call returns. In Python async code, await `lemma.async_trace(...)`: sync `lemma.trace()` raises a `TypeError` when its callback is async.
+
+<Tabs>
+  <Tab title="TypeScript">
+    ```typescript
+    return await lemma.trace(
+      { name: "support-agent", input: userMessage },
+      async (trace) => runAgent(userMessage, trace),
+    );
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    async def run(trace):
+        return await run_agent(user_message, trace)
+
+    return await lemma.async_trace("support-agent", run, input=user_message)
+    ```
+  </Tab>
+</Tabs>
 
 When a trace ends after the response, such as a streamed response or a handle you end without awaiting, pass `lemma.flush()` to the runtime: `ctx.waitUntil(lemma.flush())` on Cloudflare Workers, `after(() => lemma.flush())` in Next.js, or `await lemma.flush()` before an AWS Lambda handler returns. See [Send traces from serverless and edge runtimes](/tracing/instrumentation/serverless-and-edge).
 
-**Debug with Debug mode:** check whether the ingest log appears before the function returns. If it appears after the response is sent, or never appears, await the trace promise and avoid detached background recording unless you explicitly end the trace handle.
+**Debug with Debug mode:** check whether the ingest log appears before the function returns. If it appears after the response is sent, or never appears, await the trace and avoid detached background recording unless you explicitly end the trace handle.
 
 ## Cloudflare Workers drop every trace with “Illegal invocation”
 

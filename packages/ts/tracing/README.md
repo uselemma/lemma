@@ -293,7 +293,7 @@ treated as execution errors unless the harness reports an error.
 
 ## Vercel AI SDK
 
-Pass a fresh `vercelAI()` to the AI SDK telemetry integrations option for each operation. The integration creates and closes the Lemma trace for the AI SDK run, puts the current user turn on the root, promotes `threadId` / `userId` from metadata, and records model calls and tool executions as child spans. AI SDK v7 uses `telemetry`; AI SDK v6 uses `experimental_telemetry`. AI SDK v7 has no `telemetry.metadata`, so pass `threadId` / `userId` to `vercelAI({ metadata })`.
+Pass `vercelAI()` to the AI SDK telemetry integrations option. The integration creates and closes one Lemma trace per AI SDK run, puts the current user turn on the root, promotes `threadId` / `userId` from metadata, and records model calls and tool executions as child spans. AI SDK v7 uses `telemetry`; AI SDK v6 uses `experimental_telemetry`. AI SDK v7 has no `telemetry.metadata`, so pass `threadId` / `userId` to `vercelAI({ metadata })`.
 
 ```typescript
 import { generateText } from "ai";
@@ -317,11 +317,9 @@ try {
       integrations: [lemmaTelemetry],
     },
   });
-  await lemmaTelemetry.flush();
   return result.text;
-} catch (error) {
-  await lemmaTelemetry.fail(error);
-  throw error;
+} finally {
+  await lemmaTelemetry.flush();
 }
 ```
 
@@ -346,7 +344,9 @@ Use `telemetry.functionId` / `experimental_telemetry.functionId` for the agent n
 
 Prompts, tool inputs, outputs, model output text, and error messages are always recorded.
 
-Call `fail(error)` when the AI SDK call throws before a terminal callback, then `flush()` to send the trace. Do not share one integration across concurrent AI SDK operations.
+AI SDK v7 reports failed calls (`onError`) and stopped streams (`onAbort`) to the integration. On AI SDK v6, call `fail(error)` when the call throws, then `flush()` to send the trace. A run the caller stops through `abortSignal` is sent as a normal trace with `cancelled: true` in its metadata, not as an error; a `TimeoutError` is sent as an error. On AI SDK v6 the integration listens to that signal.
+
+On AI SDK v7 one integration can serve concurrent calls, since each call's events carry its call ID; create one per request when its `metadata` holds that request's `threadId` / `userId`. AI SDK v6 sends no call ID, so create one integration per concurrent v6 call.
 
 For advanced cases, you can still attach to an existing trace by passing `vercelAI({ trace })` or by calling AI SDK inside a `lemma.trace()` callback. When you pass a trace handle, the integration ends it from the AI SDK terminal callback: `onEnd` in AI SDK v7 and `onFinish` in AI SDK v6. When you use the callback form of `lemma.trace()`, the callback owns trace closure.
 

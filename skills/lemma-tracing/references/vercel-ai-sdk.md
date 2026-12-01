@@ -6,10 +6,10 @@ Use this reference when the app uses Vercel AI SDK v7 or v6.
 
 1. Detect AI SDK version from package files and call shape.
 2. Use `vercelAI()` so the AI SDK run becomes one Lemma trace, model calls become Lemma generations, and tool executions become Lemma tool calls.
-3. Create a **new** `vercelAI()` integration per AI SDK operation. Do not share one instance across concurrent runs.
+3. On AI SDK v7, one `vercelAI()` can be shared across concurrent calls (each call ID gets its own trace) when its options are the same for every call. Create one per request when `vercelAI({ metadata })` carries that request's `threadId` / `userId`. On AI SDK v6, which sends no call ID, create one per concurrent call.
 4. Provide a stable agent name through the AI SDK `functionId` or `vercelAI({ agentName })`.
 5. Pass `threadId` and `userId` so Lemma promotes them onto the root trace: `vercelAI({ metadata })` on v7, `experimental_telemetry.metadata` on v6. AI SDK v7 has no `telemetry.metadata`.
-6. Call `flush()` after the operation (especially streaming / serverless). Use `fail(error)` when the call throws before a terminal callback.
+6. Call `flush()` after the operation (especially streaming / serverless). On AI SDK v6, call `fail(error)` when the call throws; AI SDK v7 reports failures and stopped runs to the integration itself.
 7. Only pass an explicit trace handle for advanced externally coordinated work.
 8. Verify with debug mode and a real AI SDK call.
 
@@ -39,7 +39,7 @@ Never expose `LEMMA_API_KEY` to browser code or `NEXT_PUBLIC_*`.
 
 ## AI SDK v7
 
-Use `telemetry.integrations`. Instantiate `vercelAI()` per operation and pass `threadId` / `userId` to it as `metadata`.
+Use `telemetry.integrations`. Pass `threadId` / `userId` to `vercelAI()` as `metadata`, which makes the integration per request.
 
 ```typescript
 import { generateText, tool } from "ai";
@@ -65,17 +65,17 @@ try {
       integrations: [lemmaTelemetry],
     },
   });
-  await lemmaTelemetry.flush();
   const answer = result.text;
-} catch (error) {
-  await lemmaTelemetry.fail(error);
-  throw error;
+} finally {
+  await lemmaTelemetry.flush();
 }
 ```
 
+AI SDK v7 calls the integration's `onError` when the call fails, so the trace is sent as `ERROR` without a `catch`. Flush in `finally` so serverless runtimes send failed and stopped runs too.
+
 ## AI SDK v6
 
-Use `experimental_telemetry.integrations`.
+Use `experimental_telemetry.integrations`. AI SDK v6 doesn't report errors to telemetry integrations, so call `fail(error)` when the call throws.
 
 ```typescript
 import { generateText, tool } from "ai";
@@ -143,6 +143,8 @@ await lemmaTelemetry.flush();
 
 If the app uses AI SDK v6 streaming syntax, keep its existing stream handling but put `vercelAI()` under `experimental_telemetry.integrations`.
 
+A run the caller stops through `abortSignal` (Stop button, disconnect) needs no extra code. The integration sends it as a normal trace with the output of its last finished step and `cancelled: true` in the trace metadata, not as `ERROR`. AI SDK v7 reports the stop through `onAbort` for `streamText`; for `generateText` it reports the thrown error to `onError`, which counts as a stop only when it is an `AbortError` (abort without a reason) or `ResponseAborted`, so a v7 `generateText` aborted with another reason is sent as `ERROR`. On AI SDK v6 the integration listens to the call's `abortSignal`. `fail()` with an `AbortError` or `ResponseAborted` is treated as a stop too. A `TimeoutError` (the AI SDK `timeout` option) is a failure and is sent as `ERROR`.
+
 For advanced externally coordinated work, you may pass a trace handle to `vercelAI({ trace })`. In that case, do not also wrap the run in callback-form `lemma.trace(...)`.
 
 ## What Gets Recorded
@@ -157,6 +159,8 @@ Prompts, tool inputs, tool outputs, model output text, and error messages are al
 | Model call | Generation with model, provider, normalized messages, structured assistant output, and duration when available |
 | Tool execution | Tool call with name, input, output or error, and duration when available |
 
+A model call that ends with `finishReason: "error"` (for example a provider error mid-stream) is recorded as a failed generation that keeps its partial output. When that call is the run's last step, the root fails too. The AI SDK sends the provider's error only to the app's own `onError`, so the run is recorded as a success when the provider reports a different finish reason after the error part.
+
 AI SDK v7 provides model and tool durations directly. AI SDK v6 provides tool execution durations; model-call durations may be inferred by Lemma from start/finish timestamps. `system` / `instructions` is prepended onto `messages` or `prompt` for that step.
 
 ## Debugging
@@ -165,9 +169,10 @@ Use [debug-mode.md](debug-mode.md) when Vercel AI traces are missing or incomple
 
 For AI SDK-specific debugging:
 
+- `vercelAI() can't send traces: Missing LEMMA_API_KEY` (or `LEMMA_PROJECT_ID`) in the console means the runtime lacks the variable and no `apiKey` / `projectId` was passed. The integration logs it once per process, keeps the AI SDK call running, and drops its traces until the variable is set where the app runs.
 - Expect `trace started` for managed traces or `trace handle created` for explicit handle traces.
 - Expect `sending trace` followed by `trace sent`.
 - Confirm `spanCount` includes the model generation and any tool executions.
 - Confirm root `thread_id` / `user_id` when metadata was provided.
-- If streaming never sends, confirm the terminal callback (`onEnd` in v7, `onFinish` in v6) runs and that `flush()` / `shutdown()` was awaited in short-lived runtimes.
-- If you see concurrent-reuse errors, create a new `vercelAI()` per operation instead of sharing one instance.
+- If streaming never sends, confirm the terminal callback (`onEnd` in v7, `onFinish` in v6) runs and that `flush()` / `shutdown()` was awaited in short-lived runtimes. `shutdown()` ends every run in flight on the integration, so on a shared integration call it only at process teardown.
+- `vercelAI() received an AI SDK 6 run while another was in flight` means two AI SDK 6 calls overlapped on one integration, so their spans got mixed into one trace and some were dropped; create one `vercelAI()` per concurrent AI SDK 6 call.

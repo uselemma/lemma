@@ -103,7 +103,7 @@ Use dotted string keys, not nested objects. `metadata: { "firm.slug": "acme" }` 
   </Tab>
   <Tab title="Python">
     ```python
-    lemma.trace(
+    await lemma.async_trace(
         "support-agent",
         lambda trace: run_agent(user_message, trace),
         input=user_message,

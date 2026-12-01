@@ -1,0 +1,826 @@
+import type {
+  Lemma,
+  SpanHandle,
+  TraceContext,
+  TraceEndOptions,
+  TraceHandle,
+} from "./client";
+import { startBackgroundTrace } from "./client";
+import { describeError } from "./error-message";
+import { scheduleMacrotask } from "./schedule";
+import {
+  addMs,
+  eventMetadata,
+  eventOutput,
+  eventTraceInput,
+  eventUsage,
+  finishReasonError,
+  generationOutcome,
+  errorName,
+  isCallerStop,
+  isV7StepEnd,
+  isV7StepStart,
+  lookupString,
+  type MaybePromise,
+  resolveDurationMs,
+  resolveSystemForMessages,
+  rootTraceInput,
+  type RunEvent,
+  type RunStartEvent,
+  siblingSystem,
+  subtractMs,
+  type TerminalEvent,
+  toolOutput,
+  traceName,
+  v6Input,
+  v6NormalizedMessages,
+  v6ToolOutput,
+  type VercelAIModelCallEndEvent,
+  type VercelAIModelCallStartEvent,
+  type VercelAIStepEndEvent,
+  type VercelAIStepStartEvent,
+  type VercelAIToolExecutionEndEvent,
+  type VercelAIToolExecutionStartEvent,
+  type VercelAIV6FinishEvent,
+  type VercelAIStartEvent,
+  type VercelAIV6StepFinishEvent,
+  type VercelAIV6StepStartEvent,
+  type VercelAIV6ToolCallFinishEvent,
+  type VercelAIIntegrationOptions,
+  withIntegrationAttrs,
+  withSystemMessage,
+} from "./vercel-ai-events";
+
+/**
+ * Trace metadata key set to `true` on a run the caller stopped. A stopped run
+ * keeps its status unset so it doesn't count as an agent failure.
+ */
+export const CANCELLED_METADATA_KEY = "cancelled";
+
+type StoredModelCall = {
+  event: VercelAIModelCallStartEvent;
+  startedAt: Date;
+  handle?: SpanHandle;
+};
+
+type StoredV6Step = {
+  event: VercelAIV6StepStartEvent | VercelAIStartEvent;
+  startedAt: Date;
+  handle?: SpanHandle;
+};
+
+type StoredV7Step = {
+  event: VercelAIStepStartEvent;
+  startedAt: Date;
+  handle: SpanHandle;
+};
+
+type StoredToolExecution = {
+  handle: SpanHandle;
+  startedAt: Date;
+  parentId?: string;
+};
+
+type EndableTrace = {
+  end: (options: TraceEndOptions) => MaybePromise<void>;
+};
+
+/** How a run ended. */
+type RunOutcome =
+  | { kind: "completed"; event: TerminalEvent }
+  | { kind: "failed"; error: unknown }
+  | { kind: "cancelled"; reason: unknown };
+
+type RunState =
+  | { phase: "active" }
+  | {
+      phase: "ending";
+      outcome: RunOutcome;
+      ownedTrace: EndableTrace | undefined;
+      timing: { endedAt: Date; durationMs?: number };
+    }
+  | { phase: "sent"; sending: Promise<void> };
+
+/**
+ * Whether a later outcome replaces the one a run ended with while its
+ * delivery is pending: a failure replaces a completion (the caller's own code
+ * failed after the AI SDK finished) or an earlier failure, and a stop replaces
+ * the failure AI SDK 7 streamText reported to onError before onAbort with the
+ * same reason. Anything after a stop echoes it.
+ */
+function replaces(current: RunOutcome, next: RunOutcome): boolean {
+  if (current.kind === "cancelled") return false;
+  if (next.kind === "failed") return true;
+  return (
+    next.kind === "cancelled" &&
+    current.kind === "failed" &&
+    current.error === next.reason
+  );
+}
+
+/** What a run needs from the integration that owns it. */
+export type RunContext = {
+  options: VercelAIIntegrationOptions;
+  getLemma: () => Lemma | undefined;
+  /** Registers a delivery so the integration's flush() awaits it. */
+  trackPending: (delivery: Promise<void>) => void;
+  /** Called once when delivery starts; the integration forgets the run. */
+  release: () => void;
+  /**
+   * Called with every failure's error and stop's reason this run sees, so a
+   * later fail() with the same value finds this run.
+   */
+  claim: (value: unknown) => void;
+};
+
+/** The trace handle passed in, when it is one this integration ends. */
+export function endableTrace(
+  options: VercelAIIntegrationOptions,
+): (TraceContext & EndableTrace) | undefined {
+  const trace = options.trace as (TraceContext & { end?: unknown }) | undefined;
+  return trace && typeof trace.end === "function"
+    ? (trace as TraceContext & EndableTrace)
+    : undefined;
+}
+
+/**
+ * One AI SDK operation (`generateText`, `streamText` or an agent call) and
+ * the Lemma trace it becomes. A run is `active` until a terminal event, a
+ * stop or a failure settles its outcome, `ending` until its trace is handed
+ * to the client, then `sent`.
+ */
+export class VercelAIRun {
+  private readonly startedAt = new Date();
+  /** The operation's start event; its system prompt backs later steps. */
+  private startEvent: StoredV6Step | undefined;
+  /** AI SDK 7 model call in flight; one at a time per operation. */
+  private openModelCall: StoredModelCall | undefined;
+  private readonly v7Steps = new Map<number, StoredV7Step>();
+  private readonly v6Steps = new Map<number, StoredV6Step>();
+  private readonly generationSpanIdsByToolCallId = new Map<string, string>();
+  private readonly generationHandlesById = new Map<string, SpanHandle>();
+  private readonly toolExecutions = new Map<string, StoredToolExecution>();
+  /** The generation a tool without a known parent nests under. */
+  private latestGenerationId: string | undefined;
+  private managedTrace: TraceHandle | undefined;
+  private recordedV6Step = false;
+  /** The managed trace's metadata object; the cancelled marker goes here. */
+  private runMetadata: Record<string, unknown> | undefined;
+  /** The latest finished step: a stopped run's partial output. */
+  private lastStep: TerminalEvent | undefined;
+  private signal: AbortSignal | undefined;
+  private stopWatchingAbort: (() => void) | undefined;
+  private state: RunState = { phase: "active" };
+
+  constructor(private readonly ctx: RunContext) {}
+
+  get phase(): RunState["phase"] {
+    return this.state.phase;
+  }
+
+  private get options() {
+    return this.ctx.options;
+  }
+
+  /** The caller's trace, or the one this run started. */
+  private get rootTrace(): TraceContext | undefined {
+    return this.options.trace ?? this.managedTrace;
+  }
+
+  start(event: VercelAIStartEvent) {
+    this.watchAbort(event.abortSignal);
+    this.startEvent = { event, startedAt: new Date() };
+    this.resolveTrace(event);
+  }
+
+  stepStart(event: VercelAIStepStartEvent | VercelAIV6StepStartEvent) {
+    if (isV7StepStart(event)) {
+      this.startV7Generation(event);
+      return;
+    }
+    // A repeated start for the same step number adds nothing.
+    if (this.v6Steps.has(event.stepNumber)) return;
+    const stored = this.startV6Generation(event);
+    if (stored) this.v6Steps.set(event.stepNumber, stored);
+  }
+
+  stepEnd(event: VercelAIStepEndEvent | VercelAIV6StepFinishEvent) {
+    this.lastStep = event;
+    if (isV7StepEnd(event)) {
+      this.endV7Generation(event);
+      return;
+    }
+    this.recordedV6Step = true;
+    const stored = this.v6Steps.get(event.stepNumber);
+    this.v6Steps.delete(event.stepNumber);
+    this.recordV6Generation(event, stored);
+  }
+
+  modelCallStart(event: VercelAIModelCallStartEvent) {
+    const trace = this.resolveTrace(event);
+    if (!trace) return;
+    // A step generation, or an earlier model call, already covers this call.
+    if (this.latestGenerationId) {
+      this.openModelCall = { event, startedAt: new Date() };
+      return;
+    }
+
+    const startedAt = new Date();
+    const handle = trace.startGeneration({
+      name: this.generationName({
+        callId: event.callId,
+        provider: event.provider,
+        modelId: event.modelId,
+        content: [],
+        performance: {},
+      }),
+      input: event.messages,
+      metadata: this.options.metadata,
+      attributes: withIntegrationAttrs(),
+      model: event.modelId,
+      startedAt,
+      llmProvider: event.provider,
+      llmInputMessages: event.messages,
+      llmTools: event.tools,
+    });
+
+    this.openModelCall = { event, startedAt, handle };
+    this.latestGenerationId = handle.id;
+    this.trackGeneration(handle);
+  }
+
+  modelCallEnd(event: VercelAIModelCallEndEvent) {
+    const stored = this.openModelCall;
+    this.openModelCall = undefined;
+    if (!stored?.handle) return;
+
+    const endedAt = new Date();
+    const durationMs = resolveDurationMs(
+      stored.startedAt,
+      endedAt,
+      event.performance.responseTimeMs,
+    );
+    stored.handle.end({
+      model: event.modelId,
+      durationMs,
+      endedAt: addMs(stored.startedAt, durationMs),
+      llmProvider: event.provider,
+      usage: eventUsage(event),
+      ...generationOutcome(event),
+    });
+  }
+
+  toolStart(event: VercelAIToolExecutionStartEvent) {
+    const trace = this.resolveTrace();
+    if (!trace) return;
+
+    const parentId = this.resolveToolParentId(event.toolCall.toolCallId);
+    const startedAt = new Date();
+    const handle = trace.startTool({
+      name: this.toolSpanName({
+        ...event,
+        toolExecutionMs: undefined,
+        toolOutput: { type: "tool-result" },
+      }),
+      parentId,
+      input: event.toolCall.input,
+      metadata: this.options.metadata,
+      attributes: withIntegrationAttrs(),
+      startedAt,
+      toolName: event.toolCall.toolName,
+    });
+
+    if (event.toolCall.toolCallId) {
+      this.toolExecutions.set(event.toolCall.toolCallId, {
+        handle,
+        startedAt,
+        parentId,
+      });
+    }
+  }
+
+  /** AI SDK 7 tool end. */
+  toolEnd(event: VercelAIToolExecutionEndEvent) {
+    this.endTool(event, {
+      name: this.toolSpanName(event),
+      reportedMs: event.toolExecutionMs,
+      outcome: toolOutput(event),
+    });
+  }
+
+  /** AI SDK 6 tool end. */
+  v6ToolEnd(event: VercelAIV6ToolCallFinishEvent) {
+    this.endTool(event, {
+      name: this.toolSpanName(event),
+      reportedMs: event.durationMs,
+      outcome: v6ToolOutput(event),
+    });
+  }
+
+  /** AI SDK 6 terminal event. */
+  finish(event: VercelAIV6FinishEvent) {
+    if (this.phase === "active" && !this.recordedV6Step) {
+      // No step events: the start event is the only generation's input.
+      this.recordV6Generation(event, this.startEvent);
+    }
+    this.end(event);
+  }
+
+  /** AI SDK terminal event; one that carries an error fails the run. */
+  end(event: TerminalEvent) {
+    this.settle(
+      event.error != null
+        ? { kind: "failed", error: event.error }
+        : { kind: "completed", event },
+    );
+  }
+
+  /**
+   * The call's abort signal fired: a timeout fails the run, any other reason
+   * is the caller's stop.
+   */
+  abort(reason: unknown) {
+    this.settle(
+      errorName(reason) === "TimeoutError"
+        ? { kind: "failed", error: reason }
+        : { kind: "cancelled", reason },
+    );
+  }
+
+  /** A thrown error: a failure, or a stop when it is the caller's abort. */
+  stop(error: unknown) {
+    this.settle(
+      isCallerStop(error)
+        ? { kind: "cancelled", reason: error }
+        : { kind: "failed", error },
+    );
+  }
+
+  /**
+   * Stop an AI SDK 6 run whose signal was already aborted, which gets no
+   * terminal event.
+   */
+  stopIfAborted() {
+    if (this.phase === "active" && this.signal?.aborted) {
+      this.abort(this.signal.reason);
+    }
+  }
+
+  /** End an unfinished run for shutdown, closing its open spans. */
+  close() {
+    if (this.phase !== "active") return;
+    this.closeOpenSpans({ endedAt: new Date() });
+    this.end({});
+  }
+
+  /** Send the ended run's trace now; resolves at once for an active run. */
+  deliver(): Promise<void> {
+    const { state } = this;
+    if (state.phase === "active") return Promise.resolve();
+    if (state.phase === "sent") return state.sending;
+    if (state.ownedTrace) {
+      this.closeSpansFor(state.outcome, state.timing.endedAt);
+    }
+    this.ctx.release();
+    const sending = Promise.resolve(state.ownedTrace?.end(state.timing));
+    this.state = { phase: "sent", sending };
+    return sending;
+  }
+
+  /**
+   * Record how the run ended. The first outcome ends an active run and
+   * schedules its delivery a macrotask later, so a caller's recordResult()
+   * can still stamp usage on its generations; see replaces() for what may
+   * follow while delivery is pending.
+   */
+  private settle(next: RunOutcome) {
+    if (next.kind === "failed") this.ctx.claim(next.error);
+    if (next.kind === "cancelled") this.ctx.claim(next.reason);
+    const { state } = this;
+    if (state.phase === "sent") return;
+    if (state.phase === "ending") {
+      if (!replaces(state.outcome, next)) return;
+      const replaced = state.outcome;
+      state.outcome = next;
+      this.writeOutcome(next, replaced);
+      return;
+    }
+
+    this.stopWatchingAbort?.();
+    // A handle passed in is ended here; a callback-form context is ended by
+    // its own lemma.trace() callback.
+    const endable = endableTrace(this.options);
+    const terminalEvent = next.kind === "completed" ? next.event : undefined;
+    const ownedTrace: EndableTrace | undefined = this.options.trace
+      ? endable
+      : (this.managedTrace ?? this.startManagedTrace(terminalEvent));
+    const endedAt = new Date();
+    // A trace this run ends closes its open spans at delivery, by the final
+    // outcome; a callback-form context can be sent as soon as its callback
+    // returns, so its spans close now.
+    if (!ownedTrace) this.closeSpansFor(next, endedAt);
+    if (this.rootTrace) {
+      this.applyIdentity(this.rootTrace, eventMetadata(terminalEvent));
+    }
+
+    const durationMs = Math.max(
+      0,
+      endedAt.getTime() - this.startedAt.getTime(),
+    );
+    this.state = {
+      phase: "ending",
+      outcome: next,
+      ownedTrace,
+      // Explicit handles already own startedAt from construction; only pass
+      // durationMs for managed traces started with this run's startedAt.
+      timing: endable ? { endedAt } : { durationMs, endedAt },
+    };
+    this.writeOutcome(next);
+    this.ctx.trackPending(
+      new Promise<void>((resolve) => scheduleMacrotask(resolve)).then(() =>
+        this.deliver(),
+      ),
+    );
+  }
+
+  /**
+   * Write an outcome to the root. Written at once rather than at delivery: a
+   * callback-form context is sent when its callback returns, and a failed
+   * stream never throws there. Output is written only to a trace this run
+   * ends.
+   */
+  private writeOutcome(outcome: RunOutcome, replaced?: RunOutcome) {
+    const root = this.rootTrace;
+    if (!root || this.state.phase !== "ending") return;
+    const owned = this.state.ownedTrace !== undefined;
+    switch (outcome.kind) {
+      case "completed": {
+        const { event } = outcome;
+        const failure = finishReasonError(event);
+        if (failure) root.fail(failure);
+        const output = eventOutput(event);
+        if (owned && output !== undefined) root.output(output);
+        return;
+      }
+      case "failed":
+        root.fail(describeError(outcome.error));
+        root.output(undefined);
+        return;
+      case "cancelled":
+        if (replaced?.kind === "failed") root.fail(undefined);
+        if (owned) root.output(eventOutput(this.lastStep ?? {}));
+        if (this.runMetadata) this.runMetadata[CANCELLED_METADATA_KEY] = true;
+        return;
+    }
+  }
+
+  recordResult(result: unknown): number {
+    return this.rootTrace?.applyGenerationUsage(result) ?? 0;
+  }
+
+  /** AI SDK 6 sends no abort callback, so the run listens to the signal. */
+  private watchAbort(signal: AbortSignal | undefined) {
+    if (!signal) return;
+    this.signal = signal;
+    if (signal.aborted) {
+      // AI SDK 6 still sends this run's start events and then no terminal
+      // one; stop it once they are in.
+      let live = true;
+      scheduleMacrotask(() => {
+        if (live) this.abort(signal.reason);
+      });
+      this.stopWatchingAbort = () => {
+        live = false;
+      };
+      return;
+    }
+    const onAbort = () => this.abort(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    this.stopWatchingAbort = () => signal.removeEventListener("abort", onAbort);
+  }
+
+  /**
+   * A stop or failure ends the spans still open, at the time the run ended
+   * rather than when it is delivered; a completion leaves them.
+   */
+  private closeSpansFor(outcome: RunOutcome, endedAt: Date) {
+    if (outcome.kind === "completed") return;
+    const error =
+      outcome.kind === "failed" ? describeError(outcome.error) : undefined;
+    this.closeOpenSpans({ error, endedAt });
+  }
+
+  /** End spans still open when a run stops early, so none is sent open. */
+  private closeOpenSpans({
+    error,
+    endedAt,
+  }: {
+    error?: string;
+    endedAt: Date;
+  }) {
+    const generations = [
+      ...[...this.v7Steps.values()].map((step) => step.handle),
+      ...[...this.v6Steps.values()].map((step) => step.handle),
+      this.openModelCall?.handle,
+    ];
+    for (const handle of generations) handle?.end({ error, endedAt });
+    for (const tool of this.toolExecutions.values()) {
+      tool.handle.end({ endedAt });
+    }
+  }
+
+  private trackGeneration(handle: SpanHandle) {
+    this.generationHandlesById.set(handle.id, handle);
+  }
+
+  private coverParent(parentId: string | undefined, endedAt: Date) {
+    if (!parentId) return;
+    this.generationHandlesById.get(parentId)?.ensureEndedAt(endedAt);
+  }
+
+  private resolveThreadId(metadata?: Record<string, unknown>) {
+    const key = this.options.threadIdKey ?? "threadId";
+    return lookupString([metadata, this.options.metadata], [key]);
+  }
+
+  private resolveUserId(metadata?: Record<string, unknown>) {
+    const key = this.options.userIdKey ?? "userId";
+    return lookupString([metadata, this.options.metadata], [key]);
+  }
+
+  private applyIdentity(
+    trace: TraceContext,
+    metadata?: Record<string, unknown>,
+  ) {
+    const threadId = this.resolveThreadId(metadata);
+    const userId = this.resolveUserId(metadata);
+    if (threadId) trace.threadId(threadId);
+    if (userId) trace.userId(userId);
+  }
+
+  private generationName(
+    event:
+      | VercelAIModelCallEndEvent
+      | VercelAIV6StepFinishEvent
+      | VercelAIV6FinishEvent,
+  ) {
+    return typeof this.options.generationName === "function"
+      ? this.options.generationName(event)
+      : (this.options.generationName ?? "vercel-ai-generation");
+  }
+
+  private toolSpanName(
+    event: VercelAIToolExecutionEndEvent | VercelAIV6ToolCallFinishEvent,
+  ) {
+    return typeof this.options.toolName === "function"
+      ? this.options.toolName(event)
+      : (this.options.toolName ?? event.toolCall.toolName);
+  }
+
+  /** Start the run's managed trace; undefined when there is no client. */
+  private startManagedTrace(event: RunEvent | undefined, input?: unknown) {
+    const metadata = eventMetadata(event);
+    this.runMetadata = { ...this.options.metadata, ...(metadata ?? {}) };
+    const lemma = this.ctx.getLemma();
+    this.managedTrace = lemma
+      ? startBackgroundTrace(lemma, {
+          name: traceName(this.options.agentName, event),
+          input,
+          metadata: this.runMetadata,
+          threadId: this.resolveThreadId(metadata),
+          userId: this.resolveUserId(metadata),
+          startedAt: this.startedAt,
+        })
+      : undefined;
+    return this.managedTrace;
+  }
+
+  private resolveTrace(event?: RunStartEvent): TraceContext | undefined {
+    // Trailing AI SDK callbacks can arrive once the run has ended; they
+    // attach to its trace.
+    if (this.phase !== "active") return this.rootTrace;
+
+    const metadata = eventMetadata(event);
+    if (this.options.trace) {
+      this.applyIdentity(this.options.trace, metadata);
+      return this.options.trace;
+    }
+    if (!this.managedTrace) {
+      return this.startManagedTrace(
+        event,
+        rootTraceInput(eventTraceInput(event)),
+      );
+    }
+    this.applyIdentity(this.managedTrace, metadata);
+    const rawInput = eventTraceInput(event);
+    if (rawInput !== undefined) {
+      // Keep root input as the latest known current-turn value.
+      this.managedTrace.input(rootTraceInput(rawInput));
+    }
+    return this.managedTrace;
+  }
+
+  private fallbackSystem() {
+    return siblingSystem(this.startEvent?.event);
+  }
+
+  private recordV6Generation(
+    event: VercelAIV6StepFinishEvent | VercelAIV6FinishEvent,
+    stored: StoredV6Step | undefined,
+  ) {
+    const trace = this.resolveTrace(stored?.event);
+    if (!trace) return;
+
+    const startedAt = stored?.startedAt ?? new Date();
+    const endedAt = new Date();
+    const fallbackSystem = this.fallbackSystem();
+    const generation = {
+      name: this.generationName(event),
+      input: stored?.event && v6Input(stored.event, fallbackSystem),
+      metadata: this.options.metadata,
+      attributes: withIntegrationAttrs(),
+      model: event.model.modelId,
+      startedAt,
+      endedAt,
+      durationMs: resolveDurationMs(startedAt, endedAt, undefined),
+      llmProvider: event.model.provider,
+      llmInputMessages: stored?.event
+        ? v6NormalizedMessages(stored.event, fallbackSystem)
+        : undefined,
+      llmTools: stored?.event.tools,
+      usage: eventUsage(event),
+      ...generationOutcome(event),
+    };
+
+    if (stored?.handle) {
+      stored.handle.end(generation);
+      this.latestGenerationId = stored.handle.id;
+      this.trackGeneration(stored.handle);
+      return;
+    }
+
+    const id = crypto.randomUUID();
+    trace.recordGeneration({ id, ...generation });
+    this.latestGenerationId = id;
+  }
+
+  private startV7Generation(event: VercelAIStepStartEvent) {
+    const trace = this.resolveTrace(event);
+    if (!trace) return;
+
+    const startedAt = new Date();
+    const messages = withSystemMessage(
+      resolveSystemForMessages(event, event.messages, this.fallbackSystem()),
+      event.messages,
+    );
+    const handle = trace.startGeneration({
+      name: this.generationName({
+        callId: event.callId,
+        provider: event.provider,
+        modelId: event.modelId,
+        content: [],
+        performance: {},
+      }),
+      input: messages,
+      metadata: this.options.metadata,
+      attributes: withIntegrationAttrs(),
+      model: event.modelId,
+      startedAt,
+      llmProvider: event.provider,
+      llmInputMessages: messages,
+      llmTools: event.tools,
+    });
+
+    this.v7Steps.set(event.stepNumber, { event, startedAt, handle });
+    this.latestGenerationId = handle.id;
+    this.trackGeneration(handle);
+  }
+
+  private startV6Generation(
+    event: VercelAIV6StepStartEvent,
+  ): StoredV6Step | undefined {
+    const trace = this.resolveTrace(event);
+    if (!trace) return undefined;
+    const startedAt = new Date();
+    const fallbackSystem = this.fallbackSystem();
+    const handle = trace.startGeneration({
+      name: this.generationName({
+        stepNumber: event.stepNumber,
+        model: event.model,
+      }),
+      input: v6Input(event, fallbackSystem),
+      metadata: this.options.metadata,
+      attributes: withIntegrationAttrs(),
+      model: event.model.modelId,
+      startedAt,
+      llmProvider: event.model.provider,
+      llmInputMessages: v6NormalizedMessages(event, fallbackSystem),
+      llmTools: event.tools,
+    });
+
+    this.latestGenerationId = handle.id;
+    this.trackGeneration(handle);
+    return { event, startedAt, handle };
+  }
+
+  private endV7Generation(event: VercelAIStepEndEvent) {
+    const stored = this.v7Steps.get(event.stepNumber);
+    this.v7Steps.delete(event.stepNumber);
+    // The second delivery of a step (onStepEnd, then onStepFinish) ends here.
+    if (!stored) return;
+
+    const endedAt = new Date();
+    const durationMs = resolveDurationMs(
+      stored.startedAt,
+      endedAt,
+      event.performance?.stepTimeMs ?? event.performance?.responseTimeMs,
+    );
+    for (const toolCall of event.toolCalls ?? []) {
+      if (toolCall.toolCallId) {
+        this.generationSpanIdsByToolCallId.set(
+          toolCall.toolCallId,
+          stored.handle.id,
+        );
+      }
+    }
+
+    stored.handle.end({
+      model: event.model.modelId,
+      durationMs,
+      endedAt: addMs(stored.startedAt, durationMs),
+      llmProvider: event.model.provider,
+      usage: eventUsage(event),
+      ...generationOutcome(event),
+    });
+  }
+
+  private resolveToolParentId(toolCallId?: string) {
+    return (
+      (toolCallId && this.generationSpanIdsByToolCallId.get(toolCallId)) ||
+      this.latestGenerationId
+    );
+  }
+
+  private endTool(
+    event: {
+      toolCall: { toolCallId?: string; toolName: string; input?: unknown };
+    },
+    {
+      name,
+      reportedMs,
+      outcome,
+    }: {
+      name: string;
+      reportedMs: number | undefined;
+      outcome: { output?: unknown } | { error: unknown; status: "ERROR" };
+    },
+  ) {
+    const trace = this.resolveTrace();
+    if (!trace) return;
+
+    const { toolCallId, toolName } = event.toolCall;
+    const storedTool = toolCallId
+      ? this.toolExecutions.get(toolCallId)
+      : undefined;
+    if (toolCallId) this.toolExecutions.delete(toolCallId);
+
+    if (storedTool) {
+      const endedAt = addMs(storedTool.startedAt, reportedMs);
+      const durationMs = resolveDurationMs(
+        storedTool.startedAt,
+        endedAt,
+        reportedMs,
+      );
+      const toolEndedAt = addMs(storedTool.startedAt, durationMs);
+      storedTool.handle.end({
+        durationMs,
+        endedAt: toolEndedAt,
+        toolName,
+        ...outcome,
+      });
+      this.coverParent(storedTool.parentId, toolEndedAt);
+      return;
+    }
+
+    const endedAt = new Date();
+    const durationMs = resolveDurationMs(
+      subtractMs(endedAt, reportedMs),
+      endedAt,
+      reportedMs,
+    );
+    const parentId = this.resolveToolParentId(toolCallId);
+    trace.recordTool({
+      name,
+      parentId,
+      toolName,
+      input: event.toolCall.input,
+      metadata: this.options.metadata,
+      attributes: withIntegrationAttrs(),
+      durationMs,
+      startedAt: subtractMs(endedAt, durationMs),
+      endedAt,
+      ...outcome,
+    });
+    this.coverParent(parentId, endedAt);
+  }
+}
