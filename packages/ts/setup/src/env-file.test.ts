@@ -30,7 +30,7 @@ import {
   type EnvTarget,
 } from "./env-file.js";
 import { shellWord } from "./shell.js";
-import { REVOKE_ADVICE } from "./testing/setup-run.js";
+import { REVOKE_ADVICE, revokeAdvice } from "./testing/setup-run.js";
 import { posix, temporaryDirectories } from "./testing/temp.js";
 
 const tempDir = temporaryDirectories("lemma-setup-env-");
@@ -62,9 +62,9 @@ function gitAlways(code: number | null): RunCommand {
 /** `git ls-files --error-unmatch` exits 1 for a file git does not track. */
 const UNTRACKED = gitAnswering(1);
 
-/** The advice for a `.env` git tracks in `directory`. */
-function untrackAdvice(directory: string): string {
-  return `Add .env to .gitignore and run \`(cd ${shellWord(directory)} && git rm --cached .env)\` so git stops tracking it, before the new key goes into it.`;
+/** The advice for an env file git tracks in `directory`. */
+function untrackAdvice(directory: string, file = ".env"): string {
+  return `Add ${file} to .gitignore and run \`(cd ${shellWord(directory)} && git rm --cached ${file})\` so git stops tracking it, before the new key goes into it.`;
 }
 
 function fallbackPath(directory: string): string {
@@ -251,17 +251,15 @@ describe("planning the ingest key", () => {
       gitAlways(0),
     );
     expect(plannedEnvNote(target, PRODUCTION)).toBe(
-      `.dev.vars: ${devVars} is tracked by git, so setup does not write it. After approval, setup saves LEMMA_API_KEY and LEMMA_PROJECT_ID to ${fallbackPath(directory)} (readable only by you) instead. Add .dev.vars to .gitignore and run \`(cd ${shellWord(directory)} && git rm --cached .dev.vars)\` so git stops tracking it, before the new key goes into it.`,
+      `.dev.vars: ${devVars} is tracked by git, so setup does not write it. After approval, setup saves LEMMA_API_KEY and LEMMA_PROJECT_ID to ${fallbackPath(directory)} (readable only by you) instead. ${untrackAdvice(directory, ".dev.vars")}`,
     );
     await writeFile(devVars, "LEMMA_API_KEY=lemma_sk_old\n");
-    const holding = await planEnvTarget(
-      devVars,
-      fallbackPath(directory),
-      gitAlways(0),
-    );
-    expect(holding.kind === "private" && holding.advice).toMatch(
-      / revoke the LEMMA_API_KEY already in \.dev\.vars, in case it was pushed\.$/,
-    );
+    await expect(
+      planEnvTarget(devVars, fallbackPath(directory), gitAlways(0)),
+    ).resolves.toMatchObject({
+      kind: "private",
+      advice: `${untrackAdvice(directory, ".dev.vars")} ${revokeAdvice(".dev.vars")}`,
+    });
   });
 
   it("plans .env as the target outside a work tree, or without git", async () => {

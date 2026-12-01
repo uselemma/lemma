@@ -185,9 +185,12 @@ export async function rejection(
   return error as SetupError;
 }
 
-/** The line setup adds when a `.env` git tracks already holds a key. */
-export const REVOKE_ADVICE =
-  "In your organization settings, under Developer → API keys, revoke the LEMMA_API_KEY already in .env, in case it was pushed.";
+/** The line setup adds when an env file git tracks already holds a key. */
+export function revokeAdvice(file = ".env"): string {
+  return `In your organization settings, under Developer → API keys, revoke the LEMMA_API_KEY already in ${file}, in case it was pushed.`;
+}
+
+export const REVOKE_ADVICE = revokeAdvice();
 
 export function printed(run: SetupRun): string {
   return run.lines.join("\n");
