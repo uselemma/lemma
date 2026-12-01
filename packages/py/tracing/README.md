@@ -402,6 +402,11 @@ Inputs, outputs, metadata, and attributes are sent as JSON:
   UTF-8
 - `NaN`, `inf`, and `-inf` are sent as `null`, as `JSON.stringify` does
 - any other object JSON can't represent is sent as `str(value)`
+- a string longer than 65,536 characters (code points), at any depth, keeps
+  its first 65,536 and ends with `…[truncated N chars]`, where `N` is how many
+  were cut, so one huge field can't push a trace past ingest's size limit. An
+  attribute sent as encoded JSON, such as `llm.tools`, is a string too: when
+  it's longer than the cap, it's cut as text and no longer parses as JSON
 - a value that can't be encoded at all, such as a reference cycle, an object
   whose `str()` raises, or a pydantic model whose field serializer raises, is
   sent as `"[unserializable: <type>]"`, and the rest of the trace is kept
@@ -475,7 +480,8 @@ markers in place, scrubbing only `preview` text if needed):
 `max_payload_bytes` replaces the largest `input` / `output` / `error` fields
 and oversized `metadata` / `attributes` values with an explicit marker
 (`__lemma_truncated__`, `kind`, `original_bytes`, plus `preview` or
-`item_count` / `key_count`). Structural keys are never replaced.
+`item_count` / `key_count`). `original_bytes` is the field's encoded size,
+after the string cap. Structural keys are never replaced.
 
 `deduplicate_span_content=True` replaces a span `input` that is
 byte-identical to its parent's `input` with
