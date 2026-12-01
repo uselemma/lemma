@@ -911,7 +911,8 @@ describe("langChain", () => {
 
     h.handleChainStart({ name: "ok-agent" }, "hi", "chain-1");
     h.handleChainStart({ name: "failing-agent" }, "hi", "chain-2");
-    // LangChain runs these inline, so they must not return a promise to await.
+    // LangChain awaits these inline, so they must not wait on delivery;
+    // returning undefined keeps that checkable.
     expect(h.handleChainEnd("done", "chain-1")).toBeUndefined();
     expect(h.handleChainError(new Error("boom"), "chain-2")).toBeUndefined();
 
@@ -920,6 +921,24 @@ describe("langChain", () => {
     ingest.open();
     await flushing;
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("an overlapping shutdown waits for a send another shutdown started", async () => {
+    const ingest = gate();
+    const fetchMock = vi.fn(async () => {
+      await ingest.opened;
+      return new Response("{}", { status: 201 });
+    });
+    const h = handler(fetchMock);
+
+    h.handleChainStart({ name: "open" }, "hi", "chain-1");
+    const first = h.shutdown();
+    const second = h.shutdown();
+    expect(await settlesWithin(second, 50)).toBe(false);
+
+    ingest.open();
+    await Promise.all([first, second]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
   });
 
   it("keeps a trace whose root reuses the run id of a trace not yet sent", async () => {

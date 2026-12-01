@@ -954,9 +954,12 @@ export class LemmaLangChainCallbackHandler {
 
     if (stored.rootError) stored.handle.fail(stored.rootError);
     const output = stored.rootError ? undefined : stored.rootOutput;
-    await stored.handle.end(
+    // Tracked so a flush or shutdown that overlaps this one waits for it.
+    const sent = stored.handle.end(
       output === undefined ? timing : { output, ...timing },
     );
+    this.trackPending(sent);
+    await sent;
   }
 
   /**
