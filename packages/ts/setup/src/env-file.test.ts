@@ -29,8 +29,11 @@ import {
   type AppEnv,
   type EnvTarget,
 } from "./env-file.js";
-import { shellWord } from "./shell.js";
-import { REVOKE_ADVICE, revokeAdvice } from "./testing/setup-run.js";
+import {
+  REVOKE_ADVICE,
+  revokeAdvice,
+  untrackAdvice,
+} from "./testing/setup-run.js";
 import { posix, temporaryDirectories } from "./testing/temp.js";
 
 const tempDir = temporaryDirectories("lemma-setup-env-");
@@ -61,11 +64,6 @@ function gitAlways(code: number | null): RunCommand {
 
 /** `git ls-files --error-unmatch` exits 1 for a file git does not track. */
 const UNTRACKED = gitAnswering(1);
-
-/** The advice for an env file git tracks in `directory`. */
-function untrackAdvice(directory: string, file = ".env"): string {
-  return `Add ${file} to .gitignore and run \`(cd ${shellWord(directory)} && git rm --cached ${file})\` so git stops tracking it, before the new key goes into it.`;
-}
 
 function fallbackPath(directory: string): string {
   return join(directory, "saved", "keys.env");

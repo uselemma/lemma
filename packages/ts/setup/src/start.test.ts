@@ -21,6 +21,7 @@ import {
   INGEST_KEY,
   printed,
   REVOKE_ADVICE,
+  untrackAdvice,
   PROJECT_ID,
   rejection,
   runsAsRoot,
@@ -111,7 +112,7 @@ describe("start", () => {
     await run.start();
     const saved = setupPaths(run.home, run.app).savedKeys;
     const reason = `${join(run.app, ".env")} is tracked by git, so setup does not write it`;
-    const advice = `Add .env to .gitignore and run \`(cd ${shellWord(run.app)} && git rm --cached .env)\` so git stops tracking it, before the new key goes into it.`;
+    const advice = untrackAdvice(run.app);
     expect(printed(run)).toContain(
       `.env: ${reason}. After approval, setup saves LEMMA_API_KEY and LEMMA_PROJECT_ID to ${saved} (readable only by you) instead. ${advice}`,
     );
