@@ -19,7 +19,7 @@ export function span(
   };
 }
 
-/** Export one Mastra event; a root span end also flushes its delivery. */
+/** Export one Mastra event; an event on a root span also flushes delivery. */
 export async function emit(
   exporter: LemmaMastraExporter,
   type: MastraTracingEvent["type"],
