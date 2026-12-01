@@ -1,4 +1,4 @@
-import { createServer } from "node:http";
+import { createServer, get } from "node:http";
 import { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import {
@@ -19,6 +19,18 @@ describe("test network guard", () => {
       fetch("https://api.uselemma.ai/traces/ingest", { method: "POST" }),
     ).rejects.toThrow(
       'Blocked a network request to https://api.uselemma.ai/traces/ingest in test "test network guard > rejects a request to the Lemma API and names the test"',
+    );
+    expect(takeBlockedRequests()).toHaveLength(1);
+  });
+
+  it("blocks a socket to a non-local host opened outside fetch", async () => {
+    // 203.0.113.0/24 is reserved for documentation and never routed.
+    const error = await new Promise<Error>((resolve) => {
+      get("http://203.0.113.1:81/").on("error", resolve);
+    });
+
+    expect(error.message).toBe(
+      'Blocked a connection to 203.0.113.1:81 in test "test network guard > blocks a socket to a non-local host opened outside fetch". Tests may only reach localhost: stub fetch, or give the client a local baseUrl.',
     );
     expect(takeBlockedRequests()).toHaveLength(1);
   });

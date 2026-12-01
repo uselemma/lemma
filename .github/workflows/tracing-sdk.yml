@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/tracing-sdk.yml"
+      - "test-support/**"
       - "packages/ts/tracing/**"
       - "packages/py/tracing/**"
       - "packages/go/**"
@@ -17,6 +18,7 @@ on:
       - main
     paths:
       - ".github/workflows/tracing-sdk.yml"
+      - "test-support/**"
       - "packages/ts/tracing/**"
       - "packages/py/tracing/**"
       - "packages/go/**"

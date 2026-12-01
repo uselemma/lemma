@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import http.server
-import os
 import threading
 import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 
 import pytest
+from network_guard import TEST_LEMMA_BASE_URL
 
 from uselemma_tracing.client import Lemma, TraceContext
 
@@ -57,7 +57,7 @@ def test_gives_a_client_without_base_url_the_test_base_url_and_blocks_it(network
     blocked = network_guard.take()
     assert len(blocked) == 1
     assert blocked[0].startswith(
-        f"Blocked a request to the test base URL {os.environ['LEMMA_BASE_URL']}"
+        f"Blocked a request to the test base URL {TEST_LEMMA_BASE_URL} in test "
     )
 
 
