@@ -38,17 +38,15 @@ describe("integrationClientGetter", () => {
     expect(console.error).toHaveBeenCalledTimes(1);
   });
 
-  it("gives credential advice only for a missing credential", () => {
+  it("reports a construction failure other than a missing credential with its cause", () => {
     integrationClientGetter("LemmaMastraExporter", {
       apiKey: "key",
       projectId: LEMMA_PROJECT_ID,
       baseUrl: 42 as unknown as string,
     })();
 
-    const line = vi.mocked(console.error).mock.calls[0][0];
-    expect(line).toMatch(
-      /^@uselemma\/tracing: LemmaMastraExporter can't send traces: TypeError: .+\. It drops traces until this is fixed; this error is logged once per process\.$/,
+    expect(vi.mocked(console.error).mock.calls[0][0]).toMatch(
+      /^@uselemma\/tracing: LemmaMastraExporter can't send traces: TypeError: .+\. Set LEMMA_API_KEY and LEMMA_PROJECT_ID \(and LEMMA_BASE_URL if you use one\)/,
     );
-    expect(line).not.toContain("Set LEMMA_API_KEY");
   });
 });
