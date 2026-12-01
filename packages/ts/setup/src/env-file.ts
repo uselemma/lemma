@@ -186,12 +186,17 @@ function existingIngestKey(
     : { kind: "unusable" };
 }
 
-/** Why setup does not write `.env`; each reads after the path. */
-type NotWrittenWhy = NotEditableWhy | "is tracked by git";
+/**
+ * Why setup does not write `.env`; `why` reads after the path. A tracked
+ * file that assigns `LEMMA_API_KEY` may have pushed that key already.
+ */
+type NotWritten =
+  | { why: NotEditableWhy }
+  | { why: "is tracked by git"; holdsKey: boolean };
 
 /** `.env` as setup sees it: a file it may write (or create), or not. */
 type EnvFile =
-  | { kind: "not-editable"; why: NotWrittenWhy }
+  | ({ kind: "not-editable" } & NotWritten)
   | { kind: "editable"; contents: string | null; mode: number | null };
 
 /**
@@ -202,26 +207,37 @@ async function readEnvFile(path: string, run: RunCommand): Promise<EnvFile> {
   const state = await inspectFile(path);
   if (state.kind === "not-editable") return state;
   if ((await isGitTracked(path, run)) === true) {
-    return { kind: "not-editable", why: "is tracked by git" };
+    const assignments = parseEnvAssignments(
+      state.kind === "file" ? state.contents : "",
+    );
+    return {
+      kind: "not-editable",
+      why: "is tracked by git",
+      holdsKey: (assignments.get(API_KEY_VARIABLE) ?? []).some(
+        (value) => value.trim() !== "",
+      ),
+    };
   }
   return state.kind === "missing"
     ? { kind: "editable", contents: null, mode: null }
     : { kind: "editable", contents: state.contents, mode: state.mode };
 }
 
-function notWrittenReason(path: string, why: NotWrittenWhy): string {
+function notWrittenReason(path: string, why: NotWritten["why"]): string {
   return `${path} ${why}, so setup does not write it`;
 }
 
 /**
  * What to do before a key goes into `.env`, said with each line about the
  * private file: `git rm --cached` untracks a file, `.gitignore` alone never
- * does.
+ * does, and neither removes a key already in git history.
  */
-function notWrittenAdvice(path: string, why: NotWrittenWhy): string | null {
-  return why === "is tracked by git"
-    ? `Add .env to .gitignore and run \`${shownCommandIn(dirname(path), "git", ["rm", "--cached", ".env"])}\` so git stops tracking it, before a key goes into it.`
-    : null;
+function notWrittenAdvice(path: string, file: NotWritten): string | null {
+  if (file.why !== "is tracked by git") return null;
+  const untrack = `Add .env to .gitignore and run \`${shownCommandIn(dirname(path), "git", ["rm", "--cached", ".env"])}\` so git stops tracking it, before a key goes into it.`;
+  return file.holdsKey
+    ? `${untrack} Revoke the ${API_KEY_VARIABLE} it holds under Developer → API keys in your organization settings, in case it was pushed.`
+    : untrack;
 }
 
 /**
@@ -275,7 +291,7 @@ export async function planEnvTarget(
     return {
       kind: "private",
       reason: notWrittenReason(path, file.why),
-      advice: notWrittenAdvice(path, file.why),
+      advice: notWrittenAdvice(path, file),
       existing: { kind: "none" },
       assignments: new Map(),
       fallbackPath,
@@ -345,7 +361,7 @@ async function upsertEnvFile(
       return {
         written: false,
         reason: notWrittenReason(path, file.why),
-        advice: notWrittenAdvice(path, file.why),
+        advice: notWrittenAdvice(path, file),
       };
     }
     const assignments = parseEnvAssignments(file.contents ?? "");

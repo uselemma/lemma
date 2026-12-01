@@ -125,6 +125,8 @@ describe("start", () => {
       `.env: ${reason}. LEMMA_API_KEY and LEMMA_PROJECT_ID are in ${saved} (readable only by you); copy them where the app loads its environment, then delete that file. ${advice}`,
     );
     expect(printed(run)).not.toContain("Warning: git does not ignore .env");
+    // This .env holds no key, so there is none to revoke.
+    expect(printed(run)).not.toContain("Revoke");
     expect(printed(run)).toContain("Lemma setup finished.");
     expect(printed(run)).not.toContain(INGEST_KEY);
   });

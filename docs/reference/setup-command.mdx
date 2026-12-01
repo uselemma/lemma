@@ -67,6 +67,8 @@ The key is named for the coding agent and the day, for example `Setup: Claude Co
 
 If git neither tracks nor ignores `.env`, the command prints a warning. Add `.env` to `.gitignore` before you commit. A `.env` that git already tracks stays in every commit whatever `.gitignore` says, so setup saves the values to the private file instead and tells you to add `.env` to `.gitignore` and run `git rm --cached .env`. Once you commit that, pulling the commit deletes `.env` from each teammate’s working copy. To keep `.env` tracked, copy the values into a gitignored file your app loads, such as `.env.local` for Next.js.
 
+Untracking `.env` doesn’t remove a key already in git history. When the tracked `.env` holds a `LEMMA_API_KEY`, setup also tells you to revoke that key under **Developer → API keys** in your organization settings, in case it was pushed.
+
 Lemma returns the new key once, so `wait` never drops it. When `.env` can’t take the ingest key although neither `start` nor `wait` found anything wrong before polling, `wait` saves `LEMMA_API_KEY` and `LEMMA_PROJECT_ID`, with `LEMMA_BASE_URL` for an API other than production, to that private file, says where, finishes the other steps, and exits with `1`. Copy the values where the app loads its environment, then delete that file. When `wait` can’t set `LEMMA_BASE_URL` beside a key Lemma kept, or can’t remove a leftover one on a production setup, it says what to change by hand and exits with `1`.
 
 ## Where the lemma server goes for each coding agent
