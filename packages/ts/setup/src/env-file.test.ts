@@ -319,9 +319,10 @@ describe("placing the ingest key", () => {
     },
   );
 
-  it("does not place the key when git starts tracking .env after planning", async () => {
+  it("does not place the key when git starts tracking .env after planning, and says how to untrack it", async () => {
     const directory = await tempDir();
     const target = await envFileTarget(directory);
+    const env = join(directory, ".env");
     const placement = await placeIngestKey({
       target,
       projectId: PROJECT_ID,
@@ -329,11 +330,23 @@ describe("placing the ingest key", () => {
       appEnv: PRODUCTION,
       run: gitAlways(0),
     });
-    expect(placement.placed).toBe(false);
-    expect(!placement.placed && placement.reason).toContain(
-      "is tracked by git, so setup does not write it",
-    );
-    await expect(stat(join(directory, ".env"))).rejects.toThrow();
+    const advice = `Add .env to .gitignore and run \`(cd ${shellWord(directory)} && git rm --cached .env)\` so git stops tracking it, before a key goes into it.`;
+    expect(placement).toEqual({
+      placed: false,
+      reason: `${env} is tracked by git, so setup does not write it`,
+      advice,
+    });
+    await expect(stat(env)).rejects.toThrow();
+    if (placement.placed) return;
+    const saved = await saveIngestKeyPrivately({
+      fallbackPath: fallbackPath(directory),
+      projectId: PROJECT_ID,
+      apiKey: KEY,
+      appEnv: PRODUCTION,
+      reason: placement.reason,
+      advice: placement.advice,
+    });
+    expect(saved.lines[0]?.endsWith(advice)).toBe(true);
   });
 
   it("keeps a key in production without writing .env, adding the git warning only for .env itself", async () => {
