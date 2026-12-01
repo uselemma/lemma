@@ -1,16 +1,25 @@
 """Encode trace content as JSON that ingest accepts.
 
 Ingest parses the body with ``JSON.parse``, so a non-finite float is sent as
-``null``, as ``JSON.stringify`` does. A value that can't be encoded, such as a
-reference cycle or an object whose ``str()`` raises, becomes a placeholder in
-its own field, so one bad value never drops the trace.
+``null``, as ``JSON.stringify`` does. An object with fields (a pydantic model,
+a dataclass, a LangChain message or document) is sent as those fields, the
+way ``JSON.stringify`` sends a JavaScript object, and any other object as its
+``str()``. A value that can't be encoded, such as a reference cycle or an
+object whose ``str()`` raises, becomes a placeholder in its own field, so one
+bad value never drops the trace.
 """
 
 from __future__ import annotations
 
+import base64
+import dataclasses
+import datetime
 import json
 import math
+import sys
 from typing import Any
+
+_BYTES_MARKER_KEY = "__lemma_bytes__"
 
 
 def dumps_json(
@@ -40,7 +49,63 @@ def dumps_json(
 
 def _encode_object(value: Any) -> Any:
     """What a value that isn't a JSON type is sent as."""
+    if _is_instance(value, "langchain_core.messages.base", "BaseMessage"):
+        return _langchain_message(value)
+    if _is_instance(value, "langchain_core.documents.base", "Document"):
+        return _langchain_document(value)
+    if callable(getattr(type(value), "model_dump", None)):  # pydantic v2
+        try:
+            return value.model_dump(mode="json", warnings=False)
+        except Exception:
+            # A field pydantic can't write as JSON: its Python value is
+            # encoded here instead.
+            return value.model_dump(warnings=False)
+    if hasattr(type(value), "__fields__") and callable(getattr(value, "dict", None)):
+        return value.dict()  # pydantic v1
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        # Shallow, unlike ``asdict``, which deep-copies every field value.
+        return {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
+    if isinstance(value, (datetime.date, datetime.time)):
+        return value.isoformat()
+    if isinstance(value, (set, frozenset)):
+        return list(value)
+    if isinstance(value, (bytes, bytearray)):
+        return _bytes(value)
     return str(value)
+
+
+def _is_instance(value: Any, module: str, class_name: str) -> bool:
+    # Looked up in ``sys.modules``: an instance exists only once its module is
+    # imported, so this never imports an optional framework.
+    cls = getattr(sys.modules.get(module), class_name, None)
+    return cls is not None and isinstance(value, cls)
+
+
+def _langchain_message(message: Any) -> dict[str, Any]:
+    """The ``{role, content, ...}`` shape generation spans already use."""
+    from .langchain import normalize_message
+
+    encoded = normalize_message(message)
+    if getattr(message, "id", None):
+        encoded["id"] = message.id
+    return encoded
+
+
+def _langchain_document(document: Any) -> dict[str, Any]:
+    encoded = {"page_content": document.page_content, "metadata": document.metadata}
+    if getattr(document, "id", None):
+        encoded["id"] = document.id
+    return encoded
+
+
+def _bytes(value: bytes | bytearray) -> Any:
+    try:
+        return value.decode("utf-8")
+    except UnicodeDecodeError:
+        return {
+            _BYTES_MARKER_KEY: True,
+            "base64": base64.b64encode(value).decode("ascii"),
+        }
 
 
 def _placeholder(value: Any) -> str:
