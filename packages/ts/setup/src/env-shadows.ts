@@ -48,7 +48,7 @@ async function shadowOf(
   input: { appDir: string; env: NodeJS.ProcessEnv; appEnv: AppEnv },
 ): Promise<Shadow | null> {
   let assignments: ReadonlyMap<string, readonly string[]>;
-  if (source.kind === "file") {
+  if (source.kind !== "environment") {
     const contents = await readFileFollowingSymlinks(
       join(input.appDir, source.file),
     );
@@ -89,6 +89,8 @@ export function shadowNote(shadow: Shadow): string {
     case "environment":
       return `Warning: ${variables} ${one ? "is" : "are"} already set in the environment setup runs in. ${shadow.keeps}, so an app started from this shell would keep those values. Run the app without ${one ? "it" : "them"}, and remove the ${one ? "export where it is" : "exports where they are"} set.`;
     case "file":
-      return `Warning: ${shadow.file} also sets ${variables}. ${shadow.environment === undefined ? "The app's dev server loads it" : `With \`--env ${shadow.environment}\`, wrangler loads it`} ahead of .env, so the app would keep those values. Remove ${variables} from ${shadow.file}.`;
+      return `Warning: ${shadow.file} also sets ${variables}. The app's dev server loads it ahead of .env, so the app would keep those values. Remove ${variables} from ${shadow.file}.`;
+    case "environment-file":
+      return `Warning: ${shadow.file} also sets ${variables}. For environment ${shadow.environment} (\`--env ${shadow.environment}\` or \`CLOUDFLARE_ENV=${shadow.environment}\`), wrangler loads it ahead of .env, so the Worker would keep those values. Remove ${variables} from ${shadow.file}.`;
   }
 }

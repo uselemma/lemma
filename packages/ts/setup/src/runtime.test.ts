@@ -76,7 +76,7 @@ describe("the app's runtime", () => {
         notes: [CREATE_NOTE],
       });
       expect(deployStep(runtime, [...VARIABLES, "LEMMA_BASE_URL"])).toBe(
-        "To give the deployed Worker these values, run `npx wrangler secret put LEMMA_API_KEY`, `npx wrangler secret put LEMMA_PROJECT_ID`, and `npx wrangler secret put LEMMA_BASE_URL` in this directory, and enter each value when wrangler prompts for it. Each command deploys the change at once; with gradual deployments, use `npx wrangler versions secret put`. For a named Wrangler environment, add `--env <name>` to each.",
+        "To give the deployed Worker these values, run `npx wrangler secret put LEMMA_API_KEY`, `npx wrangler secret put LEMMA_PROJECT_ID`, and `npx wrangler secret put LEMMA_BASE_URL` in this directory, and enter each value when wrangler prompts for it. Each command deploys the change at once; with gradual deployments, use `npx wrangler versions secret put`, then deploy the version with `npx wrangler versions deploy`. For a named Wrangler environment, add `--env <name>` to each.",
       );
     },
   );
@@ -202,7 +202,7 @@ describe("the app's runtime", () => {
         envFile: ".dev.vars",
         overriding: [],
         notes: [
-          ".dev.vars: with CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false, the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads no .env file, so setup uses .dev.vars.",
+          ".dev.vars: with CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false, the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) loads no .env file into the Worker, so setup uses .dev.vars.",
         ],
       });
     },
@@ -228,6 +228,52 @@ describe("the app's runtime", () => {
     });
   });
 
+  it("lets an empty shell setting fall through to the app's .env", async () => {
+    await expect(
+      runtimeOf(
+        await appWith({
+          "wrangler.toml": "",
+          ".env": "CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false\n",
+        }),
+        { CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "" },
+      ),
+    ).resolves.toMatchObject({ envFile: ".dev.vars" });
+  });
+
+  it("reads named environments from wrangler.jsonc, and none for .dev.vars or a Pages project", async () => {
+    const jsonc = await runtimeOf(
+      await appWith({
+        "wrangler.jsonc": '{ "env": { "staging": {}, }, }\n',
+        ".env": "OTHER=1\n",
+      }),
+    );
+    expect(jsonc.overriding).toEqual([
+      ENV_LOCAL,
+      {
+        kind: "environment-file",
+        file: ".env.staging.local",
+        environment: "staging",
+      },
+      { kind: "environment-file", file: ".env.staging", environment: "staging" },
+    ]);
+    const devVars = await runtimeOf(
+      await appWith({
+        "wrangler.toml": "[env.staging]\n",
+        ".env": "OTHER=1\n",
+        ".dev.vars": "OTHER=1\n",
+      }),
+    );
+    expect(devVars.overriding).toEqual([]);
+    const pages = await runtimeOf(
+      await appWith({
+        "wrangler.toml":
+          'pages_build_output_dir = "dist"\n[env.preview]\n[env.production]\n',
+        ".env": "OTHER=1\n",
+      }),
+    );
+    expect(pages.overriding).toEqual([ENV_LOCAL]);
+  });
+
   it("checks each named environment's .env files for a Worker on .env", async () => {
     const runtime = await runtimeOf(
       await appWith({
@@ -237,8 +283,12 @@ describe("the app's runtime", () => {
     );
     expect(runtime.overriding).toEqual([
       ENV_LOCAL,
-      { kind: "file", file: ".env.staging.local", environment: "staging" },
-      { kind: "file", file: ".env.staging", environment: "staging" },
+      {
+        kind: "environment-file",
+        file: ".env.staging.local",
+        environment: "staging",
+      },
+      { kind: "environment-file", file: ".env.staging", environment: "staging" },
     ]);
   });
 
