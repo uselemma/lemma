@@ -102,6 +102,22 @@ type RunState =
   | { phase: "sent"; sending: Promise<void> };
 
 /**
+ * How the call's abort signal ends a run: a timeout fails it, any other
+ * reason is the caller's stop.
+ */
+function signalOutcome(reason: unknown): RunOutcome {
+  return errorName(reason) === "TimeoutError"
+    ? { kind: "failed", error: reason }
+    : { kind: "cancelled", reason };
+}
+
+/** The failure's error or the stop's reason, which fail() may repeat. */
+function outcomeValue(outcome: RunOutcome): unknown {
+  if (outcome.kind === "failed") return outcome.error;
+  return outcome.kind === "cancelled" ? outcome.reason : undefined;
+}
+
+/**
  * Whether a later outcome replaces the one a run ended with while its
  * delivery is pending: a failure replaces a completion (the caller's own code
  * failed after the AI SDK finished) or an earlier failure, and a stop replaces
@@ -187,8 +203,9 @@ export class VercelAIRun {
     return this.options.trace ?? this.managedTrace;
   }
 
-  start(event: VercelAIStartEvent) {
-    this.watchAbort(event.abortSignal);
+  /** `signal` is the call's, from withAbortSignal(); AI SDK 6 sends its own. */
+  start(event: VercelAIStartEvent, signal?: AbortSignal) {
+    this.watchAbort(event.abortSignal ?? signal);
     this.startEvent = { event, startedAt: new Date() };
     this.resolveTrace(event);
   }
@@ -335,16 +352,9 @@ export class VercelAIRun {
     );
   }
 
-  /**
-   * The call's abort signal fired: a timeout fails the run, any other reason
-   * is the caller's stop.
-   */
+  /** The call's abort signal fired. */
   abort(reason: unknown) {
-    this.settle(
-      errorName(reason) === "TimeoutError"
-        ? { kind: "failed", error: reason }
-        : { kind: "cancelled", reason },
-    );
+    this.settle(signalOutcome(reason));
   }
 
   /** A thrown error: a failure, or a stop when it is the caller's abort. */
@@ -393,10 +403,12 @@ export class VercelAIRun {
    * can still stamp usage on its generations; see replaces() for what may
    * follow while delivery is pending.
    */
-  private settle(next: RunOutcome) {
-    if (next.kind === "failed") this.ctx.claim(next.error);
-    if (next.kind === "cancelled") this.ctx.claim(next.reason);
+  private settle(reported: RunOutcome) {
     const { state } = this;
+    const next = state.phase === "active" ? this.bySignal(reported) : reported;
+    // Claimed last, the reported value is the one a caller's catch repeats.
+    this.ctx.claim(outcomeValue(next));
+    this.ctx.claim(outcomeValue(reported));
     if (state.phase === "sent") return;
     if (state.phase === "ending") {
       if (!replaces(state.outcome, next)) return;
@@ -478,13 +490,17 @@ export class VercelAIRun {
     return this.rootTrace?.applyGenerationUsage(result) ?? 0;
   }
 
-  /** AI SDK 6 sends no abort callback, so the run listens to the signal. */
+  /**
+   * AI SDK 6 sends no abort callback, and AI SDK 7 never passes the signal to
+   * telemetry, so the run listens to it.
+   */
   private watchAbort(signal: AbortSignal | undefined) {
     if (!signal) return;
     this.signal = signal;
     if (signal.aborted) {
-      // AI SDK 6 still sends this run's start events and then no terminal
-      // one; stop it once they are in.
+      // The AI SDK still sends this run's start events; stop it once they are
+      // in. AI SDK 6 then sends no terminal event, and a failure AI SDK 7
+      // reports first is resolved by bySignal().
       let live = true;
       scheduleMacrotask(() => {
         if (live) this.abort(signal.reason);
@@ -497,6 +513,17 @@ export class VercelAIRun {
     const onAbort = () => this.abort(signal.reason);
     signal.addEventListener("abort", onAbort, { once: true });
     this.stopWatchingAbort = () => signal.removeEventListener("abort", onAbort);
+  }
+
+  /**
+   * A failure reported once the call's signal has aborted is the signal's
+   * outcome, whatever value its reason is: AI SDK 7 rethrows the reason, and
+   * reports it before the scheduled stop of a signal aborted at start.
+   */
+  private bySignal(reported: RunOutcome): RunOutcome {
+    return reported.kind === "failed" && this.signal?.aborted
+      ? signalOutcome(this.signal.reason)
+      : reported;
   }
 
   /**

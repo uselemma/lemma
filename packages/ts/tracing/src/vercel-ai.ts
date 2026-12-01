@@ -67,7 +67,30 @@ type VercelAITelemetryHandlers = {
   recordResult: (result: unknown) => number;
   flush: () => Promise<void>;
   shutdown: () => Promise<void>;
+  withAbortSignal: (
+    signal: AbortSignal,
+  ) => Pick<VercelAITelemetryHandlers, EventCallback>;
 };
+
+/** The AI SDK telemetry callbacks. */
+type EventCallback = Extract<keyof VercelAITelemetryHandlers, `on${string}`>;
+
+/** The callbacks a call's events reach after its onStart. */
+const CALL_EVENT_CALLBACKS = {
+  onStepStart: true,
+  onStepEnd: true,
+  onStepFinish: true,
+  onLanguageModelCallStart: true,
+  onLanguageModelCallEnd: true,
+  onToolExecutionStart: true,
+  onToolCallStart: true,
+  onToolExecutionEnd: true,
+  onToolCallFinish: true,
+  onFinish: true,
+  onEnd: true,
+  onAbort: true,
+  onError: true,
+} satisfies Record<Exclude<EventCallback, "onStart">, true>;
 
 /**
  * Public telemetry shape. Event callbacks accept `object` so the integration
@@ -93,7 +116,8 @@ export type VercelAITelemetryIntegration = {
   onAbort?: (event: object) => MaybePromise<void>;
   /**
    * AI SDK 7: setup or provider failure; the run is sent as failed, or as
-   * cancelled for an `AbortError` or `ResponseAborted`.
+   * cancelled for an `AbortError` or `ResponseAborted`, or once the signal
+   * passed to `withAbortSignal()` has aborted.
    */
   onError?: (event: unknown) => MaybePromise<void>;
   /**
@@ -115,7 +139,25 @@ export type VercelAITelemetryIntegration = {
   flush: () => Promise<void>;
   /** End runs still in flight, then flush; for short-lived runtimes. */
   shutdown: () => Promise<void>;
+  /**
+   * This integration's callbacks for calls made with `signal` as their
+   * `abortSignal`. Pass them in `telemetry.integrations` instead of the
+   * integration itself; `fail()`, `flush()` and `shutdown()` stay on the
+   * integration. When `signal` aborts, the call's run is sent as cancelled,
+   * or as failed for a `TimeoutError` reason. AI SDK 7 doesn't pass the
+   * signal to telemetry, so without this a `generateText` stopped with a
+   * custom reason is sent as failed, and a stream whose body fails after
+   * such a stop stays open until `shutdown()`. Create it per request or per
+   * call, not once per process: it keeps the runs it opened.
+   */
+  withAbortSignal: (signal: AbortSignal) => VercelAICallTelemetry;
 };
+
+/** Telemetry callbacks for one call's abort signal; see withAbortSignal(). */
+export type VercelAICallTelemetry = Pick<
+  VercelAITelemetryIntegration,
+  Extract<keyof VercelAITelemetryIntegration, `on${string}`>
+>;
 
 /** The call ID a `generateText` result's steps carry on AI SDK 7. */
 function resultCallId(result: unknown): string | undefined {
@@ -202,21 +244,31 @@ export function vercelAI(
     return primitive && primitive.value === value ? primitive.run : undefined;
   }
 
+  /** The run an operation's start event opens; none for an overlapping v6 run. */
+  function startRun(event: VercelAIStartEvent, signal?: AbortSignal) {
+    const key = runKey(event);
+    const current = runs.get(key);
+    current?.stopIfAborted();
+    if (current?.phase === "active") {
+      // AI SDK 6 runs share a key, and nothing tells them apart. An AI SDK 7
+      // call ID repeats only when the integration is passed twice for a call.
+      if (key === UNKEYED_RUN && !warnedConcurrentV6) {
+        console.warn(CONCURRENT_V6_WARNING);
+        warnedConcurrentV6 = true;
+      }
+      return undefined;
+    }
+    // A run still waiting for its delivery macrotask is complete; send it
+    // now so it can't merge with this one.
+    void current?.deliver();
+    const run = newRun(key);
+    run.start(event, signal);
+    return run;
+  }
+
   const integration: VercelAITelemetryHandlers = {
     onStart(event) {
-      const key = runKey(event);
-      const current = runs.get(key);
-      current?.stopIfAborted();
-      if (current?.phase === "active") {
-        // Only AI SDK 6 runs share a key, and nothing tells them apart.
-        if (!warnedConcurrentV6) console.warn(CONCURRENT_V6_WARNING);
-        warnedConcurrentV6 = true;
-        return;
-      }
-      // A run still waiting for its delivery macrotask is complete; send it
-      // now so it can't merge with this one.
-      void current?.deliver();
-      newRun(key).start(event);
+      startRun(event);
     },
 
     onStepStart(event) {
@@ -311,6 +363,32 @@ export function vercelAI(
     async shutdown() {
       for (const run of [...runs.values()]) run.close();
       await integration.flush();
+    },
+
+    withAbortSignal(signal) {
+      // The runs this call's onStart opened. A run its signal ended can be
+      // sent while the AI SDK still reports the call, and those events must
+      // not open another run for the same call ID.
+      const opened = new Map<string | undefined, VercelAIRun>();
+      const callbacks: Pick<VercelAITelemetryHandlers, EventCallback> = {
+        onStart(event) {
+          const run = startRun(event, signal);
+          if (run) opened.set(runKey(event), run);
+        },
+      };
+      for (const name of Object.keys(CALL_EVENT_CALLBACKS) as Array<
+        keyof typeof CALL_EVENT_CALLBACKS
+      >) {
+        const callback = integration[name] as (
+          event: unknown,
+        ) => MaybePromise<void>;
+        callbacks[name] = (event: unknown) => {
+          if (opened.get(runKey(event))?.phase !== "sent") {
+            return callback(event);
+          }
+        };
+      }
+      return callbacks;
     },
   };
 
