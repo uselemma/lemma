@@ -51,7 +51,11 @@ export async function plan(input: {
 }): Promise<SetupPlan> {
   const { environment, appDir, harness, paths } = input;
   const appEnv = appEnvFor(input.apiUrl);
-  const runtime = await detectRuntime(appDir, appEnv.variables);
+  const runtime = await detectRuntime({
+    appDir,
+    variables: appEnv.variables,
+    env: environment.env,
+  });
   const [env, example, mcp, shadows] = await Promise.all([
     planEnvTarget(
       join(appDir, runtime.envFile),

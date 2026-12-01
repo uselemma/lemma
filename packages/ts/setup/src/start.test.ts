@@ -180,10 +180,13 @@ describe("start", () => {
      * config, a stale key in `.env.local` and in the shell, and git that
      * ignores nothing.
      */
-    async function workerRun(files: Record<string, string>) {
+    async function workerRun(
+      files: Record<string, string>,
+      envInGit: "not-ignored" | "tracked" = "not-ignored",
+    ) {
       const run = await setUp({
         api: { polls: [approvedWithKey] },
-        envInGit: "not-ignored",
+        envInGit,
         prepare: async (app) => {
           await writeFile(join(app, "wrangler.toml"), 'name = "support"\n');
           await writeFile(join(app, ".env.local"), "LEMMA_API_KEY=old\n");
@@ -248,6 +251,34 @@ describe("start", () => {
           "Warning: git does not ignore .env. Add .env to .gitignore before you commit, so the key stays out of the repository.",
         ]),
       );
+    });
+
+    it("warns about the shell for a Worker on .env when the config declares secrets, since wrangler then reads it", async () => {
+      const { run, warnings } = await workerRun({
+        "wrangler.toml": '[secrets]\nrequired = ["LEMMA_API_KEY"]\n',
+        ".env": "OTHER=1\n",
+      });
+      expect(await readFile(join(run.app, ".env"), "utf8")).toBe(
+        `OTHER=1\n${KEY_LINES}`,
+      );
+      expect(warnings).toEqual(
+        new Set([
+          "Warning: the Wrangler config declares secrets, so wrangler loads from .env only the keys `secrets.required` lists. Add LEMMA_API_KEY and LEMMA_PROJECT_ID to it.",
+          "Warning: .env.local also sets LEMMA_API_KEY. The app's dev server loads it ahead of .env, so the app would keep those values. Remove LEMMA_API_KEY from .env.local.",
+          "Warning: LEMMA_API_KEY is already set in the environment setup runs in. With secrets declared in the Wrangler config, wrangler keeps what the environment sets over .env, so an app started from this shell would keep those values. Run the app without it, and remove the export where it is set.",
+          "Warning: git does not ignore .env. Add .env to .gitignore before you commit, so the key stays out of the repository.",
+        ]),
+      );
+    });
+
+    it("saves the key privately for a Worker whose .env git tracks, creating no .dev.vars", async () => {
+      const { run } = await workerRun({ ".env": "OTHER=1\n" }, "tracked");
+      expect(await readFile(join(run.app, ".env"), "utf8")).toBe("OTHER=1\n");
+      await expect(readFile(join(run.app, ".dev.vars"))).rejects.toThrow();
+      expect(
+        await readFile(setupPaths(run.home, run.app).savedKeys, "utf8"),
+      ).toBe(KEY_LINES);
+      expect(printed(run)).toContain("git rm --cached .env");
     });
 
     it("creates .dev.vars when neither file exists, saying .env.local stops reaching the Worker", async () => {

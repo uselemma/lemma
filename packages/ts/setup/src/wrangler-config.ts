@@ -1,46 +1,24 @@
+import { parse as parseToml } from "smol-toml";
+
 import { isRecord } from "./shared.js";
 
-/** A TOML table header, `[name]` or an array table's `[[name]]`. */
-const TOML_TABLE = /^\s*\[\[?([^\]]*)\]\]?\s*(#.*)?$/;
-/** A bare or quoted key at the start of a line, before `=`. */
-const TOML_KEY = /^\s*("?)([\w-]+)\1\s*=/;
-/** `vars.NAME = …`, a dotted key in any table. */
-const TOML_DOTTED_VAR = /^\s*vars\s*\.\s*("?)([\w-]+)\1\s*=/;
-/** `vars = { NAME = …, … }`, an inline table on one line. */
-const TOML_INLINE_VARS = /^\s*vars\s*=\s*\{(.*)\}/;
-
-/** Whether a table header names `vars` or `env.<name>.vars`. */
-function isVarsTable(header: string): boolean {
-  return /^(env\.[^.]+\.)?vars$/.test(header.replace(/[\s"]/g, ""));
-}
-
 /**
- * The keys a `wrangler.toml` sets under `vars`, in any form TOML allows on
- * one line.
+ * What setup reads from a Wrangler config. A config it can't parse reads as
+ * none of these, so a note that depends on one is never wrong, only missing;
+ * wrangler itself refuses such a config.
  */
-function tomlVarNames(config: string): Set<string> {
-  const names = new Set<string>();
-  let inVars = false;
-  for (const line of config.split(/\r?\n/)) {
-    const table = TOML_TABLE.exec(line);
-    if (table) {
-      inVars = isVarsTable(table[1] ?? "");
-      continue;
-    }
-    const key = inVars ? TOML_KEY.exec(line) : TOML_DOTTED_VAR.exec(line);
-    if (key?.[2]) {
-      names.add(key[2]);
-      continue;
-    }
-    const inline = TOML_INLINE_VARS.exec(line);
-    for (const [, , name] of inline?.[1]?.matchAll(
-      /(?:^|,)\s*("?)([\w-]+)\1\s*=/g,
-    ) ?? []) {
-      if (name) names.add(name);
-    }
-  }
-  return names;
-}
+export type WranglerConfig = {
+  /** A Pages project, whose secrets go through `wrangler pages secret put`. */
+  pages: boolean;
+  /**
+   * `secrets` is declared at the top level or in an environment: wrangler
+   * then loads only the keys `secrets.required` lists, and lets the shell's
+   * environment win over `.env`.
+   */
+  declaresSecrets: boolean;
+  /** The names set under `vars`, at the top level or in an environment. */
+  varNames: ReadonlySet<string>;
+};
 
 /** The end of the JSON string starting at `start`, past its closing quote. */
 function stringEnd(text: string, start: number): number {
@@ -51,62 +29,76 @@ function stringEnd(text: string, start: number): number {
   return index + 1;
 }
 
-/** A comma's rest of text when only comments and space precede `}` or `]`. */
-const TRAILING = /^\s*(\/\/[^\n]*\n\s*|\/\*[\s\S]*?\*\/\s*)*[}\]]/;
-
-/** JSONC as JSON: comments and trailing commas dropped, strings kept. */
+/**
+ * JSONC as JSON: a leading byte order mark, comments, and trailing commas
+ * dropped, strings kept. A comma is held until the next token shows whether
+ * it closes an object or array, so one pass decides every comma.
+ */
 function jsoncToJson(text: string): string {
   let json = "";
-  let index = 0;
+  let heldComma = false;
+  let index = text.charCodeAt(0) === 0xfeff ? 1 : 0;
   while (index < text.length) {
-    if (text[index] === '"') {
+    const char = text[index] ?? "";
+    if (text.startsWith("//", index)) {
+      const end = text.indexOf("\n", index);
+      index = end === -1 ? text.length : end;
+      continue;
+    }
+    if (text.startsWith("/*", index)) {
+      const end = text.indexOf("*/", index + 2);
+      index = end === -1 ? text.length : end + 2;
+      continue;
+    }
+    if (/\s/.test(char)) {
+      json += char;
+      index += 1;
+      continue;
+    }
+    if (heldComma && char !== "}" && char !== "]") json += ",";
+    heldComma = char === ",";
+    if (char === '"') {
       const end = stringEnd(text, index);
       json += text.slice(index, end);
       index = end;
-    } else if (text.startsWith("//", index)) {
-      const end = text.indexOf("\n", index);
-      index = end === -1 ? text.length : end;
-    } else if (text.startsWith("/*", index)) {
-      const end = text.indexOf("*/", index + 2);
-      index = end === -1 ? text.length : end + 2;
-    } else if (text[index] === ",") {
-      if (!TRAILING.test(text.slice(index + 1))) json += ",";
-      index += 1;
     } else {
-      json += text[index];
+      if (!heldComma) json += char;
       index += 1;
     }
   }
   return json;
 }
 
-/** The keys a `wrangler.json` or `wrangler.jsonc` sets under `vars`. */
-function jsoncVarNames(config: string): Set<string> {
-  let parsed: unknown;
+function parseConfig(name: string, text: string): unknown {
   try {
-    parsed = JSON.parse(jsoncToJson(config));
+    return name.endsWith(".toml")
+      ? parseToml(text)
+      : JSON.parse(jsoncToJson(text));
   } catch {
-    return new Set();
+    return null;
   }
-  if (!isRecord(parsed)) return new Set();
-  const tables = [
-    parsed,
-    ...(isRecord(parsed.env) ? Object.values(parsed.env) : []),
-  ];
-  return new Set(
-    tables.flatMap((table) =>
-      isRecord(table) && isRecord(table.vars) ? Object.keys(table.vars) : [],
-    ),
-  );
 }
 
-/**
- * The names a Wrangler config sets under `vars`, at the top level or in an
- * `env.<name>` table. A config it can't read sets none, so a warning that
- * depends on it is never wrong, only missing.
- */
-export function plainVarNames(configName: string, config: string): Set<string> {
-  return configName.endsWith(".toml")
-    ? tomlVarNames(config)
-    : jsoncVarNames(config);
+/** Reads `text`, the Wrangler config named `name`, or null when unreadable. */
+export function readWranglerConfig(
+  name: string,
+  text: string | null,
+): WranglerConfig {
+  const config = text === null ? null : parseConfig(name, text);
+  if (!isRecord(config)) {
+    return { pages: false, declaresSecrets: false, varNames: new Set() };
+  }
+  const tables = [
+    config,
+    ...(isRecord(config.env) ? Object.values(config.env) : []),
+  ].filter(isRecord);
+  return {
+    pages: "pages_build_output_dir" in config,
+    declaresSecrets: tables.some((table) => "secrets" in table),
+    varNames: new Set(
+      tables.flatMap((table) =>
+        isRecord(table.vars) ? Object.keys(table.vars) : [],
+      ),
+    ),
+  };
 }

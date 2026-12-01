@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { lemmaApiUrl } from "./api.js";
 import { appEnvFor } from "./env-file.js";
 import { findShadows, shadowNote } from "./env-shadows.js";
-import { DOTENV_OVERRIDING, WORKER_OVERRIDING } from "./runtime.js";
+import type { Runtime } from "./runtime.js";
 import { posix, temporaryDirectories } from "./testing/temp.js";
 
 const tempDir = temporaryDirectories("lemma-setup-shadows-");
@@ -16,11 +16,22 @@ const PRODUCTION = appEnvFor(
 );
 const DEV = appEnvFor(lemmaApiUrl("https://dev.api.uselemma.ai", "--api-url"));
 
+const KEEPS =
+  "dotenv, `node --env-file`, python-dotenv, Next.js, and Vite keep what the environment sets over .env";
+
+/** What wins over `.env` for Next.js, Vite, and dotenv loaders. */
+const DOTENV_SOURCES: Runtime["overriding"] = [
+  { kind: "file", file: ".env.development.local" },
+  { kind: "file", file: ".env.local" },
+  { kind: "file", file: ".env.development" },
+  { kind: "environment", keeps: KEEPS },
+];
+
 function shadowsIn(
   appDir: string,
   env: NodeJS.ProcessEnv = {},
   appEnv = PRODUCTION,
-  overriding = DOTENV_OVERRIDING,
+  overriding = DOTENV_SOURCES,
 ) {
   return findShadows({ appDir, env, appEnv, overriding });
 }
@@ -61,7 +72,7 @@ describe("Lemma variables that shadow .env", () => {
     await expect(
       shadowsIn(appDir, { LEMMA_API_KEY: "lemma_sk_shell", PATH: "/usr/bin" }),
     ).resolves.toEqual([
-      { kind: "environment", variables: ["LEMMA_API_KEY"] },
+      { kind: "environment", keeps: KEEPS, variables: ["LEMMA_API_KEY"] },
     ]);
   });
 
@@ -72,7 +83,7 @@ describe("Lemma variables that shadow .env", () => {
       shadowsIn(appDir, { LEMMA_PROJECT_ID: "" }),
     ).resolves.toEqual([
       { kind: "file", file: ".env.local", variables: ["LEMMA_API_KEY"] },
-      { kind: "environment", variables: ["LEMMA_PROJECT_ID"] },
+      { kind: "environment", keeps: KEEPS, variables: ["LEMMA_PROJECT_ID"] },
     ]);
   });
 
@@ -88,7 +99,7 @@ describe("Lemma variables that shadow .env", () => {
     await expect(
       shadowsIn(appDir, { LEMMA_BASE_URL: "http://localhost:8000" }),
     ).resolves.toEqual([
-      { kind: "environment", variables: ["LEMMA_BASE_URL"] },
+      { kind: "environment", keeps: KEEPS, variables: ["LEMMA_BASE_URL"] },
     ]);
   });
 
@@ -98,21 +109,28 @@ describe("Lemma variables that shadow .env", () => {
     await expect(shadowsIn(appDir)).resolves.toEqual([]);
   });
 
-  it("checks only the sources a Worker's env file loses to", async () => {
+  it("checks only the sources it is given, in their order", async () => {
     const appDir = await tempDir();
     await writeFile(join(appDir, ".env.local"), "LEMMA_API_KEY=lemma_sk_old\n");
     await writeFile(join(appDir, ".env.development"), "LEMMA_API_KEY=x\n");
     const shell = { LEMMA_API_KEY: "lemma_sk_shell" };
-    // Wrangler merges `.env.local` over `.env`, and never reads the shell.
+    const local = { kind: "file", file: ".env.local" } as const;
     await expect(
-      shadowsIn(appDir, shell, PRODUCTION, WORKER_OVERRIDING[".env"]),
+      shadowsIn(appDir, shell, PRODUCTION, [local]),
+    ).resolves.toEqual([{ ...local, variables: ["LEMMA_API_KEY"] }]);
+    const keeps = "wrangler keeps what the environment sets over .env";
+    await expect(
+      shadowsIn(appDir, shell, PRODUCTION, [
+        local,
+        { kind: "environment", keeps },
+      ]),
     ).resolves.toEqual([
-      { kind: "file", file: ".env.local", variables: ["LEMMA_API_KEY"] },
+      { ...local, variables: ["LEMMA_API_KEY"] },
+      { kind: "environment", keeps, variables: ["LEMMA_API_KEY"] },
     ]);
-    // With `.dev.vars`, wrangler reads no `.env` file at all.
-    await expect(
-      shadowsIn(appDir, shell, PRODUCTION, WORKER_OVERRIDING[".dev.vars"]),
-    ).resolves.toEqual([]);
+    await expect(shadowsIn(appDir, shell, PRODUCTION, [])).resolves.toEqual(
+      [],
+    );
   });
 
   it.skipIf(!posix)("reads a symlinked .env.local", async () => {
@@ -139,13 +157,18 @@ describe("the warning for a shadow", () => {
 
   it("says to run the app without exported variables, matching their number", () => {
     expect(
-      shadowNote({ kind: "environment", variables: ["LEMMA_API_KEY"] }),
+      shadowNote({
+        kind: "environment",
+        keeps: KEEPS,
+        variables: ["LEMMA_API_KEY"],
+      }),
     ).toBe(
       "Warning: LEMMA_API_KEY is already set in the environment setup runs in. dotenv, `node --env-file`, python-dotenv, Next.js, and Vite keep what the environment sets over .env, so an app started from this shell would keep those values. Run the app without it, and remove the export where it is set.",
     );
     expect(
       shadowNote({
         kind: "environment",
+        keeps: KEEPS,
         variables: ["LEMMA_API_KEY", "LEMMA_PROJECT_ID"],
       }),
     ).toContain(
@@ -154,6 +177,7 @@ describe("the warning for a shadow", () => {
     expect(
       shadowNote({
         kind: "environment",
+        keeps: KEEPS,
         variables: ["LEMMA_API_KEY", "LEMMA_PROJECT_ID"],
       }),
     ).toContain(
