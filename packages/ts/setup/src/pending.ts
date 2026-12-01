@@ -1,6 +1,11 @@
 import { unlink } from "node:fs/promises";
 
-import { isLemmaApiUrl, type LemmaApiUrl } from "./api.js";
+import {
+  isApprovalPageUrl,
+  isLemmaApiUrl,
+  type ApprovalPageUrl,
+  type LemmaApiUrl,
+} from "./api.js";
 import { failureReason, SetupError } from "./errors.js";
 import { readRegularFile, writePrivateFile } from "./files.js";
 import { isHarnessId, type HarnessId } from "./harness.js";
@@ -17,7 +22,7 @@ export type PendingSetup = {
   /** The command's only proof of the handshake, hence the owner-only file. */
   deviceCode: string;
   userCode: string;
-  verificationUriComplete: string;
+  verificationUriComplete: ApprovalPageUrl;
   /** Epoch milliseconds. */
   expiresAt: number;
   interval: number;
@@ -55,6 +60,7 @@ function isPendingSetup(value: unknown): value is PendingSetup {
     typeof value.deviceCode === "string" &&
     typeof value.userCode === "string" &&
     typeof value.verificationUriComplete === "string" &&
+    isApprovalPageUrl(value.verificationUriComplete) &&
     typeof value.expiresAt === "number" &&
     typeof value.interval === "number" &&
     typeof value.nextPollAt === "number" &&

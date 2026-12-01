@@ -224,6 +224,67 @@ describe("wait", () => {
     );
   });
 
+  it("in a remote environment, says before approval and after it that the key stays there, linking key creation", async () => {
+    const run = await setUp({
+      api: { polls: [approvedWithKey] },
+      env: { CODESPACES: "true" },
+    });
+    await run.start();
+    const note =
+      "GitHub Codespaces (CODESPACES): setup runs in a remote environment, so a new key it saves after approval exists only there and goes away with it. Setup then says how to get a key for your own machine and your deployment.";
+    expect(run.lines).toContain(note);
+    run.lines.length = 0;
+    await expect(run.wait()).resolves.toEqual({ status: "approved" });
+    const waiting = run.lines.findIndex((line) =>
+      line.startsWith("Waiting for approval"),
+    );
+    expect(run.lines.slice(0, waiting)).toContain(note);
+    const keyAt = run.lines.findIndex((line) =>
+      line.startsWith("GitHub Codespaces: the new ingest key"),
+    );
+    expect(run.lines[keyAt]).toContain(
+      `at ${run.api.url}/dashboard/settings/developer, and use it as LEMMA_API_KEY, with LEMMA_PROJECT_ID=${PROJECT_ID},`,
+    );
+    expect(run.lines[keyAt - 1]).toBe(
+      "The new ingest key can only send traces to this project.",
+    );
+    expect(run.lines[keyAt + 1]).toMatch(/^Before you deploy/);
+    expect(printed(run)).not.toContain(INGEST_KEY);
+  });
+
+  it("in a remote environment with no key saved, leaves out the line about the key", async () => {
+    const run = await setUp({
+      api: {
+        polls: [
+          approved({ project_id: PROJECT_ID, agent_name: "support-bot" }),
+        ],
+      },
+      env: { CLAUDE_CODE_REMOTE: "true" },
+    });
+    await run.start();
+    await rejection(run.wait());
+    expect(printed(run)).toContain("returned no ingest key");
+    expect(printed(run)).not.toContain("/dashboard/settings/developer");
+  });
+
+  it("refuses a pending setup whose approval URL start would not have accepted", async () => {
+    const run = await setUp({ api: { polls: [approvedWithKey] } });
+    await run.start();
+    const saved = JSON.parse(await readFile(run.pendingPath, "utf8"));
+    await writeFile(
+      run.pendingPath,
+      JSON.stringify({ ...saved, verificationUriComplete: "not a url" }),
+    );
+    let error = await rejection(run.wait());
+    expect(error.message).toContain("is unreadable. Run `start` again.");
+    await writeFile(
+      run.pendingPath,
+      JSON.stringify({ ...saved, verificationUriComplete: "mailto:x" }),
+    );
+    error = await rejection(run.wait());
+    expect(error.message).toContain("is unreadable. Run `start` again.");
+  });
+
   it("refuses a pending setup whose API setup may not talk to, before any request", async () => {
     const run = await setUp({ api: { polls: [approvedWithKey] } });
     await run.start();

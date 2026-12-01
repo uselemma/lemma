@@ -19,15 +19,19 @@ import {
   plannedMcpNote,
   type McpTarget,
 } from "./mcp/targets.js";
+import {
+  detectRemoteEnvironment,
+  plannedRemoteNote,
+  type RemoteEnvironment,
+} from "./remote.js";
 import { detectRuntime, type Runtime } from "./runtime.js";
 import type { SetupPaths } from "./setup-paths.js";
 
-/**
- * Where each file setup writes goes, what it writes for the app, and what
- * else would shadow it, decided before the one-time exchange.
- */
+/** What `plan` settles before the one-time exchange. */
 export type SetupPlan = {
   runtime: Runtime;
+  /** The remote environment the saved key stays in; null on a machine. */
+  remote: RemoteEnvironment | null;
   env: EnvTarget;
   example: EnvExamplePlan;
   mcp: McpTarget;
@@ -77,15 +81,21 @@ export async function plan(input: {
       overriding: runtime.overriding,
     }),
   ]);
-  return { runtime, env, example, mcp, appEnv, shadows };
+  return {
+    runtime,
+    remote: detectRemoteEnvironment(environment.env),
+    env,
+    example,
+    mcp,
+    appEnv,
+    shadows,
+  };
 }
 
-/**
- * What setup will skip, keep, or save elsewhere, and what would shadow the
- * new values, said before approval.
- */
+/** Every line the plan says before approval, in print order. */
 export function plannedNotes(setupPlan: SetupPlan): string[] {
   return [
+    plannedRemoteNote(setupPlan.remote),
     ...setupPlan.runtime.notes,
     plannedEnvNote(setupPlan.env, setupPlan.appEnv),
     plannedExampleNote(setupPlan.example),

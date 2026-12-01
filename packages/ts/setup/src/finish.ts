@@ -1,4 +1,4 @@
-import type { Approval } from "./api.js";
+import { apiKeysPageUrl, type Approval } from "./api.js";
 import type { RunCommand } from "./command.js";
 import type { SetupEnvironment } from "./context.js";
 import {
@@ -24,6 +24,7 @@ import {
 } from "./mcp/targets.js";
 import type { PendingSetup } from "./pending.js";
 import type { SetupPlan } from "./plan.js";
+import { remoteKeyLines } from "./remote.js";
 import { deployStep } from "./runtime.js";
 
 /**
@@ -203,7 +204,15 @@ export async function finishSetup(input: {
   print(mcp.lines);
 
   if (ingest.kind === "written" || ingest.kind === "saved-privately") {
-    print(["The new ingest key can only send traces to this project."]);
+    print([
+      "The new ingest key can only send traces to this project.",
+      ...remoteKeyLines({
+        remote: setupPlan.remote,
+        projectId: approval.projectId,
+        appEnv: setupPlan.appEnv,
+        apiKeysPage: apiKeysPageUrl(pending.verificationUriComplete),
+      }),
+    ]);
   }
   print([deployStep(setupPlan.runtime, setupPlan.appEnv.variables)]);
   return { failed: ingestFailsRun(ingest) || mcpFailsRun(mcp), mcp };

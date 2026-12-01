@@ -58,6 +58,8 @@ Also check the app's root, without reading file contents. Tell the user up front
 - `wrangler.toml`, `wrangler.json`, or `wrangler.jsonc` is in the app's root: setup ends with an `npx wrangler secret put` command for each variable (`wrangler pages secret put` for a Pages project). Unless a Next.js, SvelteKit, or Nuxt config file is there too (their dev servers run in Node and load `.env`), the app is a Cloudflare Worker. Setup writes `.dev.vars` when it exists, when the app has no `.env` file, or when `CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false` (then wrangler loads no `.env` file into the Worker), and `.env` otherwise, since `wrangler dev` reads the `.env` files while there's no `.dev.vars`. When it writes `.dev.vars`, what this skill says about `.env` applies to `.dev.vars`, except that `wrangler dev` loads no `.env` file into the Worker once `.dev.vars` exists, so the user can't keep a tracked `.dev.vars` and put the values in `.env.local`: in step 3, ask them to untrack it; setup still adds placeholders to `.env.example`. When the Wrangler config declares secrets, sets a Lemma variable under `vars`, or names environments whose `.env.<environment>` file sets one, setup warns (step 3)
 - `.env.example` is a symlink, or isn't a regular file: setup leaves it unchanged
 
+If you know you run in a cloud sandbox or a remote virtual machine rather than on the user's own machine, for example a Claude Code cloud session, Codex cloud, a Cursor cloud agent, or a GitHub Codespace, tell the user up front: the key that setup saves stays in that environment and goes away with it, so their machine and their deployment need a key of their own, which they create in Lemma after setup. Otherwise assume you run on the user's machine. Setup recognizes a Claude Code cloud session, GitHub Codespaces, and GitHub Actions on its own, says so in its output, and, when it saves a new key, links the page to create one.
+
 ## 2. Ask the Approach and Scope questions
 
 Ask two questions before you change code, and wait for both answers. Use your structured question tool if you have one (in Claude Code, `AskUserQuestion`); otherwise ask in chat.
@@ -180,6 +182,7 @@ End with a short report:
 
 - The project and agent names, and every file you changed
 - That the key setup wrote or saved can only send traces to this project
+- When you run in a cloud sandbox or remote virtual machine and setup saved a new key: that this key exists only there. Ask the user to create an ingest key for the project under **Developer → API keys** in their Lemma organization settings (setup prints the link when it recognized the environment), and to use it as `LEMMA_API_KEY` in their deployment and on their own machine
 - The build and deploy steps that need attention, for example:
   - Add `LEMMA_API_KEY` and `LEMMA_PROJECT_ID`, and `LEMMA_BASE_URL` when setup wrote it, to the deployment's environment variables or secrets (Vercel, Railway, Fly.io, Docker, CI). With a Wrangler config, give the wrangler commands setup printed; when you added the variables to `secrets.required`, say that deploys fail until these commands run
   - Set `LEMMA_RELEASE` to the deployed version, such as the commit SHA, during deployment
