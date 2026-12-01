@@ -32,7 +32,11 @@ report comes from a call you made in this conversation.
    key, and never write it to a file the user didn't ask for.
 3. Always set an explicit window and state it in the answer, in UTC, with the
    end exclusive. When the user gives no window, use the last 7 full UTC days
-   and say so.
+   and say so. The `roi` view is the exception: it takes no window, and its
+   counts and daily series cover what analytics keeps, the last 90 days. Say
+   that in place of a window. A query takes the window as `start` and
+   `end_exclusive`; a preset view takes `start_inclusive` and
+   `end_exclusive`.
 4. Cost is an estimate from token counts and public list prices, never an
    invoice. Say "estimated" every time, and surface `priced: false` and
    `cost_lower_bound: true` rather than hiding them.
@@ -76,7 +80,7 @@ When the docs and the catalog disagree, trust the catalog.
 
 Prefer the Lemma MCP. Lemma setup connects it to your coding agent as the
 `lemma` server, and the analytics tools above are among its tools: call the
-tool with `project_id` plus the body.
+tool with `project_id` plus its arguments.
 
 Without the MCP, use REST against `https://api.uselemma.ai` with
 `Authorization: Bearer $LEMMA_READ_API_KEY`, an organization API key with read

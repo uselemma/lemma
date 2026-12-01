@@ -298,6 +298,72 @@ describe("skill citations", () => {
   });
 });
 
+describe("REST routes in skills", () => {
+  it("passes a live route whatever its path parameters are called, with its query parameters, outside code blocks", () => {
+    assert.deepEqual(
+      problems(
+        "`GET /traces/{id}?fields=name` and `PUT /issues/{issue_id}/linear-ticket`\n```bash\n`GET /traces/{id}/catalog`\n```",
+      ),
+      [],
+    );
+  });
+
+  it("flags a route the document doesn't have, and a query parameter it doesn't take", () => {
+    assert.deepEqual(
+      problems(
+        "`GET /traces/{trace_id}/catalog`\n`GET /traces/{trace_id}?view=window`\n`POST /traces/{trace_id}`",
+      ),
+      [
+        `1: \`GET /traces/{trace_id}/catalog\` is not a route in ${OPENAPI_URL}`,
+        "2: `GET /traces/{trace_id}?view=window` has no query parameter `view`",
+        `3: \`POST /traces/{trace_id}\` is not a route in ${OPENAPI_URL}`,
+      ],
+    );
+  });
+
+  it("checks a route span that wraps across lines, at the line it starts on", () => {
+    assert.deepEqual(
+      problems(
+        "```text\nskipped\n```\nCall `GET\n  /traces/{trace_id}/catalog` first.",
+      ),
+      [`4: \`GET /traces/{trace_id}/catalog\` is not a route in ${OPENAPI_URL}`],
+    );
+  });
+
+  it("flags a span that reads as a route but isn't in the METHOD /path form, a bare templated path included, and leaves other spans alone", () => {
+    const form = "isn't a route in the form `METHOD /path?query`";
+    assert.deepEqual(
+      problems(
+        [
+          "`GET https://api.uselemma.ai/traces/{trace_id}`",
+          "`get /traces/{trace_id}`",
+          "`GET /traces/{trace_id} (with fields)`",
+          "`POST` the body to `/traces/{trace_id}/catalog`",
+          "`Get started`, `PUT it back`, `/mcp`, and `~/.lemma/setup/`",
+        ].join("\n"),
+      ),
+      [
+        `1: \`GET https://api.uselemma.ai/traces/{trace_id}\` ${form}`,
+        `2: \`get /traces/{trace_id}\` ${form}`,
+        `3: \`GET /traces/{trace_id} (with fields)\` ${form}`,
+        `4: \`/traces/{trace_id}/catalog\` ${form}`,
+      ],
+    );
+  });
+
+  it("still checks a tool and a route after a span wrapped across lines", () => {
+    assert.deepEqual(
+      problems(
+        'Pass `view:\n"window"` and the window, then `get_retired_tool` and `GET /traces/{trace_id}/catalog`.',
+      ),
+      [
+        `2: \`get_retired_tool\` is not an operation in ${OPENAPI_URL}`,
+        `2: \`GET /traces/{trace_id}/catalog\` is not a route in ${OPENAPI_URL}`,
+      ],
+    );
+  });
+});
+
 describe("reading the document", () => {
   const respond = (status, body) => async () =>
     new Response(typeof body === "string" ? body : JSON.stringify(body), {
@@ -358,6 +424,20 @@ describe("the check", () => {
     );
   });
 
+  it("fails on a route the document doesn't have", async () => {
+    const lines = [];
+    const code = await runCheck({
+      load: async () => ({ document: OPENAPI }),
+      root: await repoWith("Use `GET /traces/{trace_id}/catalog`."),
+      log: (line) => lines.push(line),
+    });
+    assert.equal(code, 1);
+    assert.equal(
+      lines[0],
+      `::error file=skills/lemma-x/references/a.md,line=1::\`GET /traces/{trace_id}/catalog\` is not a route in ${OPENAPI_URL}`,
+    );
+  });
+
   it("passes when every citation matches", async () => {
     const lines = [];
     const code = await runCheck({
@@ -366,7 +446,10 @@ describe("the check", () => {
       log: (line) => lines.push(line),
     });
     assert.equal(code, 0);
-    assert.match(lines.at(-1), /^Every MCP tool the skills name/);
+    assert.match(
+      lines.at(-1),
+      /^Every MCP tool and REST route the skills name/,
+    );
   });
 
   it("warns and passes when the document has no `paths`, and fails on its own errors", async () => {
@@ -380,7 +463,7 @@ describe("the check", () => {
     await repoWith("Use `transition_issues`.");
     assert.equal(await run({}), 0);
     assert.deepEqual(lines, [
-      `::warning::Skipped the skill MCP tool check: ${OPENAPI_URL} could not be read (the document has no \`paths\`).`,
+      `::warning::Skipped the skill tool and route check: ${OPENAPI_URL} could not be read (the document has no \`paths\`).`,
     ]);
     await assert.rejects(
       run({ paths: { "/x": { get: { operationId: "get_x", parameters: 5 } } } }),
@@ -429,7 +512,7 @@ describe("the check", () => {
     });
     assert.equal(code, 0);
     assert.deepEqual(lines, [
-      `::warning::Skipped the skill MCP tool check: ${OPENAPI_URL} could not be read (\`#/components/parameters/Gone\` names nothing in the document).`,
+      `::warning::Skipped the skill tool and route check: ${OPENAPI_URL} could not be read (\`#/components/parameters/Gone\` names nothing in the document).`,
     ]);
   });
 
@@ -442,7 +525,7 @@ describe("the check", () => {
     });
     assert.equal(code, 0);
     assert.deepEqual(lines, [
-      `::warning::Skipped the skill MCP tool check: ${OPENAPI_URL} could not be read (fetch failed).`,
+      `::warning::Skipped the skill tool and route check: ${OPENAPI_URL} could not be read (fetch failed).`,
     ]);
   });
 });

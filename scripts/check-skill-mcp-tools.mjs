@@ -1,13 +1,14 @@
 #!/usr/bin/env node
 // Checks that every Lemma MCP tool the shipped skills name is a live
-// operation in production's public OpenAPI document, and that every
-// operation example passes only the keys the operation accepts, with the
-// ones it requires. MCP tools and REST operations share one id, so the
-// public document is the catalog. Values are checked where the document
-// declares a `const` or `enum`; a GET operation's `fields`, declared as a
-// comma-separated string, is not. Production is what customers' agents
-// call; when it can't be read the check warns and passes, so an outage
-// never blocks an unrelated change.
+// operation in production's public OpenAPI document, that every operation
+// example passes only the keys the operation accepts, with the ones it
+// requires, and that every backticked `METHOD /path` route outside code
+// blocks exists with the query parameters it shows. MCP tools and REST
+// operations share one id, so the public document is the catalog. Values
+// are checked where the document declares a `const` or `enum`; a GET
+// operation's `fields`, declared as a comma-separated string, is not.
+// Production is what customers' agents call; when it can't be read the
+// check warns and passes, so an outage never blocks an unrelated change.
 
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
@@ -107,11 +108,17 @@ function resolver(openapi) {
   return resolve;
 }
 
+/** `METHOD path` with path parameter names dropped, so names can differ. */
+function routeKey(method, path) {
+  return `${method.toUpperCase()} ${path.replace(/\{[^}]*\}/g, "{}")}`;
+}
+
 /**
  * Each operation's inputs as one object schema per body alternative: the
  * path and query parameters merged into the body's properties, which is
  * how the MCP tool takes them. An input matches if any alternative does.
- * Throws when the document can't serve as the catalog.
+ * Throws when the document can't serve as the catalog. `routeQueries` maps
+ * each route to its query parameter names.
  */
 export function operationsFrom(openapi) {
   if (typeof openapi?.paths !== "object" || openapi.paths === null) {
@@ -119,8 +126,9 @@ export function operationsFrom(openapi) {
   }
   const resolve = resolver(openapi);
   const operations = new Map();
-  for (const methods of Object.values(openapi.paths)) {
-    for (const operation of Object.values(methods)) {
+  const routeQueries = new Map();
+  for (const [path, methods] of Object.entries(openapi.paths)) {
+    for (const [method, operation] of Object.entries(methods)) {
       if (!operation || typeof operation.operationId !== "string") continue;
       const parameters = (operation.parameters ?? []).map(resolve);
       const content = operation.requestBody
@@ -128,6 +136,10 @@ export function operationsFrom(openapi) {
         : undefined;
       const body = resolve(content?.["application/json"]?.schema ?? {});
       const bodies = (body.oneOf ?? body.anyOf ?? [body]).map(resolve);
+      routeQueries.set(
+        routeKey(method, path),
+        new Set(parameters.filter((p) => p.in === "query").map((p) => p.name)),
+      );
       operations.set(operation.operationId, {
         oneOf: bodies.map((variant) => ({
           type: "object",
@@ -146,7 +158,12 @@ export function operationsFrom(openapi) {
       });
     }
   }
-  return { operations, resolve, names: documentNames(openapi) };
+  return {
+    operations,
+    routeQueries,
+    resolve,
+    names: documentNames(openapi),
+  };
 }
 
 /**
@@ -246,6 +263,22 @@ function keyProblems(value, schema, resolve, at) {
   return found;
 }
 
+/** A backticked name with no whitespace, such as a tool. */
+const NAME_SPAN = /(?<!`)`([^`\s]+)`(?!`)/g;
+
+/**
+ * A backticked span that reads as a REST route: a method, then a path with a
+ * `/`, in any case and across a line break; or a bare path with a `{param}`,
+ * as the docs write one after a method outside the span. It is matched
+ * apart from names, and starts at a method or a `/`, so an unpaired backtick
+ * can't hide a later one.
+ */
+const ROUTE_SPAN =
+  /(?<!`)`((?:(?:GET|POST|PUT|PATCH|DELETE)\s+[^`\s]*\/|\/[^`\s]*\{)[^`]*)`(?!`)/gi;
+
+/** The one form a cited route takes. */
+const ROUTE = /^(GET|POST|PUT|PATCH|DELETE) (\/[^\s?]*)(?:\?(\S*))?$/;
+
 /**
  * The operation example in a code block that names `operation_id`, quoted
  * or not, or why it isn't one: it must be a `json` block holding exactly
@@ -281,13 +314,27 @@ function readExample(fence) {
   return { line: fence.line, name: example.operation_id, input: example.input };
 }
 
+/** What is wrong with a route span, given each live route's query keys. */
+function routeProblems(span, routeQueries) {
+  const text = span.replace(/\s+/g, " ");
+  const route = ROUTE.exec(text);
+  if (!route) {
+    return [`\`${text}\` isn't a route in the form \`METHOD /path?query\``];
+  }
+  const query = routeQueries.get(routeKey(route[1], route[2]));
+  if (!query) return [`\`${text}\` is not a route in ${OPENAPI_URL}`];
+  return [...new URLSearchParams(route[3] ?? "").keys()]
+    .filter((key) => !query.has(key))
+    .map((key) => `\`${text}\` has no query parameter \`${key}\``);
+}
+
 /**
- * One pass over a skill file: backticked names outside code blocks that
- * `isStaleToolName` accepts, and each code block that names `operation_id`,
- * read as an operation example.
+ * A skill file read outside its code blocks for backticked names and route
+ * spans, which a line break may split as Markdown allows; and each code block
+ * that names `operation_id`, read as an operation example.
  */
-function readSkill(markdown, isStaleToolName) {
-  const mentions = [];
+function readSkill(markdown) {
+  const prose = [];
   const examples = [];
   let fence = null;
   markdown.split("\n").forEach((line, index) => {
@@ -299,6 +346,7 @@ function readSkill(markdown, isStaleToolName) {
         line: index + 1,
         lines: [],
       };
+      prose.push("");
       return;
     }
     if (opening && opening[1] === fence.marker) {
@@ -306,22 +354,30 @@ function readSkill(markdown, isStaleToolName) {
         examples.push(readExample(fence));
       }
       fence = null;
+      prose.push("");
       return;
     }
     if (fence !== null) {
       fence.lines.push(line);
+      prose.push("");
       return;
     }
-    for (const [, name] of line.matchAll(/(?<!`)`([^`\s]+)`(?!`)/g)) {
-      if (isStaleToolName(name)) mentions.push({ name, line: index + 1 });
-    }
+    prose.push(line);
   });
-  return { mentions, examples };
+  // Code-block lines are blank in `text`, so offsets keep their line.
+  const text = prose.join("\n");
+  const lineAt = (offset) => text.slice(0, offset).split("\n").length;
+  const spans = (pattern) =>
+    [...text.matchAll(pattern)].map((match) => ({
+      text: match[1],
+      line: lineAt(match.index),
+    }));
+  return { names: spans(NAME_SPAN), routes: spans(ROUTE_SPAN), examples };
 }
 
 /** What is wrong with each citation in `files`, given the live catalog. */
 export function checkSkills(files, catalog) {
-  const { operations, resolve, names } = catalog;
+  const { operations, routeQueries, resolve, names } = catalog;
   // A name shaped like a tool that is neither live nor a document field.
   const isStaleToolName = (name) =>
     SNAKE_CASE.test(name) &&
@@ -333,11 +389,18 @@ export function checkSkills(files, catalog) {
     `\`${name}\` is not an operation in ${OPENAPI_URL}`;
   const problems = [];
   for (const { path, text } of files) {
-    const { mentions, examples } = readSkill(text, isStaleToolName);
-    for (const { name, line } of mentions) {
-      problems.push({ path, line, message: missing(name) });
+    const skill = readSkill(text);
+    for (const { text: name, line } of skill.names) {
+      if (isStaleToolName(name)) {
+        problems.push({ path, line, message: missing(name) });
+      }
     }
-    for (const example of examples) {
+    for (const { text: span, line } of skill.routes) {
+      for (const message of routeProblems(span, routeQueries)) {
+        problems.push({ path, line, message });
+      }
+    }
+    for (const example of skill.examples) {
       const { line } = example;
       if (example.invalid) {
         problems.push({ path, line, message: example.invalid });
@@ -417,7 +480,7 @@ export async function fetchOpenApi(url, fetchImpl = fetch) {
 export async function runCheck({ load, root, log }) {
   const skip = (reason) => {
     log(
-      `::warning::Skipped the skill MCP tool check: ${OPENAPI_URL} could not be read (${reason}).`,
+      `::warning::Skipped the skill tool and route check: ${OPENAPI_URL} could not be read (${reason}).`,
     );
     return 0;
   };
@@ -441,7 +504,7 @@ export async function runCheck({ load, root, log }) {
     return 1;
   }
   log(
-    `Every MCP tool the skills name is one of the ${catalog.operations.size} operations in ${OPENAPI_URL}.`,
+    `Every MCP tool and REST route the skills name is one of the ${catalog.operations.size} operations in ${OPENAPI_URL}.`,
   );
   return 0;
 }

@@ -116,7 +116,7 @@ pnpm --filter @uselemma/setup build
 
 Plugin packages use `pnpm --filter <package> type-check`, `test`, and `build`. Examples: `@uselemma/codex-plugin`, `@uselemma/opencode`, `@uselemma/pi`. See each plugin README.
 
-Skills: every Lemma MCP tool a skill names in backticks, and every `operation_id` example with its `input` keys, must match an operation in production's public [OpenAPI document](https://api.uselemma.ai/openapi.json). A GET operation's `fields` values aren't checked, since the document declares them as one string. CI checks this on each change to `skills/` and weekly, and warns instead of failing when the document can't be read:
+Skills: every Lemma MCP tool a skill names in backticks, every `operation_id` example with its `input` keys, and every backticked route outside code blocks, written with its method as in `GET /projects/{project_id}/analytics` and with its query parameters, must match an operation in production's public [OpenAPI document](https://api.uselemma.ai/openapi.json). A GET operation's `fields` values aren't checked, since the document declares them as one string. CI checks this on each change to `skills/` and weekly, and warns instead of failing when the document can't be read:
 
 ```bash
 node --test scripts/check-skill-mcp-tools.test.mjs
