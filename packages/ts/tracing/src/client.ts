@@ -1013,11 +1013,9 @@ export class TraceHandle extends TraceContext {
     if (this.sending) return this.sending;
     this.rootTiming ??= this.applyEnd(outputOrOptions, arguments.length > 0);
     const { startedAt, endedAt } = this.rootTiming;
-    // Deferred, so a sendFn that throws synchronously rejects the returned
-    // promise instead of throwing from end().
-    const sending = Promise.resolve().then(() =>
-      this.sendFn(this, startedAt, endedAt),
-    );
+    // Started now, not on a later tick, so a flush() called right after
+    // end() already waits for this send.
+    const sending = this.startSend(startedAt, endedAt);
     this.sending = sending;
     // Registered before the caller's own handler, so a caller that catches
     // the failure can call end() again at once. It also observes the
@@ -1047,6 +1045,15 @@ export class TraceHandle extends TraceContext {
     };
   }
 
+  /** A sendFn that throws synchronously rejects instead of throwing. */
+  private startSend(startedAt: Date, endedAt: Date): Promise<void> {
+    try {
+      return this.sendFn(this, startedAt, endedAt);
+    } catch (error) {
+      return Promise.reject(error);
+    }
+  }
+
   /** Whether `end()` has sent this trace, or is sending it. */
   get isEnded() {
     return this.sending !== undefined;
@@ -1062,6 +1069,8 @@ export class Lemma {
   private readonly baseHeaders: Readonly<Record<string, string>>;
   private readonly release?: string;
   private readonly traces = new Map<string, TraceHandle>();
+  /** Sends in flight, and callback traces held open by a returned stream. */
+  private readonly pending = new Set<Promise<unknown>>();
   private configLogged = false;
 
   constructor(options: LemmaClientOptions = {}) {
@@ -1287,19 +1296,45 @@ export class Lemma {
     startedAt: Date,
     wrapped: WrappedStream<T>,
   ): T {
-    void wrapped.ended.then((failure) => {
-      if (failure) context.fail(failure.error);
-      return this.flushTraceAutomatic(
-        context,
-        startedAt,
-        new Date(),
-        BACKGROUND_DELIVERY,
-      );
-    });
+    // Tracked from now, so a flush() called while the stream is still being
+    // read waits for its trace.
+    this.track(
+      wrapped.ended.then((failure) => {
+        if (failure) context.fail(failure.error);
+        return this.flushTraceAutomatic(
+          context,
+          startedAt,
+          new Date(),
+          BACKGROUND_DELIVERY,
+        );
+      }),
+    );
     lemmaDebug("client", "trace stays open until the returned stream ends", {
       traceId: context.id,
     });
     return wrapped.stream;
+  }
+
+  /**
+   * Wait until every trace this client has started sending is delivered or
+   * dropped, including each callback trace whose returned stream is still
+   * being read. Never rejects. A trace handle that hasn't been ended yet is
+   * not waited for.
+   *
+   * Pass it to the runtime so delivery outlives the response:
+   * `ctx.waitUntil(lemma.flush())` on Cloudflare Workers,
+   * `after(() => lemma.flush())` in Next.js. On AWS Lambda, await it before
+   * the handler returns.
+   */
+  async flush(): Promise<void> {
+    await Promise.allSettled(Array.from(this.pending));
+  }
+
+  private track<T>(promise: Promise<T>): Promise<T> {
+    this.pending.add(promise);
+    const forget = () => this.pending.delete(promise);
+    promise.then(forget, forget);
+    return promise;
   }
 
   /**
@@ -1609,12 +1644,22 @@ export class Lemma {
     if (failure) reportDroppedTrace(context.id, failure.cause);
   }
 
+  /** {@link Lemma.buildAndSend}, tracked so `flush()` waits for it. */
+  private sendTrace(
+    context: TraceContext,
+    startedAt: Date,
+    endedAt: Date,
+    budget: DeliveryBudget,
+  ): Promise<DeliveryFailure | undefined> {
+    return this.track(this.buildAndSend(context, startedAt, endedAt, budget));
+  }
+
   /**
    * Build, send, and check one trace; undefined when it was delivered. A
    * payload that cannot be built comes back as a failure, so strict and
    * automatic delivery handle it once.
    */
-  private async sendTrace(
+  private async buildAndSend(
     context: TraceContext,
     startedAt: Date,
     endedAt: Date,

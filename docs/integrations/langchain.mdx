@@ -50,6 +50,8 @@ export async function callAgent(userMessage: string, conversationId: string) {
 }
 ```
 
+On a serverless or edge runtime that stops once the response is sent, such as Cloudflare Workers, Next.js, or AWS Lambda, call `flush()` where [Flush a framework integration](/tracing/instrumentation/serverless-and-edge#flush-a-framework-integration) shows.
+
 ## Python
 
 Install the optional extra:

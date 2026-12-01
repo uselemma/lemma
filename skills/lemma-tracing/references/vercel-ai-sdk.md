@@ -115,7 +115,7 @@ For normal streaming, use `vercelAI()` in telemetry and let the integration clos
 - AI SDK v7: `onEnd`
 - AI SDK v6: `onFinish`
 
-Then `await lemmaTelemetry.flush()` after the stream completes.
+Then `await lemmaTelemetry.flush()` after the stream completes. When the route returns the stream as its response (`toUIMessageStreamResponse()`), flush after the response is sent instead: `after(() => lemmaTelemetry.flush())` in Next.js, or on Workers and Vercel Functions pipe the body through a `TransformStream` and pass `pipeTo(writable).then(flush, flush)`, with `flush = () => lemmaTelemetry.flush()`, to `waitUntil`. See [Send traces from serverless and edge runtimes](https://docs.uselemma.ai/tracing/instrumentation/serverless-and-edge.md).
 
 ```typescript
 import { streamText } from "ai";
