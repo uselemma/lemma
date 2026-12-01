@@ -126,6 +126,18 @@ function expectOneGenerationPerStep(
   expect(sum(tokens("output_tokens"))).toBe(result.totalUsage.outputTokens);
 }
 
+function clientWith(fetchMock: ReturnType<typeof ingestFetchMock>) {
+  return new Lemma({
+    apiKey: "key",
+    projectId: LEMMA_PROJECT_ID,
+    fetch: fetchMock as typeof fetch,
+  });
+}
+
+function sentTraces(fetchMock: ReturnType<typeof ingestFetchMock>) {
+  return fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+}
+
 describe("vercelAI through real AI SDK", () => {
   it("generateText sends one owned trace", async () => {
     const fetchMock = ingestFetchMock();
@@ -364,18 +376,6 @@ describe("vercelAI through real AI SDK", () => {
       { type: "text-end" as const, id: "t1" },
     ];
 
-    function clientWith(fetchMock: ReturnType<typeof ingestFetchMock>) {
-      return new Lemma({
-        apiKey: "key",
-        projectId: LEMMA_PROJECT_ID,
-        fetch: fetchMock as typeof fetch,
-      });
-    }
-
-    function sentTraces(fetchMock: ReturnType<typeof ingestFetchMock>) {
-      return fetchMock.mock.calls.map((call) => jsonBody(call).trace);
-    }
-
     /** Reads the stream and aborts once the first text arrives. */
     async function drainUntilFirstText(
       fullStream: AsyncIterable<{ type: string }>,
@@ -396,6 +396,9 @@ describe("vercelAI through real AI SDK", () => {
       expect(trace.spans).not.toHaveLength(0);
       for (const span of trace.spans as Array<Record<string, unknown>>) {
         expect(span.ended_at).toBeDefined();
+        expect(Date.parse(String(span.ended_at))).toBeLessThanOrEqual(
+          Date.parse(String(trace.ended_at)),
+        );
         expect(span.status ?? undefined).toBeUndefined();
       }
     }
@@ -649,8 +652,7 @@ describe("vercelAI through real AI SDK", () => {
 
       const traces = sentTraces(fetchMock);
       expect(traces).toHaveLength(1);
-      expect(traces[0].status ?? undefined).toBeUndefined();
-      expect(traces[0].metadata).toEqual({ [CANCELLED_METADATA_KEY]: true });
+      expectCancelled(traces[0]);
     });
 
     it("sends an AI SDK 7 stream that times out as ERROR, not cancelled", async () => {
@@ -740,6 +742,112 @@ describe("vercelAI through real AI SDK", () => {
         error: "provider down",
       });
       expect(lemma.traces.size).toBe(0);
+    });
+  });
+
+  describe("one integration shared by concurrent AI SDK 7 runs", () => {
+    function slowModel(text: string, delayMs: number) {
+      return new MockLanguageModelV3({
+        doGenerate: async () => {
+          await new Promise((resolve) => setTimeout(resolve, delayMs));
+          return textResult(text);
+        },
+      });
+    }
+
+    function summary(fetchMock: ReturnType<typeof ingestFetchMock>) {
+      return sentTraces(fetchMock)
+        .map((trace) => [
+          trace.input,
+          trace.output,
+          trace.spans.map((span: { output?: unknown }) => span.output),
+        ])
+        .sort();
+    }
+
+    it("sends each run as its own trace", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemma = clientWith(fetchMock);
+      const lemmaTelemetry = vercelAI({ lemma });
+      const telemetry = { functionId: "agent", integrations: [lemmaTelemetry] };
+
+      const answers = await Promise.all([
+        generateText({
+          model: slowModel("answer A", 20),
+          prompt: "question A",
+          telemetry,
+        }),
+        generateText({
+          model: slowModel("answer B", 5),
+          prompt: "question B",
+          telemetry,
+        }),
+      ]);
+      await lemmaTelemetry.flush();
+
+      expect(answers.map((answer) => answer.text)).toEqual([
+        "answer A",
+        "answer B",
+      ]);
+      expect(summary(fetchMock)).toEqual([
+        ["question A", "answer A", ["answer A"]],
+        ["question B", "answer B", ["answer B"]],
+      ]);
+      expect(lemma.traces.size).toBe(0);
+    });
+
+    it("stops one run without touching the other", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemmaTelemetry = vercelAI({ lemma: clientWith(fetchMock) });
+      const telemetry = { functionId: "agent", integrations: [lemmaTelemetry] };
+      const controller = new AbortController();
+
+      const stopped = streamText({
+        model: new MockLanguageModelV3({
+          doStream: async () => ({
+            stream: simulateReadableStream({
+              chunks: [
+                { type: "stream-start" as const, warnings: [] },
+                { type: "text-start" as const, id: "t1" },
+                ...["a", "b", "c"].map((delta) => ({
+                  type: "text-delta" as const,
+                  id: "t1",
+                  delta,
+                })),
+              ],
+              chunkDelayInMs: 10,
+            }),
+          }),
+        }),
+        prompt: "stop me",
+        abortSignal: controller.signal,
+        telemetry,
+      });
+      const [, finished] = await Promise.all([
+        (async () => {
+          for await (const part of stopped.fullStream) {
+            if (part.type === "text-delta") controller.abort();
+          }
+        })(),
+        generateText({
+          model: slowModel("done", 5),
+          prompt: "finish me",
+          telemetry,
+        }),
+      ]);
+      await lemmaTelemetry.flush();
+
+      expect(finished.text).toBe("done");
+      const traces = sentTraces(fetchMock);
+      const byInput = Object.fromEntries(
+        traces.map((trace) => [trace.input, trace]),
+      );
+      expect(Object.keys(byInput).sort()).toEqual(["finish me", "stop me"]);
+      expect(byInput["stop me"].metadata).toEqual({
+        [CANCELLED_METADATA_KEY]: true,
+      });
+      expect(byInput["finish me"]).toMatchObject({ output: "done" });
+      expect(byInput["finish me"].metadata).toEqual({});
     });
   });
 

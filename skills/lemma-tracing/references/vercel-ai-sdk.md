@@ -6,7 +6,7 @@ Use this reference when the app uses Vercel AI SDK v7 or v6.
 
 1. Detect AI SDK version from package files and call shape.
 2. Use `vercelAI()` so the AI SDK run becomes one Lemma trace, model calls become Lemma generations, and tool executions become Lemma tool calls.
-3. Create a **new** `vercelAI()` integration per AI SDK operation. Do not share one instance across concurrent runs.
+3. On AI SDK v7, one `vercelAI()` can be shared across concurrent calls (each call ID gets its own trace) when its options are the same for every call. Create one per request when `vercelAI({ metadata })` carries that request's `threadId` / `userId`. On AI SDK v6, which sends no call ID, create one per concurrent call.
 4. Provide a stable agent name through the AI SDK `functionId` or `vercelAI({ agentName })`.
 5. Pass `threadId` and `userId` so Lemma promotes them onto the root trace: `vercelAI({ metadata })` on v7, `experimental_telemetry.metadata` on v6. AI SDK v7 has no `telemetry.metadata`.
 6. Call `flush()` after the operation (especially streaming / serverless). On AI SDK v6, call `fail(error)` when the call throws; AI SDK v7 reports failures and stopped runs to the integration itself.
@@ -39,7 +39,7 @@ Never expose `LEMMA_API_KEY` to browser code or `NEXT_PUBLIC_*`.
 
 ## AI SDK v7
 
-Use `telemetry.integrations`. Instantiate `vercelAI()` per operation and pass `threadId` / `userId` to it as `metadata`.
+Use `telemetry.integrations`. Pass `threadId` / `userId` to `vercelAI()` as `metadata`, which makes the integration per request.
 
 ```typescript
 import { generateText, tool } from "ai";
@@ -174,5 +174,5 @@ For AI SDK-specific debugging:
 - Expect `sending trace` followed by `trace sent`.
 - Confirm `spanCount` includes the model generation and any tool executions.
 - Confirm root `thread_id` / `user_id` when metadata was provided.
-- If streaming never sends, confirm the terminal callback (`onEnd` in v7, `onFinish` in v6) runs and that `flush()` / `shutdown()` was awaited in short-lived runtimes.
-- If you see concurrent-reuse errors, create a new `vercelAI()` per operation instead of sharing one instance.
+- If streaming never sends, confirm the terminal callback (`onEnd` in v7, `onFinish` in v6) runs and that `flush()` / `shutdown()` was awaited in short-lived runtimes. `shutdown()` ends every run in flight on the integration, so on a shared integration call it only at process teardown.
+- `vercelAI() received an AI SDK 6 run while another was in flight` means two AI SDK 6 calls overlapped on one integration, so their spans got mixed into one trace and some were dropped; create one `vercelAI()` per concurrent AI SDK 6 call.
