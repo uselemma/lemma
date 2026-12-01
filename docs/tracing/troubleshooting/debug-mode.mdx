@@ -163,7 +163,7 @@ Use the first missing log line to narrow the problem.
 | What you see | What it means | What to check |
 | --- | --- | --- |
 | No Lemma logs | Debug mode is not enabled in this process, or this code path is not running | Set `LEMMA_DEBUG=1` in the runtime that serves traffic |
-| `trace started`, but no `sending trace` | The callback did not finish, or the trace handle was never ended | Await `lemma.trace(...)`, call `trace.end(...)`, and check thrown errors |
+| `trace started`, but no `sending trace` | The callback did not finish, or the trace handle was never ended | Await `lemma.trace(...)` (`lemma.async_trace(...)` in Python async code), call `trace.end(...)`, and check thrown errors |
 | `sending trace`, then `trace ingest failed` | The SDK reached the endpoint, but ingest rejected the request | Check status code, `hint` field, API key, project ID, `baseUrl`, and network policy |
 | `trace stays open until the returned stream ends`, but no `sending trace` | The callback returned a stream that nobody read to the end or cancelled | Return or read the stream that `lemma.trace()` returned, not the original |
 | `trace changed after its final payload was built; not delivered` | Work was recorded on a trace after its payload was built for the last time, such as from a streaming result the trace doesn’t wait for | Use `vercelAI()`, or a trace handle ended from the stream’s terminal callback |

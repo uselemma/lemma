@@ -10,7 +10,9 @@ meta:
 
 Use `vercelAI()` when your app calls `generateText`, `streamText`, or an AI SDK agent. The integration supports AI SDK v7 and v6. It creates one Lemma trace for each AI SDK run, puts the current user turn on the root, promotes `threadId` / `userId` from metadata, and records model calls and tool executions as child spans.
 
-Create a **new** `vercelAI()` integration for each AI SDK operation. One integration object owns one in-flight run; concurrent reuse fails fast because AI SDK terminal events do not carry a reliable run ID. Sequential reuse after a completed run is supported.
+On AI SDK v7, one `vercelAI()` integration can serve concurrent calls: the AI SDK tags every event of a call with its call ID, and the integration keeps a separate trace per call. Share one integration when its options are the same for every call. Create one per request when its `metadata` carries that request’s `threadId` / `userId`, since AI SDK v7 has no per-call telemetry metadata.
+
+AI SDK v6 sends no call ID, so create a new `vercelAI()` for each concurrent v6 call. When two v6 runs overlap on one integration, it logs one warning, and their spans get mixed into one trace with some dropped. Sequential reuse works on both versions.
 
 A complete docs-chat agent using this integration lives in [`examples/vercel-ai`](https://github.com/uselemma/lemma/tree/main/examples/vercel-ai). See [Runnable examples](/guides/examples).
 
@@ -20,9 +22,11 @@ A complete docs-chat agent using this integration lives in [`examples/vercel-ai`
 npm install @uselemma/tracing ai zod
 ```
 
+`vercelAI()` reads `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` from the environment unless you pass `apiKey` and `projectId`. When a credential is missing from both, the integration logs one `console.error` per process, naming the missing variable. Your AI SDK calls still complete, and the integration drops its traces.
+
 ## AI SDK v7
 
-Pass a fresh Lemma telemetry integration to the AI SDK `telemetry.integrations` option. Use `telemetry.functionId` for the agent name. AI SDK v7 has no `telemetry.metadata`, so pass conversation identity to `vercelAI({ metadata })`. Lemma doesn’t read `threadId` or `userId` from the AI SDK’s `runtimeContext`, even when `telemetry.includeRuntimeContext` includes them.
+Pass a Lemma telemetry integration to the AI SDK `telemetry.integrations` option. Use `telemetry.functionId` for the agent name. AI SDK v7 has no `telemetry.metadata`, so pass conversation identity to `vercelAI({ metadata })`. Lemma doesn’t read `threadId` or `userId` from the AI SDK’s `runtimeContext`, even when `telemetry.includeRuntimeContext` includes them.
 
 ```typescript
 import { generateText, tool } from "ai";
@@ -56,17 +60,17 @@ try {
       integrations: [lemmaTelemetry],
     },
   });
-  await lemmaTelemetry.flush();
   return result.text;
-} catch (error) {
-  await lemmaTelemetry.fail(error);
-  throw error;
+} finally {
+  await lemmaTelemetry.flush();
 }
 ```
 
+AI SDK v7 reports a failed call to the integration through `onError`, so the run is sent with status `ERROR` without a `catch` for Lemma. Flushing in `finally` sends a failed or stopped run before a serverless function exits.
+
 ## AI SDK v6
 
-For AI SDK v6, pass the same helper through `experimental_telemetry.integrations`. Use `experimental_telemetry.functionId` for the agent name.
+For AI SDK v6, pass the same helper through `experimental_telemetry.integrations`. Use `experimental_telemetry.functionId` for the agent name. AI SDK v6 doesn’t report errors to telemetry integrations, so call `fail(error)` when the call throws.
 
 ```typescript
 import { generateText, tool } from "ai";
@@ -110,7 +114,7 @@ try {
 
 ## Streaming
 
-Use the same per-operation integration with `streamText`. Call `flush()` after the stream finishes to send the trace. Call `fail(error)` if the call throws before a terminal callback. When the route returns the stream as its response, flush after the response is sent, as [Flush a framework integration](/tracing/instrumentation/serverless-and-edge#flush-a-framework-integration) shows for Next.js, Vercel Functions, and Cloudflare Workers.
+Use the same integration with `streamText`. Call `flush()` after the stream finishes to send the trace. When the route returns the stream as its response, flush after the response is sent, as [Flush a framework integration](/tracing/instrumentation/serverless-and-edge#flush-a-framework-integration) shows for Next.js, Vercel Functions, and Cloudflare Workers.
 
 ```typescript
 import { streamText } from "ai";
@@ -129,18 +133,23 @@ const lemmaTelemetry = vercelAI({
 const result = streamText({
   model,
   prompt: userMessage,
+  abortSignal: request.signal,
   telemetry: {
     functionId: "support-agent",
     integrations: [lemmaTelemetry],
   },
 });
 
-for await (const _part of result.fullStream) {
-  // stream to your response
+try {
+  for await (const _part of result.fullStream) {
+    // stream to your response
+  }
+} finally {
+  await lemmaTelemetry.flush();
 }
-
-await lemmaTelemetry.flush();
 ```
+
+Passing the request’s signal as `abortSignal` stops the run when the user presses **Stop** or disconnects. The loop then ends with an `abort` part, which needs no handling for Lemma: see [How Lemma records a stopped run](#how-lemma-records-a-stopped-run).
 
 ## What Lemma records
 
@@ -149,6 +158,8 @@ await lemmaTelemetry.flush();
 | Run start / finish | Root trace with current-turn input, final answer or root error, `thread_id` / `user_id`, and real wall-clock bounds |
 | Model call / step | Generation with model, provider, normalized messages, structured assistant output, and duration |
 | Tool execution | Tool call with name, arguments, result or soft/hard error (never both success output and error), and duration |
+
+When a model call ends with `finishReason: "error"`, for example because the provider sent an error mid-stream, Lemma marks that generation failed with `Model call ended with finishReason "error"` and keeps its partial output. When the run’s last step ends that way, the root fails too. The AI SDK sends the provider’s error only to your own `onError`, so Lemma records the run as a success when the provider reports a different finish reason after the error.
 
 AI SDK v7 includes model and tool durations. AI SDK v6 includes tool execution durations; model-call durations are inferred from start and finish timestamps when the AI SDK omits an explicit duration. `system` / `instructions` is prepended onto `messages` or `prompt` so generations include the playbook that was sent for that step.
 
@@ -163,17 +174,19 @@ vercelAI({
 })
 ```
 
-For advanced cases, you can still attach to an existing trace by passing `vercelAI({ trace })` or by calling AI SDK inside a `lemma.trace()` callback. If you use the callback form of `lemma.trace()`, the callback owns trace closure. If you pass a trace handle to `vercelAI({ trace })`, the integration closes it automatically at the end of the AI SDK operation.
+For advanced cases, you can still attach to an existing trace by passing `vercelAI({ trace })` or by calling AI SDK inside a `lemma.trace()` callback. If you use the callback form of `lemma.trace()`, the callback owns trace closure. If you pass a trace handle to `vercelAI({ trace })`, the integration closes it automatically at the end of the AI SDK operation. An integration created with `trace` records every call into that one trace, so use it for one call at a time.
 
 Prompts, tool inputs, tool outputs, model output, and error messages are always recorded. Redact secrets and sensitive user data before they reach the AI SDK call.
 
-## Abort, flush, and shutdown
+## Fail, flush, and shut down
 
 | Method | When to use |
 | --- | --- |
-| `fail(error)` | The AI SDK call threw or was aborted before a terminal telemetry callback |
+| `fail(error)` | AI SDK v6: the call threw. AI SDK v7 reports failures to the integration itself. An `AbortError` or `ResponseAborted` marks the run stopped instead of failed |
 | `flush()` | Send the integration’s completed traces and await ingest delivery |
-| `shutdown()` | Flush and clear state in workers / serverless teardown |
+| `shutdown()` | End every run still in flight on this integration, then flush; for worker or serverless teardown |
+
+On AI SDK v6, `fail(error)` applies to the run in flight. On AI SDK v7, `fail(error)` updates a run only when the AI SDK reported that error or the integration has handled a single call. Otherwise Lemma sends the error as a separate failed trace. An `AbortError` or `ResponseAborted` the AI SDK didn’t report changes nothing, unless you passed `vercelAI({ trace })`, which ends that trace instead.
 
 ```typescript
 const lemmaTelemetry = vercelAI();
@@ -187,12 +200,23 @@ try {
       integrations: [lemmaTelemetry],
     },
   });
-  await lemmaTelemetry.flush();
   return result.text;
-} catch (error) {
-  await lemmaTelemetry.fail(error);
-  throw error;
 } finally {
   await lemmaTelemetry.shutdown();
 }
 ```
+
+The example creates its integration per request, so `shutdown()` ends only that request’s run. On an integration shared across requests, call `shutdown()` only at process teardown: it ends every run still in flight.
+
+## How Lemma records a stopped run
+
+A run the caller stops through `abortSignal` isn’t an agent failure, so Lemma doesn’t record it as one. The integration sends it as a normal trace, with the output of the last finished step and `cancelled: true` in the trace metadata. A timeout is different: when the signal’s reason is a `TimeoutError`, for example from the AI SDK `timeout` option, the run is sent as `ERROR`.
+
+The integration detects the stop on both SDK versions:
+
+- **AI SDK v7**: `streamText` reports it through `onAbort`. `generateText` reports it to `onError` as the error it throws, which Lemma treats as a stop when it’s an `AbortError` (an abort without a reason) or the `ResponseAborted` that Next.js uses for a disconnect
+- **AI SDK v6**: the integration listens to the `abortSignal` you pass to the call
+
+AI SDK v7 doesn’t pass the signal to telemetry integrations, so a `generateText` stopped with any other reason, such as `controller.abort("stopped")`, is sent as `ERROR`. Call `abort()` without a reason to keep it a stop.
+
+A trace you pass in with `vercelAI({ trace })` ends the same way but doesn’t get the `cancelled` key. The callback form of `lemma.trace()` records an abort that escapes its callback as an error.
