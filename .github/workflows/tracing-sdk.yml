@@ -85,13 +85,14 @@ jobs:
         with:
           enable-cache: true
 
+      # Not editable: the tests import the built wheel a 3.9 user installs.
       - name: Import with no extras
         run: |
           uv venv --no-project --python 3.9 .venv-floor
-          uv pip install --python .venv-floor/bin/python -e packages/py/tracing
+          uv pip install --python .venv-floor/bin/python packages/py/tracing
           .venv-floor/bin/python -c "import uselemma_tracing"
 
       - name: Test
         run: |
-          uv pip install --python .venv-floor/bin/python -e "packages/py/tracing[dev]"
+          uv pip install --python .venv-floor/bin/python "packages/py/tracing[dev]"
           .venv-floor/bin/python -m pytest packages/py/tracing/tests

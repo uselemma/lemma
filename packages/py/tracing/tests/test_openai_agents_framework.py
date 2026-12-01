@@ -7,12 +7,14 @@ Replaces the default OpenAI trace backend so CI never calls api.openai.com.
 from __future__ import annotations
 
 import asyncio
+import sys
 from collections.abc import AsyncIterator
 from typing import Any
 
 import pytest
 
-pytest.importorskip("agents")
+if sys.version_info < (3, 10):
+    pytest.skip("openai-agents needs Python 3.10+", allow_module_level=True)
 
 from agents import Agent, Runner, set_trace_processors, trace
 from agents.items import ModelResponse
