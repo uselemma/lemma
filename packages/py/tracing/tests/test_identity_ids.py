@@ -17,7 +17,10 @@ def test_trace_sends_integer_ids_as_strings():
 
     lemma.trace("support-agent", lambda _trace: "ok", thread_id=7, user_id=42)
     turn = lemma.start_turn("support-agent", thread_id=8, user_id=43)
+    token = turn.export()
     turn.end(output="ok")
+
+    assert (token["threadId"], token["userId"]) == ("8", "43")
 
     sent = [call["body"]["trace"] for call in calls]
     assert [(t["thread_id"], t["user_id"]) for t in sent] == [("7", "42"), ("8", "43")]
@@ -57,7 +60,7 @@ def test_openai_agents_reads_integer_ids_from_trace_metadata():
         trace_id = "trace-1"
         name = "agent"
         group_id = None
-        metadata = {"thread_id": 123, "user_id": 42}
+        metadata = {"thread_id": True, "threadId": 123, "user_id": 42}
 
     processor.on_trace_start(Trace())
     processor.on_trace_end(Trace())

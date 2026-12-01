@@ -45,7 +45,7 @@ When one user has a back-and-forth with your agent, each turn is its own trace. 
 
 ## Attach a user id
 
-Set `userId` / `user_id` on the trace so Lemma can filter conversations by person. Lemma keeps a thread or user id only as a string. In Python, an integer id, such as a database primary key, is sent as a string.
+Set `userId` / `user_id` on the trace so Lemma can filter conversations by person. Lemma drops a thread or user id that isn’t a string. The Python SDK converts an integer id, such as a database primary key, to a string before it sends the trace.
 
 <Tabs>
   <Tab title="TypeScript">
