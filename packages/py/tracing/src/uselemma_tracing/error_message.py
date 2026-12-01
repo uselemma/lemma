@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import json
 from typing import Any
+
+from .serialize import dumps_json
 
 GENERIC_ERROR_NAME = "Error"
 
@@ -76,9 +77,10 @@ def _stringify(error: dict[str, Any]) -> str:
     try:
         # Compact separators keep the text identical to the TypeScript SDK's
         # JSON.stringify, so the same failure groups as one message.
-        text = json.dumps(error, default=str, separators=(",", ":"))
+        text = dumps_json(error, separators=(",", ":"))
         if text and text != "{}":
             return text
-    except (TypeError, ValueError):
+    except ValueError:
+        # An int too long to print as text; every other value encodes.
         pass
     return str(error).strip() or GENERIC_ERROR_NAME
