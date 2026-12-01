@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
-import { captureWarnings, jsonBody, withFakeTimers } from "../test-helpers";
+import {
+  captureWarnings,
+  gate,
+  jsonBody,
+  settlesWithin,
+  withFakeTimers,
+} from "../test-helpers";
 import { INGEST_MAX_ATTEMPTS } from "./delivery";
 import { langChain, langGraph } from "./langchain";
 
@@ -893,6 +899,29 @@ describe("langChain", () => {
     ).resolves.toBeUndefined();
     expect(fetchMock).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  it("returns from root end callbacks before ingest answers, and flush awaits the sends", async () => {
+    const ingest = gate();
+    const fetchMock = vi.fn(async () => {
+      await ingest.opened;
+      return new Response("{}", { status: 201 });
+    });
+    const h = handler(fetchMock);
+
+    h.handleChainStart({ name: "ok-agent" }, "hi", "chain-1");
+    h.handleChainStart({ name: "failing-agent" }, "hi", "chain-2");
+    const callbacks = Promise.all([
+      h.handleChainEnd("done", "chain-1"),
+      h.handleChainError(new Error("boom"), "chain-2"),
+    ]);
+    expect(await settlesWithin(callbacks, 50)).toBe(true);
+
+    const flushing = h.flush();
+    expect(await settlesWithin(flushing, 50)).toBe(false);
+    ingest.open();
+    await flushing;
+    expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
   it("forwards release onto the ingest payload", async () => {

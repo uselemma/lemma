@@ -2,15 +2,23 @@
  * Drive Lemma's LangChain handler through real LangChain / LangGraph.
  * No network: FakeListChatModel + mocked ingest.
  */
+import { BaseCallbackHandler } from "@langchain/core/callbacks/base";
+import { awaitAllCallbacks } from "@langchain/core/callbacks/promises";
 import { HumanMessage } from "@langchain/core/messages";
 import { tool } from "@langchain/core/tools";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { RunnableLambda } from "@langchain/core/runnables";
 import { END, MessagesAnnotation, START, StateGraph } from "@langchain/langgraph";
 import { createAgent } from "langchain";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { ingestFetchMock, jsonBody, LEMMA_PROJECT_ID } from "../test-helpers";
+import {
+  gate,
+  ingestFetchMock,
+  jsonBody,
+  LEMMA_PROJECT_ID,
+  settlesWithin,
+} from "../test-helpers";
 import { langChain, langGraph } from "./langchain";
 
 function handler(
@@ -106,6 +114,65 @@ describe("langChain through real LangChain", () => {
     expect(
       trace.spans.some((span: { type: string }) => span.type === "tool"),
     ).toBe(true);
+  });
+});
+
+describe("langChain delivery and LangChain's callback queue", () => {
+  it("keeps the shared callback queue free while ingest is slow, and flush awaits every root", async () => {
+    const ingest = gate();
+    const fetchMock = vi.fn(async () => {
+      await ingest.opened;
+      return new Response("{}", { status: 201 });
+    });
+    const h = handler(fetchMock);
+    const otherChainEnds: string[] = [];
+    class OtherHandler extends BaseCallbackHandler {
+      name = "other";
+      handleChainEnd(_outputs: unknown, runId: string) {
+        otherChainEnds.push(runId);
+      }
+    }
+    const chain = RunnableLambda.from(async (x: number) => `out-${x}`);
+
+    try {
+      await Promise.all(
+        Array.from({ length: 5 }, (_, i) =>
+          chain.invoke(i, { callbacks: [h, new OtherHandler()] }),
+        ),
+      );
+      const flushing = h.flush();
+      expect(await settlesWithin(flushing, 50)).toBe(false);
+      expect(await settlesWithin(awaitAllCallbacks(), 200)).toBe(true);
+      expect(otherChainEnds).toHaveLength(5);
+
+      ingest.open();
+      await flushing;
+      expect(fetchMock).toHaveBeenCalledTimes(5);
+    } finally {
+      ingest.open();
+    }
+  });
+
+  it("flush right after invoke sends every root while another handler holds the queue", async () => {
+    const fetchMock = ingestFetchMock();
+    const h = handler(fetchMock);
+    class SlowHandler extends BaseCallbackHandler {
+      name = "slow";
+      async handleChainEnd() {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+      }
+    }
+    const chain = RunnableLambda.from(async (x: number) => `out-${x}`);
+
+    await Promise.all(
+      Array.from({ length: 5 }, (_, i) =>
+        chain.invoke(i, { callbacks: [new SlowHandler(), h] }),
+      ),
+    );
+    await h.flush();
+
+    expect(fetchMock).toHaveBeenCalledTimes(5);
+    await awaitAllCallbacks();
   });
 });
 

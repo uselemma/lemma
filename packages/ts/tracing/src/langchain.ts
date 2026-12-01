@@ -703,6 +703,13 @@ export class LemmaLangChainCallbackHandler {
   ignore_chain = false;
   ignore_agent = false;
   ignore_retriever = false;
+  /**
+   * Callbacks only record in memory and schedule delivery, so LangChain runs
+   * them inline instead of on its process-wide callback queue (concurrency 1).
+   * A root's end callback has therefore run before `invoke()` resolves, and
+   * `flush()` sees its send.
+   */
+  awaitHandlers = true;
   private lemma: Lemma | undefined;
   private readonly runs = new Map<RunId, StoredRun>();
   private readonly traces = new Map<string, StoredTrace>();
@@ -943,25 +950,33 @@ export class LemmaLangChainCallbackHandler {
 
     if (stored.rootError) {
       stored.handle.fail(stored.rootError);
-      const promise = stored.handle.end(timing);
-      this.trackPending(promise);
-      await promise;
+      await stored.handle.end(timing);
       return;
     }
 
     if (stored.rootOutput === undefined) {
-      const promise = stored.handle.end(timing);
-      this.trackPending(promise);
-      await promise;
+      await stored.handle.end(timing);
       return;
     }
 
-    const promise = stored.handle.end({
+    await stored.handle.end({
       output: stored.rootOutput,
       ...timing,
     });
+  }
+
+  /**
+   * Send the trace on a later macrotask and track it in `pending`. Callbacks
+   * never await delivery, and recordResult(invoke return) can still stamp
+   * usage onto generations whose callback event omitted it.
+   */
+  private scheduleFinalize(owningTraceId: string, stored: StoredTrace) {
+    const promise = new Promise<void>((resolve, reject) => {
+      scheduleMacrotask(() => {
+        this.finalizeTrace(owningTraceId, stored).then(resolve, reject);
+      });
+    });
     this.trackPending(promise);
-    await promise;
   }
 
   private maybeFinalizeOwner(run: StoredRun, endedAt: Date) {
@@ -969,15 +984,7 @@ export class LemmaLangChainCallbackHandler {
     const stored = this.traces.get(run.owningTraceId);
     if (!stored || stored.ended) return;
     this.noteBounds(stored, run.startedAt, endedAt);
-    // Delay the HTTP send so recordResult(invoke return) can stamp usage
-    // onto generations whose callback event omitted it.
-    const promise = new Promise<void>((resolve, reject) => {
-      scheduleMacrotask(() => {
-        this.finalizeTrace(run.owningTraceId, stored).then(resolve, reject);
-      });
-    });
-    this.trackPending(promise);
-    return promise;
+    this.scheduleFinalize(run.owningTraceId, stored);
   }
 
   /**
@@ -1086,7 +1093,7 @@ export class LemmaLangChainCallbackHandler {
 
     this.runs.delete(runId);
     if (run.ownsTrace && stored) {
-      await this.finalizeTrace(run.owningTraceId, stored);
+      this.scheduleFinalize(run.owningTraceId, stored);
     }
   }
 
@@ -1113,7 +1120,7 @@ export class LemmaLangChainCallbackHandler {
 
     this.runs.delete(runId);
     if (run.ownsTrace && stored) {
-      await this.finalizeTrace(run.owningTraceId, stored);
+      this.scheduleFinalize(run.owningTraceId, stored);
     }
   }
 
@@ -1291,7 +1298,7 @@ export class LemmaLangChainCallbackHandler {
     this.runs.delete(runId);
 
     if (run.ownsTrace) {
-      void this.maybeFinalizeOwner(run, endedAt);
+      this.maybeFinalizeOwner(run, endedAt);
       return;
     }
 
@@ -1299,7 +1306,7 @@ export class LemmaLangChainCallbackHandler {
     const deferred = this.deferredOwnerFor(run.owningTraceId);
     if (deferred) {
       this.runs.delete(deferred.rootRunId);
-      void this.maybeFinalizeOwner(deferred, endedAt);
+      this.maybeFinalizeOwner(deferred, endedAt);
     }
   }
 
@@ -1313,7 +1320,7 @@ export class LemmaLangChainCallbackHandler {
     const stored = this.storedTrace(deferred.owningTraceId);
     if (stored && rootError) this.noteRootError(stored, rootError);
     this.runs.delete(deferred.rootRunId);
-    void this.maybeFinalizeOwner(deferred, endedAt);
+    this.maybeFinalizeOwner(deferred, endedAt);
   }
 
   async handleLLMError(error: unknown, runId: RunId) {
@@ -1337,7 +1344,7 @@ export class LemmaLangChainCallbackHandler {
 
     this.runs.delete(runId);
     if (run.ownsTrace) {
-      void this.maybeFinalizeOwner(run, endedAt);
+      this.maybeFinalizeOwner(run, endedAt);
       return;
     }
     void this.finalizeDeferredOwner(run.owningTraceId, endedAt, message);
@@ -1424,7 +1431,7 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    void this.maybeFinalizeOwner(run, endedAt);
+    this.maybeFinalizeOwner(run, endedAt);
   }
 
   async handleToolError(error: unknown, runId: RunId) {
@@ -1448,7 +1455,7 @@ export class LemmaLangChainCallbackHandler {
 
     this.runs.delete(runId);
     if (run.ownsTrace) {
-      void this.maybeFinalizeOwner(run, endedAt);
+      this.maybeFinalizeOwner(run, endedAt);
       return;
     }
     void this.finalizeDeferredOwner(run.owningTraceId, endedAt, message);
@@ -1519,7 +1526,7 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    void this.maybeFinalizeOwner(run, endedAt);
+    this.maybeFinalizeOwner(run, endedAt);
   }
 
   async handleRetrieverError(error: unknown, runId: RunId) {
@@ -1542,7 +1549,7 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    void this.maybeFinalizeOwner(run, endedAt);
+    this.maybeFinalizeOwner(run, endedAt);
   }
 
   /** Send completed traces and await ingest delivery. */
