@@ -14,6 +14,7 @@ from uselemma_tracing.delivery import (
     INGEST_REQUEST_TIMEOUT_SECONDS,
 )
 from uselemma_tracing.debug_mode import disable_debug_mode, enable_debug_mode
+from uselemma_tracing.serialize import TRACE_STRING_MAX_LENGTH
 
 PROJECT_ID = "10000000-0000-0000-0000-000000000001"
 
@@ -1238,6 +1239,37 @@ def test_max_payload_bytes_truncates_before_transport():
     assert payload["trace"]["input"]["__lemma_truncated__"] is True
     assert payload["trace"]["name"] == "support-agent"
     assert payload["trace"]["spans"][0]["name"] == "hook"
+
+
+def test_ingest_body_cuts_every_long_string_field():
+    calls = []
+    lemma = Lemma(api_key="key", project_id=PROJECT_ID, transport=make_transport(calls))
+    document = "d" * (TRACE_STRING_MAX_LENGTH + 5)
+    cut = "d" * TRACE_STRING_MAX_LENGTH + "…[truncated 5 chars]"
+
+    def run(trace):
+        trace.record_tool(
+            name="read_file",
+            input={"path": "big.txt"},
+            output=document,
+            metadata={"preview": document},
+        )
+        trace.record_generation(
+            name="summarize",
+            model="gpt-4o",
+            llm_input_messages=[{"role": "user", "content": document}],
+        )
+        return "summary"
+
+    lemma.trace("reader", run, input=document)
+
+    trace = calls[0]["body"]["trace"]
+    tool, generation = trace["spans"]
+    assert trace["input"] == cut
+    assert trace["output"] == "summary"
+    assert tool["output"] == cut
+    assert tool["metadata"] == {"preview": cut}
+    assert generation["attributes"]["llm.input_messages.0.message.content"] == cut
 
 
 def test_deduplicate_span_content_stores_parent_reference():

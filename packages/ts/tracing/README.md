@@ -359,7 +359,11 @@ spans become Lemma generations, function spans become Lemma tool spans, and
 other OpenAI Agents spans are preserved as regular spans.
 
 Put conversation identity on the OpenAI Agents trace (`groupId` → `thread_id`,
-metadata `userId` → `user_id`). Call `forceFlush()` to send the trace.
+metadata `userId` → `user_id`). Call `forceFlush()` after the trace ends (after
+`run()` returns, after `await result.completed` for a streamed run, or after
+`withTrace()` returns) to send it. It waits only for traces that already
+ended, so concurrent traces on the same processor stay intact; call
+`shutdown()` before the process exits to also send traces still open.
 
 Function spans stay nested under their OpenAI parent span. To verify nesting
 locally, enable debug mode and check that the tool span log includes the
@@ -380,7 +384,13 @@ Pass `langChain()` as a LangChain callback handler. Each root run (chain, standa
 LLM/tool/retriever) owns one Lemma trace with current-turn input, final output or
 root error, promoted `threadId` / `userId`, and real wall-clock bounds. Nested
 chains, generations, tools, and retrievers keep typed parent IDs with orphan-safe
-fallback. Call `flush()` to send the trace.
+fallback. Call `flush()` after a run to send its trace. It waits only for
+traces whose root run already ended, so concurrent traces on the same handler
+stay intact; call `shutdown()` before the process exits to also send traces
+still open. A trace whose root never ends, such as an abandoned stream, is sent
+as a partial trace by a start callback once it has been idle for
+`openTraceTtlMs` (default 2 hours; `null` disables). Start callbacks check at
+most once per `evictionIntervalMs` (default 5 minutes).
 
 ```typescript
 import { ChatOpenAI } from "@langchain/openai";
