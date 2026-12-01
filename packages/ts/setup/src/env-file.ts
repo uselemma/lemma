@@ -328,7 +328,7 @@ type EnvWrite =
       removed: string[];
       mode: number | null;
     }
-  | { written: false; reason: string };
+  | { written: false; reason: string; advice: string | null };
 
 /**
  * The one writer of `.env`: sets and removes `values` in place, owner-only
@@ -342,7 +342,11 @@ async function upsertEnvFile(
   try {
     const file = await readEnvFile(path, run);
     if (file.kind === "not-editable") {
-      return { written: false, reason: notWrittenReason(path, file.why) };
+      return {
+        written: false,
+        reason: notWrittenReason(path, file.why),
+        advice: notWrittenAdvice(path, file.why),
+      };
     }
     const assignments = parseEnvAssignments(file.contents ?? "");
     const removed = leftovers(values, assignments);
@@ -373,9 +377,18 @@ async function upsertEnvFile(
     return {
       written: false,
       reason: `setup could not write ${path} (${failureReason(error)})`,
+      advice: null,
     };
   }
 }
+
+/**
+ * Where the ingest key was placed, or why not, with the advice that goes
+ * with the reason when the reason is one the user can act on.
+ */
+export type IngestPlacement =
+  | Extract<Placement, { placed: true }>
+  | { placed: false; reason: string; advice: string | null };
 
 /**
  * Writes the new ingest key, its project, and the app's API values to `.env`
@@ -388,10 +401,12 @@ export async function placeIngestKey(input: {
   apiKey: string;
   appEnv: AppEnv;
   run: RunCommand;
-}): Promise<Placement> {
+}): Promise<IngestPlacement> {
   const { path } = input.target;
   const write = await upsertEnvFile(path, newKeyValues(input), input.run);
-  if (!write.written) return { placed: false, reason: write.reason };
+  if (!write.written) {
+    return { placed: false, reason: write.reason, advice: write.advice };
+  }
   const variables = listed(input.appEnv.variables);
   return {
     placed: true,
@@ -431,7 +446,7 @@ async function writeKeptApiValues(
   const needed = setEntries(appEnv.apiValues);
   const write: EnvWrite =
     target.kind === "private"
-      ? { written: false, reason: target.reason }
+      ? { written: false, reason: target.reason, advice: target.advice }
       : await upsertEnvFile(target.path, appEnv.apiValues, run);
   if (!write.written) {
     const add = needed.map(([name, value]) => `${name}=${value}`);
