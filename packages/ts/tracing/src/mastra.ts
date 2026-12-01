@@ -1,4 +1,9 @@
-import { type Lemma, type SpanOptions, type TraceHandle } from "./client";
+import {
+  type Lemma,
+  type SpanOptions,
+  startBackgroundTrace,
+  type TraceHandle,
+} from "./client";
 import { failedBeforeSending } from "./delivery";
 import { reportDroppedTrace } from "./dropped-traces";
 import { describeError } from "./error-message";
@@ -452,7 +457,7 @@ export class LemmaMastraExporter {
     const endedAt = toDate(root.endTime) ?? new Date();
     const recordedIds = new Set(children.map((child) => child.id));
 
-    const trace = lemma.trace({
+    const trace = startBackgroundTrace(lemma, {
       id: root.traceId,
       name: this.options.agentName ?? resolveAgentName(root),
       input: rootTraceInput(root.input),
