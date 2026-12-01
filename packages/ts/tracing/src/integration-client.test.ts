@@ -38,6 +38,25 @@ describe("integrationClientGetter", () => {
     expect(console.error).toHaveBeenCalledTimes(1);
   });
 
+  it("names the missing variable for each integration once", () => {
+    vi.stubEnv("LEMMA_PROJECT_ID", "");
+    for (const integration of ["vercelAI()", "LemmaMastraExporter"] as const) {
+      integrationClientGetter(integration, { apiKey: "key" })();
+      integrationClientGetter(integration, { apiKey: "key" })();
+    }
+
+    expect(
+      vi.mocked(console.error).mock.calls.map(([line]) => String(line)),
+    ).toEqual([
+      expect.stringContaining(
+        "vercelAI() can't send traces: Missing LEMMA_PROJECT_ID. Set LEMMA_API_KEY and LEMMA_PROJECT_ID",
+      ),
+      expect.stringContaining(
+        "LemmaMastraExporter can't send traces: Missing LEMMA_PROJECT_ID.",
+      ),
+    ]);
+  });
+
   it("reports a construction failure other than a missing credential with its cause", () => {
     integrationClientGetter("LemmaMastraExporter", {
       apiKey: "key",

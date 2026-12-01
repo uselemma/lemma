@@ -45,18 +45,6 @@ describe("LemmaMastraExporter when a trace can't be sent", () => {
     expect(warnings).not.toHaveBeenCalled();
   });
 
-  it("names a missing project ID", async () => {
-    vi.stubEnv("LEMMA_PROJECT_ID", "");
-    const errors = vi.spyOn(console, "error").mockImplementation(() => {});
-
-    await emit(mastra({ apiKey: "key" }), "span_ended", root("root_project"));
-
-    expect(errors).toHaveBeenCalledTimes(1);
-    expect(errors.mock.calls[0][0]).toContain(
-      "can't send traces: Missing LEMMA_PROJECT_ID.",
-    );
-  });
-
   it("reports a trace it fails to build as dropped", async () => {
     const warnings = captureWarnings();
     const lemma = new Lemma({ apiKey: "key", projectId: LEMMA_PROJECT_ID });
