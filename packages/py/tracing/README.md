@@ -182,7 +182,8 @@ while its callback runs doesn't wait for delivery: the cancellation reaches you
 at once and the trace is delivered in the background. Use `ingest()` when you
 need a failed send to raise so you can retry: it sends once and does not retry.
 `TraceHandle.end()` delivers through `ingest()`, so a failed send raises there
-too.
+too. Call `end()` again to resend the same trace; once a send succeeds, later
+calls do nothing.
 
 A serverless runtime that freezes the process once your handler returns can
 lose the background upload of a cancelled `async_trace`. Put the timeout inside
