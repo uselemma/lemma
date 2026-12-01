@@ -735,18 +735,14 @@ export class NoopSpanHandle {
   tool() {}
 }
 
-/**
- * Traces whose last send can't change anymore: an automatic send once its
- * payload is built, a strict send once it succeeded.
- */
-const sentTraces = new WeakSet<TraceContext>();
-
 export class TraceContext {
   private readonly spans: SdkTraceSpanPayload[] = [];
   private readonly spanHandles = new Map<string, SpanHandle>();
   /** Boxed, so an output set to undefined still counts as set. */
   private rootOutput: { value: unknown } | undefined;
   private traceError: string | null = null;
+  /** Set by {@link markSent}; cleared by the first change after it. */
+  private sent = false;
   readonly id: string;
 
   constructor(
@@ -821,13 +817,22 @@ export class TraceContext {
   }
 
   changed() {
-    // Unmarked on the first late change, so it's logged once per send.
-    if (sentTraces.delete(this)) {
+    if (this.sent) {
+      this.sent = false;
       lemmaDebug("client", "trace changed after it was sent; not delivered", {
         traceId: this.id,
       });
     }
     this.onChange?.();
+  }
+
+  /**
+   * Marks that this trace's last send can't change anymore: an automatic
+   * send once its payload is built, a strict send once it succeeded. Debug
+   * mode then logs the first later change, which isn't delivered.
+   */
+  markSent() {
+    this.sent = true;
   }
 
   setChangeHandler(onChange: () => void) {
@@ -1331,7 +1336,7 @@ export class Lemma {
       STRICT_DELIVERY,
     );
     if (failure) throw failure.error;
-    sentTraces.add(context);
+    context.markSent();
   }
 
   recordSpan(options: DetachedSpanOptions): SpanHandle | NoopSpanHandle {
@@ -1604,7 +1609,7 @@ export class Lemma {
   ) {
     const sending = this.sendTrace(context, startedAt, endedAt, budget);
     // Built by now, and never resent, so a later change isn't delivered.
-    sentTraces.add(context);
+    context.markSent();
     const failure = await sending;
     if (failure) reportDroppedTrace(context.id, failure.cause);
   }
