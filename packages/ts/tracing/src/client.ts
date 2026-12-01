@@ -1079,20 +1079,17 @@ export class TraceHandle extends TraceContext {
   }
 }
 
-/** Key of the method {@link startBackgroundTrace} calls; not public API. */
-const START_BACKGROUND_TRACE = Symbol("startBackgroundTrace");
-
 /**
  * A trace handle whose `end()` delivers with the background budget, for an
- * integration that ends its own trace after the run, where no request waits
- * on the send. A caller's own `lemma.trace()` handle takes the shorter
- * budget a request can wait on.
+ * integration that starts and ends its own trace after the run.
+ *
+ * @internal
  */
 export function startBackgroundTrace(
   lemma: Lemma,
   options: TraceOptions,
 ): TraceHandle {
-  return lemma[START_BACKGROUND_TRACE](options);
+  return lemma.startTrace(options, BACKGROUND_DELIVERY);
 }
 
 export class Lemma {
@@ -1255,7 +1252,7 @@ export class Lemma {
   ): TraceHandle | Promise<T> {
     const traceOptions =
       typeof options === "string" ? { name: options } : options;
-    if (!fn) return this.startHandle(traceOptions, AWAITED_DELIVERY);
+    if (!fn) return this.startTrace(traceOptions, AWAITED_DELIVERY);
     const context = new TraceContext(traceOptions);
     const startedAt = new Date();
     lemmaDebug("client", "trace started", {
@@ -1348,13 +1345,14 @@ export class Lemma {
     return promise;
   }
 
-  /** @internal */
-  [START_BACKGROUND_TRACE](options: TraceOptions): TraceHandle {
-    return this.startHandle(options, BACKGROUND_DELIVERY);
-  }
-
-  /** A trace handle whose `end()` delivers within `budget`. */
-  private startHandle(options: TraceOptions, budget: DeliveryBudget) {
+  /**
+   * A trace handle whose `end()` delivers within `budget`. A caller's
+   * `lemma.trace()` handle uses `AWAITED_DELIVERY`; an integration that
+   * starts and ends its own trace after the run passes `BACKGROUND_DELIVERY`.
+   *
+   * @internal
+   */
+  startTrace(options: TraceOptions, budget: DeliveryBudget): TraceHandle {
     const handle = new TraceHandle(
       options,
       async (trace, startedAt, endedAt) => {

@@ -95,20 +95,14 @@ export type DeliveryBudget = {
   totalTimeoutMs: number;
 };
 
-/**
- * A delivery the caller's request waits on: a callback `lemma.trace()` that
- * doesn't return a stream, and the caller's own `TraceHandle.end()`.
- */
+/** A trace the caller created, which a request may be waiting on. */
 export const AWAITED_DELIVERY: DeliveryBudget = {
   maxAttempts: INGEST_MAX_ATTEMPTS,
   requestTimeoutMs: AWAITED_INGEST_REQUEST_TIMEOUT_MS,
   totalTimeoutMs: AWAITED_INGEST_TOTAL_TIMEOUT_MS,
 };
 
-/**
- * A delivery no request waits on: a trace an integration starts and ends
- * after the run, and a callback trace sent when its returned stream ends.
- */
+/** A trace the SDK sends after the run, which no request waits on. */
 export const BACKGROUND_DELIVERY: DeliveryBudget = {
   maxAttempts: INGEST_MAX_ATTEMPTS,
   requestTimeoutMs: INGEST_REQUEST_TIMEOUT_MS,
