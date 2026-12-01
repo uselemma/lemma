@@ -9,8 +9,8 @@ export async function runVercelAIV6(
     userId?: string;
   },
 ) {
-  // Create one integration per AI SDK operation. Concurrent reuse is unsafe
-  // because AI SDK terminal events do not carry a reliable run ID.
+  // One integration per call: AI SDK v6 events carry no call ID, so
+  // concurrent calls on a shared integration would share one trace.
   const lemmaTelemetry = vercelAI({
     apiKey: process.env.LEMMA_API_KEY,
     projectId: process.env.LEMMA_PROJECT_ID,

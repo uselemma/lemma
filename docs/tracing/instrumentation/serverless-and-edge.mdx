@@ -1,0 +1,184 @@
+---
+title: "Send traces from serverless and edge runtimes"
+sidebarTitle: "Serverless and Edge"
+description: "Finish trace delivery before a serverless or edge runtime stops, and set up the TypeScript SDK on Cloudflare Workers and Durable Objects"
+meta:
+  contentType: "How-to"
+  goal: "Deliver complete traces from Cloudflare Workers, Durable Objects, Next.js, Vercel Functions, and AWS Lambda"
+  audience: "Engineers running a TypeScript agent on a serverless or edge runtime"
+---
+
+Serverless and edge runtimes cancel or freeze work that’s still running once the response is sent, which can cut a trace’s delivery short. Once your traces have ended, pass `lemma.flush()` to the runtime’s `waitUntil()`, call it inside `after()`, or await it last, so delivery finishes first. On Cloudflare Workers, the SDK also needs Node.js compatibility and credentials from the Worker’s bindings. When a Durable Object run outlives its request, build its trace when the run ends and send it with `ingest()`.
+
+## Finish delivery with `lemma.flush()`
+
+`lemma.flush()` waits until every trace the client has started sending is delivered or dropped, and it never rejects. It also waits for a callback trace held open by its returned stream, a plain `ReadableStream` or a native async generator, so it covers a streamed response. It doesn’t wait for:
+
+- A trace handle you haven’t ended
+- A callback trace whose callback is still running
+
+A flush can wait up to about 31 seconds when Lemma doesn’t respond, since each send it waits for keeps its own timeout. Leave that headroom under the runtime’s own limit.
+
+The flush waits only for what has started by the time you call it: `ctx.waitUntil(lemma.flush())` before `trace.end()` waits for nothing. Call it after the trace ends, or inside `after()`, which runs once the response is sent.
+
+The flush also covers the whole client. On a client shared across requests, it also waits for other requests’ sends and streams, and a returned stream that nobody reads or cancels holds it until the runtime’s own limit. A client built per request, as in the Workers example below, scopes the flush to that request.
+
+Pass it to the runtime where the response is sent:
+
+| Runtime | Call |
+| --- | --- |
+| Cloudflare Workers | `ctx.waitUntil(lemma.flush())` |
+| Next.js | `after(() => lemma.flush())`, with `after` from `next/server` |
+| Vercel Functions outside Next.js | `waitUntil(lemma.flush())`, with `waitUntil` from `@vercel/functions` |
+| AWS Lambda | `await lemma.flush()` before the handler returns |
+
+On Workers, a callback that returns the agent’s stream as a plain `ReadableStream` keeps its trace open until the response body is sent, and `ctx.waitUntil(lemma.flush())` keeps the Worker running until that trace is delivered:
+
+```typescript
+export default {
+  async fetch(request: Request, env: Env, ctx: ExecutionContext) {
+    const lemma = lemmaFor(env);
+    const { message } = await request.json<{ message: string }>();
+    const stream = await lemma.trace(
+      { name: "support-agent", input: message },
+      async (trace) => streamAgent(message, trace),
+    );
+    ctx.waitUntil(lemma.flush());
+    return new Response(stream);
+  },
+};
+```
+
+`lemmaFor()` builds the client from the Worker’s bindings, as [Pass credentials from bindings](#pass-credentials-from-bindings) shows. Return the stream `lemma.trace()` gives back, not the one your callback built: the SDK ends the trace when that one is read to the end, cancelled, or fails. Other stream types, such as a LangChain or OpenAI SDK stream, end the trace when the callback returns; [Serverless or streaming handlers](/tracing/troubleshooting/debug-mode#serverless-or-streaming-handlers) lists them.
+
+In a Next.js route, end the trace, also when the agent throws, then schedule the flush with `after()`, which runs once the response is sent:
+
+```typescript
+import { after } from "next/server";
+
+export async function POST(request: Request) {
+  const { message } = await request.json();
+  const trace = lemma.trace({ name: "support-agent", input: message });
+  after(() => lemma.flush());
+  try {
+    const answer = await runAgent(message, trace);
+    void trace.end({ output: answer });
+    return Response.json({ answer });
+  } catch (error) {
+    trace.fail(error);
+    void trace.end();
+    throw error;
+  }
+}
+```
+
+On AWS Lambda, nothing runs after the handler returns, so await `lemma.flush()` last. With response streaming, await the pipe into `responseStream` first, then `await lemma.flush()`. Awaiting the flush before the stream is read would wait for it until the function times out.
+
+## Flush a framework integration
+
+The `vercelAI()`, `openAIAgents()`, and `langChain()` integrations track their own runs, so each has its own flush: `lemmaTelemetry.flush()`, `processor.forceFlush()`, and `lemmaHandler.flush()`. Call an integration’s flush once the response is complete: each waits only for runs that have already finished, so a flush called earlier finds nothing to wait for. `shutdown()` also sends the runs still in progress, for a process that is about to exit.
+
+Where to call the integration’s flush, shown here for `lemmaTelemetry`:
+
+- **Next.js**: `after(() => lemmaTelemetry.flush())`
+- **AWS Lambda**: `await lemmaTelemetry.flush()` after the run, before the handler returns
+- **Cloudflare Workers or Vercel Functions, response not streamed**: pass the integration’s flush to `ctx.waitUntil()` or `waitUntil()` after the run
+- **Cloudflare Workers or Vercel Functions, streamed response**: flush once the body is sent, as below
+
+To flush once a streamed body is sent, pipe it through a `TransformStream` and flush when the pipe settles, also when the client disconnects:
+
+```typescript
+const response = result.toUIMessageStreamResponse();
+const { readable, writable } = new TransformStream();
+const flush = () => lemmaTelemetry.flush();
+ctx.waitUntil(response.body!.pipeTo(writable).then(flush, flush));
+return new Response(readable, response);
+```
+
+## Set up Cloudflare Workers
+
+The SDK runs on Cloudflare Workers and in Durable Objects once the Worker has Node.js compatibility and builds its client from its bindings.
+
+### Turn on Node.js compatibility
+
+The SDK’s entry point imports `node:crypto`, so the Worker needs Node.js compatibility, or it fails to start. Use a compatibility date of 2024-09-23 or later. With a compatibility date before 2026-08-04, also add the `nodejs_compat` flag to your Wrangler config; from that compatibility date on, it’s on by default:
+
+```toml
+compatibility_date = "2025-09-01"
+compatibility_flags = ["nodejs_compat"]
+```
+
+In `wrangler.jsonc`, the same settings are `"compatibility_date"` and `"compatibility_flags"`.
+
+### Pass credentials from bindings
+
+Store the key as a secret with `wrangler secret put LEMMA_API_KEY`, and the project ID and release as vars. For `wrangler dev`, put the same names in `.dev.vars`. Build the client from the handler’s `env`, so it doesn’t depend on whether the runtime fills `process.env`:
+
+```typescript
+import { enableDebugMode, Lemma } from "@uselemma/tracing";
+
+type Env = {
+  LEMMA_API_KEY: string;
+  LEMMA_PROJECT_ID: string;
+  LEMMA_RELEASE?: string;
+  LEMMA_DEBUG?: string;
+};
+
+function lemmaFor(env: Env) {
+  if (env.LEMMA_DEBUG === "1") enableDebugMode();
+  return new Lemma({
+    apiKey: env.LEMMA_API_KEY,
+    projectId: env.LEMMA_PROJECT_ID,
+    release: env.LEMMA_RELEASE,
+  });
+}
+```
+
+The client sends through the Worker’s own `fetch`, so you don’t pass one. Up to `@uselemma/tracing` 7.14.0, pass `fetch: (input, init) => fetch(input, init)` as well: those versions call the Worker’s `fetch` in a way the runtime rejects, and the SDK drops every trace.
+
+### Send the first trace from the Worker
+
+Bindings, `ctx.waitUntil()`, and Node.js compatibility behave as they do in production only inside the Workers runtime, so a Node test or script can pass while the deployed Worker sends nothing. Send the first trace from the Worker itself:
+
+<Steps>
+  <Step title="Turn on debug mode">
+    Add `LEMMA_DEBUG=1` to `.dev.vars`, next to the credentials. `lemmaFor()` above turns on debug mode when it’s set.
+  </Step>
+  <Step title="Run the Worker">
+    Start the Worker with `wrangler dev`, and send it a request that runs the agent.
+  </Step>
+  <Step title="Check the log">
+    Look for `trace sent` in the `wrangler dev` output. [Debug mode](/tracing/troubleshooting/debug-mode) explains the rest of the log.
+  </Step>
+</Steps>
+
+## Trace a Durable Object run that outlives its request
+
+A Durable Object can keep an agent run going across requests and alarms, after the request that started it has ended. Store the run in the object’s storage as it happens, then build one trace when it finishes and send it with [`ingest()`](/tracing/instrumentation/traces#send-a-trace-you-built-yourself). The stored run holds:
+
+- **Identity**: a stable `id`, the `input`, and the `threadId`
+- **Steps**: one record per tool call, with its `name`, a stable span `id`, `input`, `output`, `startedAt`, and `endedAt`
+- **Outcome**: the `answer`, or the `error` when the run failed
+- **Timing**: `startedAt` and `endedAt` as ISO strings
+
+```typescript
+import { Lemma, TraceContext } from "@uselemma/tracing";
+
+async function sendRun(lemma: Lemma, run: StoredRun) {
+  const trace = new TraceContext({
+    id: run.id,
+    name: "support-agent",
+    input: run.input,
+    threadId: run.threadId,
+  });
+  for (const step of run.steps) trace.recordTool(step);
+  if (run.error) trace.fail(run.error);
+  else trace.output(run.answer);
+  await lemma.ingest(trace, {
+    startedAt: new Date(run.startedAt),
+    endedAt: new Date(run.endedAt),
+  });
+}
+```
+
+`ingest()` sends once and throws when the send fails, so keep the stored run until it succeeds. Await `sendRun()` in the alarm handler that finishes the run: Cloudflare retries an alarm that throws. When the run’s `endedAt` is already stored, have the alarm call only `sendRun()`. The retry then resends the same payload from storage, and Lemma skips spans it already stored.
