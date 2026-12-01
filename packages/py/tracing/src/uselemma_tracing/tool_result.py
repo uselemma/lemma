@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from typing import Any
 
-TOOL_ERROR_FALLBACK = "Tool returned an error result"
+from .serialize import dumps_json
 
 
 def tool_result_error(output: Any) -> str | None:
@@ -35,10 +35,7 @@ def tool_result_error(output: Any) -> str | None:
         encoded = _encoded_payload_error(record)
         if encoded:
             return encoded
-        try:
-            return json.dumps(record, default=str)
-        except TypeError:
-            return TOOL_ERROR_FALLBACK
+        return dumps_json(record)
 
     return _encoded_payload_error(record)
 

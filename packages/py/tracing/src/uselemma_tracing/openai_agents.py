@@ -21,7 +21,9 @@ from .openai_agents_generation import (
     reply_from_response,
     span_data_for_attribute,
 )
+from .payload import lookup_id
 from .reply_text import generation_output
+from .serialize import dumps_json
 from .tool_result import tool_result_error
 
 _LIVE_SPAN_DATA_KEYS = (
@@ -111,26 +113,7 @@ def _parse_maybe_json(value: Any) -> Any:
 
 
 def _json(value: Any) -> str | None:
-    if value is None:
-        return None
-    try:
-        return json.dumps(value, separators=(",", ":"), default=str)
-    except TypeError:
-        return str(value)
-
-
-def _lookup_string(
-    sources: list[dict[str, Any] | None],
-    keys: list[str],
-) -> str | None:
-    for source in sources:
-        if not source:
-            continue
-        for key in keys:
-            value = source.get(key)
-            if isinstance(value, str) and value:
-                return value
-    return None
+    return None if value is None else dumps_json(value, separators=(",", ":"))
 
 
 def _message_content(message: Any) -> Any:
@@ -337,12 +320,12 @@ class LemmaOpenAIAgentsProcessor:
             keys.append("thread_id")
         if "threadId" not in keys:
             keys.append("threadId")
-        return _lookup_string([metadata, self.metadata], keys)
+        return lookup_id([metadata, self.metadata], keys)
 
     def _resolve_user_id(self, metadata: dict[str, Any] | None = None) -> str | None:
         if self.user_id_key:
-            return _lookup_string([metadata, self.metadata], [self.user_id_key])
-        return _lookup_string(
+            return lookup_id([metadata, self.metadata], [self.user_id_key])
+        return lookup_id(
             [metadata, self.metadata],
             ["userId", "user_id", "resourceId"],
         )
