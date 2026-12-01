@@ -361,16 +361,21 @@ try {
   ]);
 
   const isolatedHome = join(root, "home");
-  const openCodeNpmCache = join(isolatedHome, ".npm");
+  const opencodeNpmCache = join(isolatedHome, ".npm");
+  // Host OPENCODE_* variables add config directories, config files and flags,
+  // which would load and modify the developer's own OpenCode setup.
+  const hostEnvironment = Object.fromEntries(
+    Object.entries(process.env).filter(([name]) => !name.startsWith("OPENCODE_")),
+  );
   const environment = {
-    ...process.env,
+    ...hostEnvironment,
     HOME: isolatedHome,
-    npm_config_cache: openCodeNpmCache,
+    npm_config_cache: opencodeNpmCache,
     OPENCODE_DISABLE_AUTOUPDATE: "true",
     LEMMA_OPENCODE_DATA_DIR: dataDir,
-    // configDir is OpenCode's global config directory under this value.
-    // Without it OpenCode loads plugins from, and installs dependencies into,
-    // the host's ~/.config/opencode even with HOME isolated.
+    // configDir is OpenCode's global config directory under this value. An
+    // inherited XDG_CONFIG_HOME (GitHub's Ubuntu runners export one) takes
+    // precedence over HOME and would point OpenCode at the host's config.
     XDG_CONFIG_HOME: xdgConfigDir,
     XDG_DATA_HOME: join(root, "xdg-data"),
     XDG_CACHE_HOME: join(root, "xdg-cache"),
@@ -407,11 +412,11 @@ try {
     { cwd: workspaceDir, env: environment, timeoutMilliseconds: 180_000 },
   );
   // OpenCode's npm client caches in npm_config_cache when it loads npm
-  // config and in $HOME/.npm otherwise. Both are openCodeNpmCache, so it
-  // exists only if OpenCode installed a package at runtime.
+  // config and in $HOME/.npm otherwise. Both are opencodeNpmCache, so it
+  // exists only if OpenCode ran its npm client.
   assert(
-    !existsSync(openCodeNpmCache),
-    `OpenCode ran its npm client at runtime (${openCodeNpmCache} exists)`,
+    !existsSync(opencodeNpmCache),
+    `OpenCode ran its npm client at runtime (${opencodeNpmCache} exists):\n${result.stdout}\n${result.stderr}`,
   );
   assert(
     result.stdout.includes("OpenCode E2E complete."),
