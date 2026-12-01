@@ -112,7 +112,18 @@ In `wrangler.jsonc`, the same settings are `"compatibility_date"` and `"compatib
 
 ### Pass credentials from bindings
 
-Store the key as a secret with `wrangler secret put LEMMA_API_KEY`, and the project ID and release as vars. For `wrangler dev`, put the same names in `.dev.vars`. Build the client from the handler’s `env`, so it doesn’t depend on whether the runtime fills `process.env`:
+Store the key and the project ID as Wrangler secrets, as the [setup command](/reference/setup-command) does:
+
+```bash
+npx wrangler secret put LEMMA_API_KEY
+npx wrangler secret put LEMMA_PROJECT_ID
+```
+
+Don’t also list them under `vars`: wrangler refuses a secret whose name a deployed var uses, and deploying a var deletes the secret of the same name. A release name can stay under `vars`.
+
+For `wrangler dev`, put the same names in the Worker’s local file. That’s `.dev.vars` when it exists or there’s no `.env`, and `.env` otherwise, since wrangler reads `.env` only while there’s no `.dev.vars`. The setup command writes the same file. When the Wrangler config declares `secrets`, also list the names under `secrets.required`: wrangler then loads only the keys listed there or under `vars`.
+
+Build the client from the handler’s `env`, so it doesn’t depend on whether the runtime fills `process.env`:
 
 ```typescript
 import { enableDebugMode, Lemma } from "@uselemma/tracing";
@@ -142,7 +153,7 @@ Bindings, `ctx.waitUntil()`, and Node.js compatibility behave as they do in prod
 
 <Steps>
   <Step title="Turn on debug mode">
-    Add `LEMMA_DEBUG=1` to `.dev.vars`, next to the credentials. `lemmaFor()` above turns on debug mode when it’s set.
+    Add `LEMMA_DEBUG=1` to the Worker’s local file, next to the credentials. `lemmaFor()` above turns on debug mode when it’s set. When the Wrangler config declares `secrets`, wrangler drops that key unless it’s listed under `secrets.required` or `vars`. Call `enableDebugMode()` in code for the run instead, or list `LEMMA_DEBUG` under `vars` for local debugging only and remove it before you deploy.
   </Step>
   <Step title="Run the Worker">
     Start the Worker with `wrangler dev`, and send it a request that runs the agent.
