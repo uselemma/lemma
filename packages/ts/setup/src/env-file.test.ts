@@ -30,6 +30,7 @@ import {
   type EnvTarget,
 } from "./env-file.js";
 import { shellWord } from "./shell.js";
+import { REVOKE_ADVICE } from "./testing/setup-run.js";
 import { posix, temporaryDirectories } from "./testing/temp.js";
 
 const tempDir = temporaryDirectories("lemma-setup-env-");
@@ -53,14 +54,6 @@ function gitAnswering(code: number | null): RunCommand {
   });
 }
 
-/** The advice for a `.env` git tracks in `directory`. */
-function untrackAdvice(directory: string): string {
-  return `Add .env to .gitignore and run \`(cd ${shellWord(directory)} && git rm --cached .env)\` so git stops tracking it, before the new key goes into it.`;
-}
-
-const REVOKE =
-  "In your organization settings, under Developer → API keys, revoke the LEMMA_API_KEY it holds, in case it was pushed.";
-
 /** Git answering every question with `code`; 0 means `.env` is tracked. */
 function gitAlways(code: number | null): RunCommand {
   return async () => ({ code, stdout: "", stderr: "" });
@@ -68,6 +61,11 @@ function gitAlways(code: number | null): RunCommand {
 
 /** `git ls-files --error-unmatch` exits 1 for a file git does not track. */
 const UNTRACKED = gitAnswering(1);
+
+/** The advice for a `.env` git tracks in `directory`. */
+function untrackAdvice(directory: string): string {
+  return `Add .env to .gitignore and run \`(cd ${shellWord(directory)} && git rm --cached .env)\` so git stops tracking it, before the new key goes into it.`;
+}
 
 function fallbackPath(directory: string): string {
   return join(directory, "saved", "keys.env");
@@ -217,7 +215,7 @@ describe("planning the ingest key", () => {
       gitAlways(0),
     );
     const reason = `${env} is tracked by git, so setup does not write it`;
-    const advice = `${untrackAdvice(directory)} ${REVOKE}`;
+    const advice = `${untrackAdvice(directory)} ${REVOKE_ADVICE}`;
     expect(target).toEqual({
       kind: "private",
       path: env,
@@ -387,7 +385,7 @@ describe("placing the ingest key", () => {
         appEnv: PRODUCTION,
         run: gitAlways(0),
       }),
-    ).resolves.toMatchObject({ placed: false, advice: `${advice} ${REVOKE}` });
+    ).resolves.toMatchObject({ placed: false, advice: `${advice} ${REVOKE_ADVICE}` });
     expect(await readFile(env, "utf8")).toBe("LEMMA_API_KEY=lemma_sk_old\n");
   });
 
