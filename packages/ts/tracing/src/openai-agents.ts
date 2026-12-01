@@ -541,8 +541,8 @@ export function openAIAgents(
       ensureTrace(trace);
     },
     onTraceEnd: async (trace) => {
-      // Look up (don't ensure) so a trace already finalized by forceFlush /
-      // shutdown isn't recreated and sent a second time.
+      // Look up (don't ensure) so a trace already finalized by shutdown isn't
+      // recreated and sent a second time.
       const stored = traces.get(trace.traceId);
       if (!stored) return;
       applyIdentity(stored, trace.groupId, trace.metadata);
@@ -566,14 +566,15 @@ export function openAIAgents(
       endSpan(span);
     },
     recordResult,
-    // Shutdown/forceFlush finalize any still-open traces (a one-time terminal
-    // send for traces that never received onTraceEnd), then drop them.
+    // One processor serves every concurrent run, so a still-open trace may
+    // belong to another request's run in flight: forceFlush awaits only
+    // traces whose onTraceEnd fired. Shutdown also finalizes the open ones
+    // (a one-time terminal send for traces that never received onTraceEnd).
     shutdown: async () => {
       await finalizeAll();
       await Promise.all(pending);
     },
     forceFlush: async () => {
-      await finalizeAll();
       await Promise.all(pending);
     },
   };

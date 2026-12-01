@@ -1536,19 +1536,30 @@ export class LemmaLangChainCallbackHandler {
     this.maybeFinalizeOwner(run);
   }
 
-  /** Send completed traces and await ingest delivery. */
+  /**
+   * Await delivery of every trace whose root run already ended. One handler
+   * serves every concurrent run, so a trace whose root is still running stays
+   * open; `shutdown()` sends those.
+   */
   async flush(): Promise<void> {
+    // An owned LLM that ended with tool_calls has ended its root run; its
+    // trace was held open only so later callbacks could nest under it.
+    for (const run of Array.from(this.runs.values())) {
+      if (!run.ownsTrace || !run.deferFinalize) continue;
+      this.runs.delete(run.rootRunId);
+      this.maybeFinalizeOwner(run);
+    }
+    await Promise.all(this.pending);
+  }
+
+  /** Finalize and send every trace, open ones included, and reset state. */
+  async shutdown(): Promise<void> {
     await Promise.all([
       ...Array.from(this.traces.entries(), ([id, stored]) =>
         this.finalizeTrace(id, stored),
       ),
       ...Array.from(this.pending),
     ]);
-  }
-
-  /** Finalize open traces and reset integration state. */
-  async shutdown(): Promise<void> {
-    await this.flush();
     this.runs.clear();
     this.traces.clear();
   }

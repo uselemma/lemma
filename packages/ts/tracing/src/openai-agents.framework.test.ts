@@ -17,10 +17,11 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ingestFetchMock, jsonBody, LEMMA_PROJECT_ID } from "../test-helpers";
 import { openAIAgents } from "./openai-agents";
 
-function scriptedModel(text: string): Model {
+function scriptedModel(text: string, delayMs = 0): Model {
   return {
     name: "scripted",
     async getResponse() {
+      if (delayMs) await new Promise((resolve) => setTimeout(resolve, delayMs));
       // Custom models do not emit generation spans unless they open one.
       return withGenerationSpan(
         async () => ({
@@ -91,5 +92,39 @@ describe("openAIAgents through real Agents SDK", () => {
     expect(
       trace.spans.some((span: { type: string }) => span.type === "generation"),
     ).toBe(true);
+  });
+
+  it("each request's forceFlush sends only its own trace when runs overlap", async () => {
+    const fetchMock = ingestFetchMock();
+    const processor = openAIAgents({
+      apiKey: "key",
+      projectId: LEMMA_PROJECT_ID,
+      fetch: fetchMock as typeof fetch,
+    });
+    setTracingDisabled(false);
+    setTraceProcessors([processor]);
+
+    async function callAgent(userMessage: string, delayMs: number) {
+      const agent = new Agent({
+        name: "support-agent",
+        instructions: "Be brief.",
+        model: scriptedModel(`answer to ${userMessage}`, delayMs),
+      });
+      const result = await run(agent, userMessage);
+      await processor.forceFlush();
+      return result.finalOutput;
+    }
+
+    await Promise.all([callAgent("fast", 5), callAgent("slow", 60)]);
+
+    const traces = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+    expect(
+      traces.map((trace: { spans: { type: string; ended_at?: string }[] }) =>
+        trace.spans.map((span) => `${span.type}:${Boolean(span.ended_at)}`),
+      ),
+    ).toEqual([
+      ["span:true", "generation:true"],
+      ["span:true", "generation:true"],
+    ]);
   });
 });

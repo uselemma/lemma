@@ -7,7 +7,7 @@ import { awaitAllCallbacks } from "@langchain/core/callbacks/promises";
 import { HumanMessage } from "@langchain/core/messages";
 import { tool } from "@langchain/core/tools";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
-import { RunnableLambda } from "@langchain/core/runnables";
+import { RunnableLambda, type RunnableConfig } from "@langchain/core/runnables";
 import { END, MessagesAnnotation, START, StateGraph } from "@langchain/langgraph";
 import { createAgent } from "langchain";
 import { describe, expect, it, vi } from "vitest";
@@ -193,6 +193,59 @@ describe("langChain delivery and LangChain's callback queue", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(5);
     await awaitAllCallbacks();
+  });
+});
+
+describe("langChain flush on a shared handler", () => {
+  it("each request's flush sends only its own trace when runs overlap", async () => {
+    const fetchMock = ingestFetchMock();
+    const h = handler(fetchMock, { agentName: "support-agent" });
+    const sleep = (ms: number) =>
+      new Promise((resolve) => setTimeout(resolve, ms));
+    const step = (name: string, ms: number) =>
+      RunnableLambda.from(async (x: string) => {
+        await sleep(ms);
+        return `${x}>${name}`;
+      }).withConfig({ runName: name });
+    async function callAgent(userMessage: string, ms: number) {
+      const agent = RunnableLambda.from(
+        async (x: string, config?: RunnableConfig) => {
+          const retrieved = await step("retrieve", ms).invoke(x, config);
+          return step("answer", ms).invoke(retrieved, config);
+        },
+      ).withConfig({ runName: "agent" });
+      const out = await agent.invoke(userMessage, { callbacks: [h] });
+      await h.flush();
+      return out;
+    }
+
+    await Promise.all([callAgent("fast", 5), callAgent("slow", 60)]);
+
+    const traces = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+    expect(
+      traces.map(
+        (t: {
+          input: string;
+          output: string;
+          spans: { name: string; ended_at?: string }[];
+        }) => ({
+          input: t.input,
+          output: t.output,
+          spans: t.spans.map((span) => `${span.name}:${Boolean(span.ended_at)}`),
+        }),
+      ),
+    ).toEqual([
+      {
+        input: "fast",
+        output: "fast>retrieve>answer",
+        spans: ["retrieve:true", "answer:true"],
+      },
+      {
+        input: "slow",
+        output: "slow>retrieve>answer",
+        spans: ["retrieve:true", "answer:true"],
+      },
+    ]);
   });
 });
 
