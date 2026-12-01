@@ -46,9 +46,10 @@ answer = lemma.trace(
 ```
 
 `lemma.trace()` measures the trace from callback start to completion. Use
-`async_trace()` for async callbacks. An integer `thread_id` or `user_id`, such
-as a database primary key, is sent as a string; so is one read from LangChain
-or OpenAI Agents metadata.
+`await lemma.async_trace()` for async callbacks: `trace()` raises a `TypeError`
+when its callback is async or returns an awaitable, and sends nothing. An
+integer `thread_id` or `user_id`, such as a database primary key, is sent as a
+string; so is one read from LangChain or OpenAI Agents metadata.
 
 Set `LEMMA_RELEASE` to the deployed version, such as the commit SHA, to stamp
 it on every ingest payload; that needs no code. To reuse a variable your host

@@ -57,6 +57,8 @@ This page is how you **create** traces in the SDK. To search, filter, and inspec
 
 The SDK records the trace input, the returned value as output, and the trace name as the agent name.
 
+In Python, pass an async callback to `lemma.async_trace()`. Sync `lemma.trace()` raises a `TypeError` when the callback is async and sends no trace.
+
 ## Trace handles and span handles
 
 Use the callback form when one function owns the whole run. In TypeScript, use a trace handle when work is coordinated across several helpers and you want to pass IDs around explicitly. In Python, keep the root trace in `lemma.trace()` / `lemma.async_trace()` and use span, tool, or generation handles inside the callback.

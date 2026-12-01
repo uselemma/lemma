@@ -1206,6 +1206,17 @@ class Lemma:
             self._deliver_automatic(ctx, started_at, _now())
             raise
 
+        if inspect.isawaitable(result):
+            # The awaited work runs after trace() returns, so sending now would
+            # deliver an empty trace and drop every span recorded later.
+            # Closing the coroutine suppresses the "coroutine was never
+            # awaited" RuntimeWarning that would follow this error.
+            if inspect.iscoroutine(result):
+                result.close()
+            raise TypeError(
+                "uselemma-tracing: trace() got an async callback; "
+                "use await lemma.async_trace(...) instead"
+            )
         if ctx.output_value is None:
             ctx.output(result)
         # Automatic delivery is outside the agent's ``try``: a transport
