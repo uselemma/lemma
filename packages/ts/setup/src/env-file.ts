@@ -60,7 +60,7 @@ function setEntries(values: EnvValues): [string, string][] {
  * assignment doesn't count: both SDKs treat it as unset, so setup neither
  * removes nor reports it.
  */
-function leftovers(
+export function leftovers(
   values: EnvValues,
   assignments: ReadonlyMap<string, readonly string[]>,
 ): string[] {

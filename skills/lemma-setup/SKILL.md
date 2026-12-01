@@ -131,6 +131,8 @@ On success the command has written these:
 - Your MCP config, as a `lemma` server with only its URL: through `claude mcp add-json` for Claude Code, and in the agent's own config file for Cursor, Codex, OpenCode, Pi, Hermes, and OpenClaw. A `lemma` server that already sends an API key is kept as it is, and needs no sign-in
 - For `other`, or a config it can't edit safely, nothing: the output prints the `lemma` server and where to add it. Ask the user to add it there. For Claude Code, the output prints one `claude mcp add-json` command; you may run it as printed once the `claude` command is installed. Never add the server to the project's `.mcp.json`, which is committed
 
+If the output warns that a file already sets `LEMMA_API_KEY`, `LEMMA_PROJECT_ID`, or `LEMMA_BASE_URL`, and the app uses Next.js or a Vite-based framework, tell the user what the warning says and ask them to remove those lines before step 5. Don't open, edit, or print the file yourself. If it warns that the environment setup runs in already sets them, that is your own environment: run the app in step 5 without them, for example `env -u LEMMA_API_KEY -u LEMMA_PROJECT_ID <command>` with the names the warning listed, and tell the user to remove the export where it is set (a shell profile, `.envrc`, or an IDE run configuration) so their own runs use the new values.
+
 If the output warns that git doesn't ignore `.env`, add `.env` to `.gitignore`. If it says git tracks `.env`, `.gitignore` alone can't keep a key out of commits: ask the user before you add `.env` to `.gitignore` and run `git rm --cached .env` from the app's directory, as the output says. Committing that removes `.env` from the repository, and pulling the commit deletes `.env` from each teammate's working copy. If the user keeps `.env` tracked, they copy the values from the private file into a gitignored file the app loads, such as `.env.local` for Next.js, never into `.env`.
 
 ## 4. Instrument with lemma-tracing
@@ -144,7 +146,9 @@ Follow the `lemma-tracing` skill with the Approach and Scope answers. If it isn'
 
 ## 5. Send the first trace
 
-Ask the user before you run their agent. With `LEMMA_DEBUG=1` set, run it once through a path in scope (a test, a script, or a local request), and confirm the debug log shows `trace sent`. In a new organization, Lemma's setup modal then checks that first trace.
+Ask the user before you run their agent. With `LEMMA_DEBUG=1` set, run it once through a path in scope (a test, a script, or a local request), and confirm the debug log shows `trace sent` with no `warnings`. In a new organization, Lemma's setup modal then checks that first trace.
+
+Then confirm the trace went to the approved project and API: in the `[LEMMA:client] initialized` line, `projectId` must equal `Project ID:` from `wait`, and `baseUrl` must be the Lemma API setup used (`https://api.uselemma.ai` unless you passed `--api-url`). `trace sent` repeats the project ID (`project_id` in Python). A different value means a `LEMMA_PROJECT_ID` or `LEMMA_BASE_URL` from somewhere else, or one the code passes, wins over the one setup wrote. A `trace ingest failed` line in place of `trace sent` with status 401 or 403 means a different `LEMMA_API_KEY` wins; with 404, `baseUrl` isn't a Lemma API (check `LEMMA_BASE_URL`). `Missing LEMMA_API_KEY` or `Missing LEMMA_PROJECT_ID` at startup means the process didn't load the file setup wrote (see step 4), or an empty value from somewhere else wins. `.env.local` and a variable exported in the shell are the common sources, and setup warns about both. Ask the user to remove the other value, without reading or printing it, then run the agent again.
 
 If the user would rather not run it now, tell them the first trace appears under **Traces** in Lemma once the agent runs. In a new organization, Lemma's setup modal waits for that trace before it opens the dashboard.
 

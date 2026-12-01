@@ -12,6 +12,7 @@ import {
   type EnvExamplePlan,
   type EnvTarget,
 } from "./env-file.js";
+import { findShadows, shadowNote, type Shadow } from "./env-shadows.js";
 import type { HarnessId } from "./harness.js";
 import {
   planMcpTarget,
@@ -21,14 +22,16 @@ import {
 import type { SetupPaths } from "./setup-paths.js";
 
 /**
- * Where each file setup writes goes, and what it writes for the app,
- * decided before the one-time exchange.
+ * Where each file setup writes goes, what it writes for the app, and what
+ * else would shadow it, decided before the one-time exchange.
  */
 export type SetupPlan = {
   env: EnvTarget;
   example: EnvExamplePlan;
   mcp: McpTarget;
   appEnv: AppEnv;
+  /** Lemma variables from other sources that would win over the new ones. */
+  shadows: Shadow[];
 };
 
 /**
@@ -45,7 +48,8 @@ export async function plan(input: {
   apiUrl: LemmaApiUrl;
 }): Promise<SetupPlan> {
   const { environment, appDir, harness, paths } = input;
-  const [env, example, mcp] = await Promise.all([
+  const appEnv = appEnvFor(input.apiUrl);
+  const [env, example, mcp, shadows] = await Promise.all([
     planEnvTarget(join(appDir, ".env"), paths.savedKeys, environment.run),
     planEnvExample(join(appDir, ".env.example")),
     planMcpTarget({
@@ -55,15 +59,20 @@ export async function plan(input: {
       env: environment.env,
       run: environment.run,
     }),
+    findShadows({ appDir, env: environment.env, appEnv }),
   ]);
-  return { env, example, mcp, appEnv: appEnvFor(input.apiUrl) };
+  return { env, example, mcp, appEnv, shadows };
 }
 
-/** What setup will skip, keep, or save elsewhere, said before approval. */
+/**
+ * What setup will skip, keep, or save elsewhere, and what would shadow the
+ * new values, said before approval.
+ */
 export function plannedNotes(setupPlan: SetupPlan): string[] {
   return [
     plannedEnvNote(setupPlan.env, setupPlan.appEnv),
     plannedExampleNote(setupPlan.example),
     plannedMcpNote(setupPlan.mcp),
+    ...setupPlan.shadows.map(shadowNote),
   ].filter((note): note is string => note !== null);
 }
