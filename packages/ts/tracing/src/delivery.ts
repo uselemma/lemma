@@ -21,8 +21,8 @@ export const INGEST_MAX_ATTEMPTS = 3;
  */
 export const INGEST_REQUEST_TIMEOUT_MS = 10_000;
 /**
- * Per-request timeout for a delivery the caller's request waits on, the
- * callback form of `lemma.trace()`. Two full attempts and their backoff fit
+ * Per-request timeout for a delivery the caller's request waits on, a
+ * callback `lemma.trace()` that doesn't return a stream. Two full attempts and their backoff fit
  * inside the total below, which shortens the third.
  */
 export const AWAITED_INGEST_REQUEST_TIMEOUT_MS = 4_000;
@@ -103,9 +103,10 @@ export const AWAITED_DELIVERY: DeliveryBudget = {
 };
 
 /**
- * `TraceHandle.end()`. Integrations that schedule `end()` after the run don't
- * hold the request; any caller or callback that awaits `end()` waits out this
- * whole budget.
+ * `TraceHandle.end()`, and a callback trace sent when its returned stream
+ * ends. Integrations that schedule `end()` after the run don't hold the
+ * request; any caller or callback that awaits `end()` waits out this whole
+ * budget.
  */
 export const BACKGROUND_DELIVERY: DeliveryBudget = {
   maxAttempts: INGEST_MAX_ATTEMPTS,

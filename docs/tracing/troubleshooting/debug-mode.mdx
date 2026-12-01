@@ -165,6 +165,8 @@ Use the first missing log line to narrow the problem.
 | No Lemma logs | Debug mode is not enabled in this process, or this code path is not running | Set `LEMMA_DEBUG=1` in the runtime that serves traffic |
 | `trace started`, but no `sending trace` | The callback did not finish, or the trace handle was never ended | Await `lemma.trace(...)`, call `trace.end(...)`, and check thrown errors |
 | `sending trace`, then `trace ingest failed` | The SDK reached the endpoint, but ingest rejected the request | Check status code, `hint` field, API key, project ID, `baseUrl`, and network policy |
+| `trace stays open until the returned stream ends`, but no `sending trace` | The callback returned a stream that nobody read to the end or cancelled | Return or read the stream that `lemma.trace()` returned, not the original |
+| `trace changed after it was sent; not delivered` | Work was recorded on a trace after it was sent, such as from a streaming result the trace doesn’t wait for | Use `vercelAI()`, or a trace handle ended from the stream’s terminal callback |
 | `trace sent`, but the dashboard looks wrong | Delivery worked; the issue is likely trace shape | Compare `spanCount` (`span_count` in Python), tool/generation calls, and the [trace contract](/reference/trace-contract) |
 
 ## Debug common issues
@@ -216,7 +218,7 @@ The child call should happen before `retrieve.end(...)`. In TypeScript, make it 
 
 ### Serverless or streaming handlers
 
-Debug mode should show `trace sent` before the function exits. If not, make sure the handler awaits the trace:
+Unless the callback returns a plain `ReadableStream` or a native async generator, debug mode should show `trace sent` before the function exits. If not, make sure the handler awaits the trace:
 
 <Tabs>
   <Tab title="TypeScript">
@@ -238,3 +240,7 @@ Debug mode should show `trace sent` before the function exits. If not, make sure
 </Tabs>
 
 For trace handles, call and await `trace.end(...)` from the terminal callback or finalization path.
+
+In TypeScript, a callback that returns a plain, unlocked `ReadableStream` or a native async generator keeps its trace open until the caller has read the stream to the end, cancelled it, or the stream fails. `lemma.trace()` returns a wrapper of the same type, so return or read that one. Debug mode logs `trace stays open until the returned stream ends`, and `sending trace` follows when the stream ends. Record the final answer with `trace.output(...)` while the stream runs; the stream itself isn’t recorded as output.
+
+Any other streaming result ends the trace when the callback returns: a `Response`, the object `streamText()` returns, a `ReadableStream` subclass such as a LangChain stream, or another async iterable such as an OpenAI SDK stream. The SDK can’t wrap those without changing their type or missing reads made through their own methods. Work recorded after that isn’t sent, and debug mode logs `trace changed after it was sent; not delivered`. For the Vercel AI SDK, use [`vercelAI()`](/integrations/vercel-ai) instead. Otherwise, use a trace handle and end it from the stream’s terminal callback, such as `onFinish`.
