@@ -352,12 +352,12 @@ func snapshot(value any) (raw rawJSON) {
 	}
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			raw = unserializable(fmt.Sprint(recovered))
+			raw = unserializable(value)
 		}
 	}()
 	encoded, err := marshalJSON(value)
 	if err != nil {
-		return unserializable(err.Error())
+		return unserializable(value)
 	}
 	if string(encoded) == "null" {
 		return nil
@@ -365,8 +365,9 @@ func snapshot(value any) (raw rawJSON) {
 	return encoded
 }
 
-func unserializable(reason string) rawJSON {
-	encoded, _ := marshalJSON("[lemma: value is not JSON-serializable: " + reason + "]")
+// unserializable is the same marker the Python client sends.
+func unserializable(value any) rawJSON {
+	encoded, _ := marshalJSON(fmt.Sprintf("[unserializable: %T]", value))
 	return encoded
 }
 

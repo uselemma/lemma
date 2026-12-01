@@ -313,7 +313,7 @@ func TestPayloadIsSentIntact(t *testing.T) {
 		t.Errorf("flattened message was changed")
 	}
 	// A value JSON cannot represent is named, and the rest of the trace ships.
-	if got, _ := span.Output.(string); !strings.HasPrefix(got, "[lemma: value is not JSON-serializable") {
+	if got, _ := span.Output.(string); got != "[unserializable: float64]" {
 		t.Errorf("output = %v", span.Output)
 	}
 	if span.Usage != nil {

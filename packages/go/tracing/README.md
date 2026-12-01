@@ -153,7 +153,9 @@ Pass your own `*http.Client` in `Config.HTTPClient` for a proxy or custom transp
 
 ### Payloads are sent whole
 
-The client never truncates, samples, or drops an input or an output, and it has no payload size limit. Every value is serialized when you pass it, so later changes to a message slice don't alter a span that already captured it. A value `encoding/json` can't serialize, such as a channel or `NaN`, is replaced by a string that names the problem. Redact secrets before you trace them.
+The client never truncates, samples, or drops an input or an output, and it applies no size limit of its own. The Python client cuts strings longer than 65,536 characters; the TypeScript client and this one don't. Every value is serialized when you pass it, so later changes to a message slice don't alter a span that already captured it.
+
+A value `encoding/json` can't serialize, such as a channel, a reference cycle, or anything that contains `NaN` or an infinity, is sent as the string `[unserializable: <type>]`, and the rest of the trace is kept. Unlike the other clients, this one doesn't turn a nested `NaN` into `null`: replace it before you trace the value. Redact secrets before you trace them.
 
 ## Record work that already happened
 

@@ -133,7 +133,7 @@ A child that is still open when the trace ends is sent as failed, with the error
 - **Retries**: the client retries a network error, a timeout, a 408, a 429, or a 5xx twice, waiting at most 2 seconds between tries
 - **Timeout**: each request times out after 10 seconds, so `End` returns within 34 seconds when Lemma is unreachable
 - **Blocking**: `End` waits for delivery. Call it after you write the response, or in a goroutine your shutdown waits for
-- **Payload size**: the client sends every input and output whole. It has no size limit and never truncates
+- **Payload size**: the client sends every input and output whole. It applies no size limit of its own and never truncates
 
 ## Record work that already happened
 
