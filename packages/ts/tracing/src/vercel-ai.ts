@@ -1,11 +1,9 @@
-import {
-  Lemma,
-  type LemmaClientOptions,
-  type SpanHandle,
-  type TraceContext,
-  type TraceHandle,
-} from "./client";
+import { type SpanHandle, type TraceContext, type TraceHandle } from "./client";
 import { describeError } from "./error-message";
+import {
+  integrationClientGetter,
+  type IntegrationClientOptions,
+} from "./integration-client";
 import { scheduleMacrotask } from "./schedule";
 import { toolResultError } from "./tool-result";
 import { normalizeTokenUsage, type TokenUsage } from "./usage";
@@ -253,14 +251,8 @@ export type VercelAITelemetryIntegration = {
   shutdown: () => Promise<void>;
 };
 
-export type VercelAIIntegrationOptions = {
+export type VercelAIIntegrationOptions = IntegrationClientOptions & {
   trace?: TraceContext;
-  lemma?: Lemma;
-  apiKey?: LemmaClientOptions["apiKey"];
-  projectId?: LemmaClientOptions["projectId"];
-  baseUrl?: LemmaClientOptions["baseUrl"];
-  fetch?: LemmaClientOptions["fetch"];
-  release?: LemmaClientOptions["release"];
   agentName?: string;
   generationName?:
     | string
@@ -568,13 +560,14 @@ function rootTraceInput(input: unknown): unknown {
   return messageContent(input[input.length - 1]);
 }
 
-function eventTraceInput(
-  event?:
-    | VercelAIV6StartEvent
-    | VercelAIStepStartEvent
-    | VercelAIV6StepStartEvent
-    | VercelAIModelCallStartEvent,
-) {
+/** Any event that can open a run. */
+type RunStartEvent =
+  | VercelAIV6StartEvent
+  | VercelAIStepStartEvent
+  | VercelAIV6StepStartEvent
+  | VercelAIModelCallStartEvent;
+
+function eventTraceInput(event?: RunStartEvent) {
   if (!event) return undefined;
   if ("messages" in event || "prompt" in event || "system" in event) {
     if (!("callId" in event) || "model" in event) {
@@ -586,30 +579,16 @@ function eventTraceInput(
   return undefined;
 }
 
-function eventMetadata(
-  event?:
-    | VercelAIV6StartEvent
-    | VercelAIModelCallStartEvent
-    | VercelAIStepStartEvent
-    | VercelAIV6StepStartEvent
-    | VercelAIV6FinishEvent
-    | VercelAIV6StepFinishEvent
-    | VercelAIEndEvent,
-): Record<string, unknown> | undefined {
-  return event && "metadata" in event ? (event.metadata ?? undefined) : undefined;
+/** Any event that can start or end a run's managed trace. */
+type RunEvent = RunStartEvent | VercelAIV6FinishEvent | VercelAIEndEvent;
+
+function eventMetadata(event?: RunEvent): Record<string, unknown> | undefined {
+  return event && "metadata" in event
+    ? (event.metadata ?? undefined)
+    : undefined;
 }
 
-function traceName(
-  options: VercelAIIntegrationOptions,
-  event?:
-    | VercelAIV6StartEvent
-    | VercelAIModelCallStartEvent
-    | VercelAIStepStartEvent
-    | VercelAIV6StepStartEvent
-    | VercelAIV6FinishEvent
-    | VercelAIV6StepFinishEvent
-    | VercelAIEndEvent,
-) {
+function traceName(options: VercelAIIntegrationOptions, event?: RunEvent) {
   if (options.agentName) return options.agentName;
   const functionId =
     event && "functionId" in event && typeof event.functionId === "string"
@@ -643,7 +622,7 @@ function withIntegrationAttrs(
 export function vercelAI(
   options: VercelAIIntegrationOptions = {},
 ): VercelAITelemetryIntegration {
-  let lemma = options.lemma;
+  const getLemma = integrationClientGetter("vercelAI()", options);
   const pending = new Set<Promise<void>>();
 
   // One integration object owns one in-flight run. Terminal delivery resets
@@ -702,17 +681,6 @@ export function vercelAI(
     generationHandlesById.get(parentId)?.ensureEndedAt(endedAt);
   }
 
-  function getLemma() {
-    lemma ??= new Lemma({
-      apiKey: options.apiKey,
-      projectId: options.projectId,
-      baseUrl: options.baseUrl,
-      fetch: options.fetch,
-      release: options.release,
-    });
-    return lemma;
-  }
-
   function resolveThreadId(metadata?: Record<string, unknown>) {
     const key = options.threadIdKey ?? "threadId";
     return lookupString([metadata, options.metadata], [key]);
@@ -763,13 +731,7 @@ export function vercelAI(
     if (userId) trace.userId(userId);
   }
 
-  function resolveTrace(
-    event?:
-      | VercelAIV6StartEvent
-      | VercelAIStepStartEvent
-      | VercelAIV6StepStartEvent
-      | VercelAIModelCallStartEvent,
-  ): ResolvedTrace | null {
+  function resolveTrace(event?: RunStartEvent): ResolvedTrace | null {
     // Trailing AI SDK callbacks can arrive while terminal delivery is in flight.
     // Attach them to the still-open trace instead of throwing.
     if (phase === "ending") {
@@ -789,23 +751,18 @@ export function vercelAI(
       return { trace: options.trace, source: "explicit" };
     }
     if (!managedTrace) {
+      const started = startManagedTrace(
+        event,
+        rootTraceInput(eventTraceInput(event)),
+      );
+      return started ? { trace: started, source: "managed" } : null;
+    }
+    applyIdentity(managedTrace, metadata);
+    if (event) {
       const rawInput = eventTraceInput(event);
-      managedTrace = getLemma().trace({
-        name: traceName(options, event),
-        input: rootTraceInput(rawInput),
-        metadata: mergedMetadata(metadata),
-        threadId: resolveThreadId(metadata),
-        userId: resolveUserId(metadata),
-        startedAt: runStartedAt,
-      });
-    } else {
-      applyIdentity(managedTrace, metadata);
-      if (event) {
-        const rawInput = eventTraceInput(event);
-        if (rawInput !== undefined) {
-          // Keep root input as the latest known current-turn value.
-          managedTrace.input(rootTraceInput(rawInput));
-        }
+      if (rawInput !== undefined) {
+        // Keep root input as the latest known current-turn value.
+        managedTrace.input(rootTraceInput(rawInput));
       }
     }
     return { trace: managedTrace, source: "managed" };
@@ -817,25 +774,18 @@ export function vercelAI(
     return promise;
   }
 
-  function ensureManagedTrace(event?: TerminalEvent) {
-    if (options.trace || managedTrace) return;
-    beginActivity();
-    managedTrace = getLemma().trace({
-      name: traceName(
-        options,
-        event as VercelAIEndEvent | VercelAIV6FinishEvent | undefined,
-      ),
-      metadata: mergedMetadata(
-        eventMetadata(event as VercelAIEndEvent | VercelAIV6FinishEvent),
-      ),
-      threadId: resolveThreadId(
-        eventMetadata(event as VercelAIEndEvent | VercelAIV6FinishEvent),
-      ),
-      userId: resolveUserId(
-        eventMetadata(event as VercelAIEndEvent | VercelAIV6FinishEvent),
-      ),
+  /** Start the run's managed trace; undefined when there is no client. */
+  function startManagedTrace(event: RunEvent | undefined, input?: unknown) {
+    const metadata = eventMetadata(event);
+    managedTrace = getLemma()?.trace({
+      name: traceName(options, event),
+      input,
+      metadata: mergedMetadata(metadata),
+      threadId: resolveThreadId(metadata),
+      userId: resolveUserId(metadata),
       startedAt: runStartedAt,
     });
+    return managedTrace;
   }
 
   async function endOwnedTrace(event: TerminalEvent) {
@@ -863,21 +813,15 @@ export function vercelAI(
         fail: trace.fail.bind(trace),
         output: trace.output.bind(trace),
       };
-    } else {
-      ensureManagedTrace(event);
-      if (managedTrace) {
-        ownedTrace = managedTrace;
-      }
+    } else if (!options.trace) {
+      ownedTrace = managedTrace ?? startManagedTrace(event);
     }
 
     const identityTrace = (options.trace ?? managedTrace) as
       | TraceContext
       | undefined;
     if (identityTrace) {
-      applyIdentity(
-        identityTrace,
-        eventMetadata(event as VercelAIEndEvent | VercelAIV6FinishEvent),
-      );
+      applyIdentity(identityTrace, eventMetadata(event));
     }
 
     const eventError =

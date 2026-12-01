@@ -20,6 +20,8 @@ A complete docs-chat agent using this integration lives in [`examples/vercel-ai`
 npm install @uselemma/tracing ai zod
 ```
 
+`vercelAI()` reads `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` from the environment unless you pass `apiKey` and `projectId`. When a credential is missing from both, the integration logs one `console.error` per process, naming the missing variable. Your AI SDK calls still complete, and the integration drops its traces.
+
 ## AI SDK v7
 
 Pass a fresh Lemma telemetry integration to the AI SDK `telemetry.integrations` option. Use `telemetry.functionId` for the agent name. AI SDK v7 has no `telemetry.metadata`, so pass conversation identity to `vercelAI({ metadata })`. Lemma doesn’t read `threadId` or `userId` from the AI SDK’s `runtimeContext`, even when `telemetry.includeRuntimeContext` includes them.

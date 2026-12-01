@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureWarnings, jsonBody, withFakeTimers } from "../test-helpers";
 import { Lemma } from "./client";
 import { INGEST_MAX_ATTEMPTS } from "./delivery";
+import { resetIntegrationClientErrors } from "./integration-client";
 import { vercelAI } from "./vercel-ai";
 
 describe("vercelAI", () => {
@@ -1788,5 +1789,87 @@ describe("vercelAI", () => {
     ).resolves.toBeUndefined();
     expect(fetchMock).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+
+  describe("without credentials", () => {
+    const model = { provider: "openai", modelId: "gpt-4o" };
+    const toolCall = { toolCallId: "tc1", toolName: "lookup", input: {} };
+
+    beforeEach(() => {
+      resetIntegrationClientErrors();
+      vi.stubEnv("LEMMA_API_KEY", "");
+      vi.stubEnv("LEMMA_PROJECT_ID", "");
+      vi.spyOn(console, "error").mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    async function runV7(integration: ReturnType<typeof vercelAI>) {
+      const callId = "call-1";
+      await integration.onStart?.({ callId, ...model, prompt: "q" } as never);
+      await integration.onStepStart?.({
+        callId,
+        ...model,
+        stepNumber: 0,
+        messages: [{ role: "user", content: "q" }],
+      } as never);
+      await integration.onLanguageModelCallStart?.({
+        callId,
+        ...model,
+      } as never);
+      await integration.onToolExecutionStart?.({ callId, toolCall } as never);
+      await integration.onToolExecutionEnd?.({
+        callId,
+        toolCall,
+        toolOutput: { type: "tool-result", output: "ok" },
+      } as never);
+      await integration.onLanguageModelCallEnd?.({
+        callId,
+        ...model,
+        content: [],
+        performance: {},
+      } as never);
+      await integration.onStepEnd?.({ callId, stepNumber: 0, model } as never);
+      await integration.onEnd?.({ callId, text: "a" } as never);
+    }
+
+    async function runV6(integration: ReturnType<typeof vercelAI>) {
+      await integration.onStart?.({ model, prompt: "q" } as never);
+      await integration.onStepStart?.({ stepNumber: 0, model } as never);
+      await integration.onToolCallStart?.({ toolCall } as never);
+      await integration.onToolCallFinish?.({
+        toolCall,
+        success: true,
+        output: "ok",
+      } as never);
+      await integration.onStepFinish?.({ stepNumber: 0, model } as never);
+      await integration.onFinish?.({ model, text: "a" } as never);
+    }
+
+    it("runs every AI SDK 7 and 6 callback without throwing and stays reusable", async () => {
+      const integration = vercelAI();
+
+      for (const run of [runV7, runV6, runV7]) {
+        await expect(run(integration)).resolves.toBeUndefined();
+        expect(integration.recordResult({ usage: { inputTokens: 1 } })).toBe(0);
+        await expect(integration.flush()).resolves.toBeUndefined();
+      }
+      await expect(integration.shutdown()).resolves.toBeUndefined();
+      expect(console.error).toHaveBeenCalledTimes(1);
+    });
+
+    it("keeps fail() from replacing the app's own error", async () => {
+      const integration = vercelAI();
+
+      await expect(
+        integration.fail(new Error("provider down")),
+      ).resolves.toBeUndefined();
+      await expect(runV6(integration)).resolves.toBeUndefined();
+      await expect(
+        integration.fail(new Error("provider down")),
+      ).resolves.toBeUndefined();
+    });
   });
 });
