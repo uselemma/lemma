@@ -29,7 +29,8 @@ class _Unprintable:
 
 
 class _Opaque:
-    pass
+    def __str__(self):
+        return "opaque"
 
 
 class _Status(enum.Enum):
@@ -203,16 +204,40 @@ def test_pydantic_dataclass_is_sent_through_pydantic_serializer():
     assert json.loads(dumps_json(Account(user="svc"))) == {"user": "svc", "api_key": "***"}
 
 
-def test_pydantic_v2_model_pydantic_cannot_dump_as_json_is_sent_as_its_str():
-    class Holder(pydantic.BaseModel):
+def test_pydantic_v2_field_pydantic_cannot_dump_keeps_the_rest_of_the_model():
+    class State(pydantic.BaseModel):
         model_config = pydantic.ConfigDict(arbitrary_types_allowed=True)
 
+        question: str
+        password: str = pydantic.Field(default="hunter2", exclude=True)
+        api_key: str = "sk-live"
+        client: object = None
+
+        @pydantic.field_serializer("api_key", when_used="json")
+        def _mask(self, _value: str) -> str:
+            return "***"
+
+    value = State(question="q", client=_Opaque())
+
+    assert json.loads(dumps_json(value)) == {
+        "question": "q",
+        "api_key": "***",
+        "client": "opaque",
+    }
+
+
+def test_pydantic_v2_binary_field_is_sent_as_its_size_and_honors_exclude():
+    class Upload(pydantic.BaseModel):
         name: str
-        lock: object
+        data: bytes
+        token: str = pydantic.Field(default="t0k", exclude=True)
 
-    decoded = json.loads(dumps_json({"holder": Holder(name="cache", lock=_Opaque())}))
+    value = Upload(name="cat.png", data=b"\x89PNG")
 
-    assert decoded["holder"].startswith("name='cache' lock=")
+    assert json.loads(dumps_json(value)) == {
+        "name": "cat.png",
+        "data": "[binary 4 bytes]",
+    }
 
 
 def test_only_pydantic_instances_are_dumped_as_models():

@@ -1,11 +1,11 @@
 """Encode trace content as JSON that ingest accepts.
 
 Ingest parses the body with ``JSON.parse``, so a non-finite float is sent as
-``null``, as ``JSON.stringify`` does. An object with fields (a pydantic model
-or dataclass, a LangChain message or document) is sent as those fields, the
-way ``JSON.stringify`` sends a JavaScript object. Datetimes, enums, sets and
-bytes have JSON forms of their own, and any other object is sent as its
-``str()``. A value that can't be encoded, such as a reference cycle or an
+``null``, as ``JSON.stringify`` does. A pydantic model, a dataclass or a
+LangChain document is sent as its fields, the way ``JSON.stringify`` sends a
+JavaScript object, and a LangChain message as ``{role, content, ...}``.
+Datetimes, enums, sets and bytes have JSON forms of their own, and any other
+object is sent as its ``str()``. A value that can't be encoded, such as a reference cycle or an
 object whose ``str()`` raises, becomes a placeholder in its own field, so one
 bad value never drops the trace.
 """
@@ -48,6 +48,8 @@ def dumps_json(
 
 def _encode_object(value: Any) -> Any:
     """What a value that isn't a JSON type is sent as."""
+    # LangChain messages and documents are pydantic models, so they are
+    # matched before the pydantic branches.
     if _is_instance(value, "langchain_core.messages.base", "BaseMessage"):
         # Imported here: ``langchain`` imports ``client``, which imports this
         # module.
@@ -61,10 +63,11 @@ def _encode_object(value: Any) -> Any:
     pydantic_serializer = getattr(type(value), "__pydantic_serializer__", None)
     if pydantic_serializer is not None:
         return _pydantic_json(value, pydantic_serializer)
+    # A pydantic<2 install (pydantic.main) or the pydantic.v1 shim.
     if _is_instance(value, "pydantic.main", "BaseModel") or _is_instance(
         value, "pydantic.v1.main", "BaseModel"
     ):
-        return value.dict()  # pydantic v1
+        return value.dict()
     if dataclasses.is_dataclass(value) and not isinstance(value, type):
         # Shallow, unlike ``asdict``, which deep-copies every field value.
         return {f.name: getattr(value, f.name) for f in dataclasses.fields(value)}
@@ -95,12 +98,15 @@ def _langchain_document(document: Any) -> dict[str, Any]:
 
 def _pydantic_json(value: Any, serializer: Any) -> Any:
     try:
-        return serializer.to_python(value, mode="json", warnings=False)
+        # ``fallback`` sends a field value of a type pydantic doesn't know
+        # through these rules, keeping the rest of the dump.
+        return serializer.to_python(
+            value, mode="json", warnings=False, fallback=_encode_object
+        )
     except Exception:
-        # A field pydantic can't write as JSON. Python mode would bypass
-        # serializers that apply only to JSON, which can mask a value, so the
-        # object is sent as its ``str()``.
-        return str(value)
+        # Bytes that aren't UTF-8, or a pydantic-core without ``fallback``.
+        # Python mode still applies ``exclude``; ``str()`` would not.
+        return serializer.to_python(value, warnings=False)
 
 
 def _bytes(value: bytes | bytearray | memoryview) -> str:
@@ -108,8 +114,8 @@ def _bytes(value: bytes | bytearray | memoryview) -> str:
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
-        # The TypeScript SDK's form: the bytes themselves bloat the payload
-        # and aren't readable.
+        # Raw binary bloats the payload and isn't readable, so only its size
+        # is sent.
         return f"[binary {len(data)} bytes]"
 
 

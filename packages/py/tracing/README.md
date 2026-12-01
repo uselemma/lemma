@@ -384,7 +384,8 @@ Inputs, outputs, metadata, and attributes are sent as JSON:
 
 - pydantic models (v1 and v2) and dataclasses are sent as their fields; a
   pydantic v2 model or pydantic dataclass is sent as `model_dump(mode="json")`
-  writes it, or as its `str()` when pydantic can't dump it as JSON
+  writes it, with any field value pydantic can't write as JSON sent by the
+  rules below
 - LangChain messages are sent as `{"role", "content"}`, plus `tool_calls`,
   `tool_call_id`, and a tool message's `name` when they are set, the shape
   generation spans use; LangChain documents are sent as
