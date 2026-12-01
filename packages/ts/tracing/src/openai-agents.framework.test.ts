@@ -181,4 +181,37 @@ describe("openAIAgents through real Agents SDK", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
   });
+
+  it("forceFlush after a streamed run completes sends its trace behind an earlier processor", async () => {
+    const fetchMock = ingestFetchMock();
+    const processor = openAIAgents({
+      apiKey: "key",
+      projectId: LEMMA_PROJECT_ID,
+      fetch: fetchMock as typeof fetch,
+    });
+    // Settles onTraceEnd on microtasks, as the SDK's default exporter does.
+    const earlier = {
+      onTraceStart: async () => {},
+      onTraceEnd: async () => {
+        await Promise.resolve();
+      },
+      onSpanStart: async () => {},
+      onSpanEnd: async () => {},
+      shutdown: async () => {},
+      forceFlush: async () => {},
+    };
+    setTracingDisabled(false);
+    setTraceProcessors([earlier, processor]);
+    const agent = new Agent({
+      name: "support-agent",
+      instructions: "Be brief.",
+      model: scriptedModel("streamed answer"),
+    });
+
+    const result = await run(agent, "hi", { stream: true });
+    await result.completed;
+    await processor.forceFlush();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
 });

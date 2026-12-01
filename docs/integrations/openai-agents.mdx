@@ -139,6 +139,8 @@ await processor.forceFlush();
 await processor.shutdown();
 ```
 
+The Agents SDK hands a trace to each processor in registration order, and waits for each `onTraceEnd` before calling the next. Register Lemma’s processor before any processor whose `onTraceEnd` waits on network I/O. Otherwise a streamed run’s trace can miss the `forceFlush()` that follows `await result.completed`, and the next flush or `shutdown()` sends it.
+
 In Python, `force_flush()` and `shutdown()` both send any still-open traces exactly once. In both languages, a later `onTraceEnd` / `on_trace_end` for a trace already sent is a no-op, so the append-only ingest store never gets a span twice.
 
 ```python
