@@ -9,6 +9,17 @@ meta:
   audience: "People using the Lemma dashboard and API"
 ---
 
+<Update label="November 30, 2026" tags={["New releases", "Improvements", "[Issues]"]} rss={{ title: "Filter issues by release" }}>
+
+  ## Issues
+
+  - **Release:** [Issues](/platform/issues) adds **Release** when the project has observed releases. Pick one or more, or **and newer** to include that release and every release first observed after it. **Unreleased** selects traces with no release. A project with no observed releases hides **Release**.
+  - **List:** The list, **Previous issue**, and **Next issue** follow that filter. A release filter shows every issue in the selection, including issues below **Less common issues live below this line**.
+  - **Names:** An **Open** or **In review** issue can get a new name when its name no longer describes the occurrences grouped there. A name that still fits stays. **Resolved** and **Dismissed** issues keep their names.
+  - **New turns:** Lemma reads a conversation’s new turns. A conversation that keeps going is read after 10 new turns. A later turn can add, change, or remove an earlier finding on that conversation.
+
+</Update>
+
 <Update label="November 9, 2026" tags={["Improvements", "Bug fixes", "[Issues]", "[Slack]", "[Dashboard]", "[API keys]", "[Artifacts]"]} rss={{ title: "Issues open on Open, and Slack pages yellow once and red once" }}>
 
   ## Issues
