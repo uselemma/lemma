@@ -1552,11 +1552,15 @@ export class LemmaLangChainCallbackHandler {
    */
   async flush(): Promise<void> {
     // An owned LLM that ended with tool_calls has ended its root run; its
-    // trace was held open only so later callbacks could nest under it.
-    for (const run of Array.from(this.runs.values())) {
-      if (run.ownsTrace && run.deferFinalize) {
-        this.finalizeDeferredOwner(run.owningTraceId);
-      }
+    // trace stays open only while runs nested under it are in flight.
+    const deferred: string[] = [];
+    const busy = new Set<string>();
+    for (const run of this.runs.values()) {
+      if (run.ownsTrace && run.deferFinalize) deferred.push(run.owningTraceId);
+      else busy.add(run.owningTraceId);
+    }
+    for (const traceId of deferred) {
+      if (!busy.has(traceId)) this.finalizeDeferredOwner(traceId);
     }
     await Promise.all(this.pending);
   }
