@@ -9,6 +9,29 @@ meta:
   audience: "People reading the Lemma docs"
 ---
 
+<Update label="November 29, 2026" tags={["New releases", "Improvements", "[Tracing]", "[Integrations]", "[Connections]", "[Reference]"]} rss={{ title: "Setup starts from an agent prompt, and failed uploads name the drop" }}>
+
+  ## Tracing
+
+  - **Agent prompt:** [Send your first trace](/tracing/instrumentation/setup) starts with a prompt you paste into a coding agent. You approve in the browser. The agent saves an ingest key and connects itself to Lemma.
+  - **Manual setup:** [Set up manually](/tracing/instrumentation/setup#set-up-manually) is the path when you can’t run `npx`. [Instrument an agent](/tracing/instrumentation/instrument-an-agent) holds the SDK install and the first trace.
+  - **Dropped traces:** [Delivery and retries](/tracing/instrumentation/traces#delivery-and-retries) logs `dropped trace` with the status or the network error when an upload fails. Drops during the next minute are counted on the following warning.
+  - **Base URL:** [No traces in Lemma](/tracing/troubleshooting/common-issues#no-traces-in-lemma) says the SDK reads `LEMMA_BASE_URL` when you don’t pass `baseUrl` or `base_url`. Passing either ignores `LEMMA_BASE_URL`.
+
+  ## Integrations
+
+  - **Async flush:** [LangChain](/integrations/langchain) `ainvoke()` returns before delivery finishes. Await `aflush()` before a short-lived process returns. Async [OpenAI Agents](/integrations/openai-agents) does the same with `aforce_flush()`. [Mastra](/integrations/mastra) `flush()` waits for the exporter you registered.
+
+  ## Connections
+
+  - **Sign in:** [Lemma MCP](/connections/mcp) connects a coding agent by signing in, so the agent acts as you. A machine with no person to sign in still uses an organization API key.
+
+  ## Reference
+
+  - **Setup command:** [Setup command](/reference/setup-command) lists `start` and `wait`, the files they write, and how each coding agent loads the `lemma` server.
+
+</Update>
+
 <Update label="October 29, 2026" tags={["Improvements", "[Platform]"]} rss={{ title: "Issues explains how to open an occurrence" }}>
 
   ## Platform

@@ -9,6 +9,17 @@ meta:
   audience: "People using the Lemma dashboard and API"
 ---
 
+<Update label="November 29, 2026" tags={["New releases", "[Issues]"]} rss={{ title: "Issue lists can stay inside selected releases" }}>
+
+  ## Issues
+
+  - **Selected releases:** `GET /issues` and `list_issues` accept `release`, repeated up to 100 times. An empty `release` is telemetry with no release. `occurrence_count`, `trace_count`, `first_seen_at`, and `last_seen_at` count only those releases, and an issue with none of them is left out. With no `release`, the list is unchanged.
+  - **From one release:** `release_from` keeps that release and every release first observed after it. An unknown value lists no issues. It can’t be combined with `release` or `monitor_id`.
+  - **Impact:** With `release` or `release_from`, `impact_share` counts only those releases, over 90 days instead of the last 7.
+  - **Release catalog:** `GET /releases` and `list_releases` return the project’s releases, newest first, up to 200 per page.
+
+</Update>
+
 <Update label="November 9, 2026" tags={["Improvements", "Bug fixes", "[Issues]", "[Slack]", "[Dashboard]", "[API keys]", "[Artifacts]"]} rss={{ title: "Issues open on Open, and Slack pages yellow once and red once" }}>
 
   ## Issues
