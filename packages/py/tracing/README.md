@@ -400,16 +400,16 @@ Inputs, outputs, metadata, and attributes are sent as JSON:
   UTF-8
 - `NaN`, `inf`, and `-inf` are sent as `null`, as `JSON.stringify` does
 - any other object JSON can't represent is sent as `str(value)`
-- a value that can't be encoded at all, such as a reference cycle or an object
-  whose `str()` raises, is sent as `"[unserializable: <type>]"`, and the rest
-  of the trace is kept
+- a value that can't be encoded at all, such as a reference cycle, an object
+  whose `str()` raises, or a pydantic model whose field serializer raises, is
+  sent as `"[unserializable: <type>]"`, and the rest of the trace is kept
 
 A field hidden from `repr()` (`field(repr=False)`, `Field(repr=False)`) is
 still sent. Keep a secret out of a trace with pydantic's `SecretStr` or
 `Field(exclude=True)`, or with `before_send`. A serializer marked
 `when_used="json"` applies only while pydantic can write the whole model as
-JSON: a model that also holds non-UTF-8 bytes, or a field whose serializer
-raises, is sent in Python mode, where that serializer doesn't run.
+JSON. A model that can't be written that way, for example one that also holds
+non-UTF-8 bytes, is sent in Python mode, where that serializer doesn't run.
 
 ## Configuration
 

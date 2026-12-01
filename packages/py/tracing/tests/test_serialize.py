@@ -256,6 +256,25 @@ def test_pydantic_v2_field_names_match_model_dump_not_aliases():
     }
 
 
+@pytest.mark.skipif(
+    "serialize_by_alias" not in pydantic.ConfigDict.__annotations__,
+    reason="serialize_by_alias is pydantic 2.11+",
+)
+def test_pydantic_v2_nested_model_keeps_its_own_alias_setting():
+    class Inner(pydantic.BaseModel):
+        model_config = pydantic.ConfigDict(serialize_by_alias=True)
+
+        inner_id: int = pydantic.Field(alias="innerId")
+
+    class Outer(pydantic.BaseModel):
+        outer_id: int = pydantic.Field(alias="outerId")
+        inner: Inner
+
+    value = Outer(outerId=1, inner=Inner(innerId=2))
+
+    assert json.loads(dumps_json(value)) == value.model_dump(mode="json")
+
+
 def test_pydantic_v2_python_mode_retry_skips_json_only_serializers():
     # The documented limit: a JSON-mode failure falls back to Python mode.
     class Upload(pydantic.BaseModel):

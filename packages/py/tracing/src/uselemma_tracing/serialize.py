@@ -97,29 +97,31 @@ def _langchain_document(document: Any) -> dict[str, Any]:
 
 
 def _pydantic_json(value: Any, serializer: Any) -> Any:
-    cls = type(value)
-    config = getattr(cls, "model_config", None) or getattr(
-        cls, "__pydantic_config__", None
-    ) or {}
-    # ``model_dump``'s default; the core serializer's own default was True
-    # before pydantic 2.11.
-    by_alias = bool(config.get("serialize_by_alias", False))
+    options = _pydantic_alias_options()
     try:
         # ``fallback`` sends a field value of a type pydantic doesn't know
         # through these rules, keeping the rest of the dump.
         return serializer.to_python(
-            value,
-            mode="json",
-            by_alias=by_alias,
-            warnings=False,
-            fallback=_encode_object,
+            value, mode="json", warnings=False, fallback=_encode_object, **options
         )
     except Exception:
-        # Bytes that aren't UTF-8, a field serializer that raises, or a value
-        # whose ``str()`` raises. Python mode keeps the structure and applies
-        # ``exclude`` and ``SecretStr``, but not ``when_used="json"``
-        # serializers.
-        return serializer.to_python(value, by_alias=by_alias, warnings=False)
+        # Pydantic can't write the whole model as JSON: for example, it holds
+        # bytes that aren't UTF-8 or a value whose ``str()`` raises. Python
+        # mode keeps the structure and applies ``exclude`` and ``SecretStr``,
+        # but not ``when_used="json"`` serializers.
+        return serializer.to_python(value, warnings=False, **options)
+
+
+def _pydantic_alias_options() -> dict[str, Any]:
+    config_keys = getattr(
+        getattr(sys.modules.get("pydantic"), "ConfigDict", None), "__annotations__", {}
+    )
+    if "serialize_by_alias" in config_keys:
+        # Pydantic 2.11+: the core resolves each model's own setting, as
+        # ``model_dump`` does.
+        return {}
+    # Before 2.11 the core defaulted to aliases; ``model_dump`` passes False.
+    return {"by_alias": False}
 
 
 def _bytes(value: bytes | bytearray | memoryview) -> str:
