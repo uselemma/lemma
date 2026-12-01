@@ -27,6 +27,7 @@ type VercelAIModelCallEndEvent = {
   provider: string;
   modelId: string;
   content: ReadonlyArray<unknown>;
+  finishReason?: string;
   performance: {
     responseTimeMs?: number;
   };
@@ -43,6 +44,7 @@ type VercelAIEndEvent = {
   functionId?: string;
   metadata?: Record<string, unknown>;
   error?: unknown;
+  finishReason?: string;
   /** Optional usage when a future AI SDK finish payload includes it. */
   usage?: unknown;
   totalUsage?: unknown;
@@ -107,6 +109,7 @@ type VercelAIStepEndEvent = {
     input?: unknown;
   }>;
   error?: unknown;
+  finishReason?: string;
   /** Optional usage when present on step end. */
   usage?: unknown;
   totalUsage?: unknown;
@@ -136,6 +139,7 @@ type VercelAIV6StepFinishEvent = {
   functionId?: string;
   metadata?: Record<string, unknown>;
   error?: unknown;
+  finishReason?: string;
   /** Optional usage when present on step finish. */
   usage?: unknown;
   totalUsage?: unknown;
@@ -160,6 +164,7 @@ type VercelAIV6FinishEvent = {
   functionId?: string;
   metadata?: Record<string, unknown>;
   error?: unknown;
+  finishReason?: string;
   /**
    * Token usage when the AI SDK finish payload includes it. Often omitted on
    * AI SDK 6 `experimental_telemetry` even when `generateText` returns tokens.
@@ -322,10 +327,47 @@ type ResolvedTrace = {
   source: TraceSource;
 };
 
-type TerminalEvent =
-  | VercelAIEndEvent
-  | VercelAIV6FinishEvent
-  | { error?: unknown; text?: string; content?: ReadonlyArray<unknown> };
+/** Every terminal shape (v7 end, v6 finish, fail(), shutdown()) fits it. */
+type TerminalEvent = VercelAIEndEvent;
+
+/**
+ * Error recorded when a model call ends with finishReason "error". The AI SDK
+ * sends a stream's error part only to the caller's own onError, never to
+ * telemetry integrations, so the finish reason is the only signal.
+ */
+const FINISH_REASON_ERROR = 'Model call ended with finishReason "error"';
+
+function finishReasonError(event: {
+  finishReason?: string;
+}): string | undefined {
+  return event.finishReason === "error" ? FINISH_REASON_ERROR : undefined;
+}
+
+type OutcomeEvent = {
+  text?: string;
+  content?: ReadonlyArray<unknown>;
+  error?: unknown;
+  finishReason?: string;
+};
+
+/** The assistant output a step, model call or run ended with. */
+function eventOutput(event: OutcomeEvent) {
+  return structuredAssistantOutput(event.text, event.content);
+}
+
+/**
+ * Output and error fields for an ended generation. A thrown error replaces
+ * the output; an "error" finish reason keeps the partial output.
+ */
+function generationOutcome(event: OutcomeEvent) {
+  const kept = event.error == null ? eventOutput(event) : undefined;
+  return {
+    output: kept,
+    llmOutputMessages:
+      kept === undefined ? undefined : [{ role: "assistant", content: kept }],
+    error: event.error ?? finishReasonError(event),
+  };
+}
 
 const CONCURRENT_REUSE_ERROR =
   "vercelAI() is already tracing a run. Create a new vercelAI() integration per concurrent AI SDK operation.";
@@ -608,14 +650,6 @@ function traceName(options: VercelAIIntegrationOptions, event?: RunEvent) {
   return functionId || "vercel-ai-agent";
 }
 
-function v6Output(event: VercelAIV6StepFinishEvent | VercelAIV6FinishEvent) {
-  return structuredAssistantOutput(event.text, event.content);
-}
-
-function endOutput(event: TerminalEvent) {
-  return structuredAssistantOutput(event.text, event.content);
-}
-
 /** Extract usage from a finish/end event when the AI SDK exposes it. */
 function eventUsage(event: {
   usage?: unknown;
@@ -835,18 +869,18 @@ export function vercelAI(
       applyIdentity(identityTrace, eventMetadata(event));
     }
 
-    const eventError =
-      "error" in event && event.error != null
-        ? describeError(event.error)
-        : undefined;
-    if (eventError && !runError) {
-      runError = eventError;
+    if (event.error != null && !runError) {
+      runError = describeError(event.error);
     }
+    // Applied now rather than at delivery: a callback-form trace closes
+    // itself when its callback returns, and a failed stream never throws there.
+    const finishError = finishReasonError(event);
+    if (finishError) (ownedTrace ?? options.trace)?.fail(finishError);
 
     const endedAt = new Date();
     const startedAt = runStartedAt ?? endedAt;
     const durationMs = Math.max(0, endedAt.getTime() - startedAt.getTime());
-    const successOutput = endOutput(event);
+    const runOutput = eventOutput(event);
 
     endingTrace = ownedTrace;
 
@@ -869,11 +903,11 @@ export function vercelAI(
           await ownedTrace.end(timing);
           return;
         }
-        if (successOutput === undefined) {
+        if (runOutput === undefined) {
           await ownedTrace.end(timing);
         } else {
           await ownedTrace.end({
-            output: successOutput,
+            output: runOutput,
             ...timing,
           });
         }
@@ -914,17 +948,11 @@ export function vercelAI(
       typeof options.generationName === "function"
         ? options.generationName(event)
         : (options.generationName ?? "vercel-ai-generation");
-    const output = v6Output(event);
-    const generationError =
-      "error" in event && event.error != null
-        ? describeError(event.error)
-        : undefined;
     const fallbackSystem = siblingSystem(v6Starts.at(-1)?.event);
 
     const generation = {
       name,
       input: stored?.event && v6Input(stored.event, fallbackSystem),
-      output: generationError ? undefined : output,
       metadata: options.metadata,
       attributes: withIntegrationAttrs(),
       model: event.model.modelId,
@@ -935,14 +963,9 @@ export function vercelAI(
       llmInputMessages: stored?.event
         ? v6NormalizedMessages(stored.event, fallbackSystem)
         : undefined,
-      llmOutputMessages:
-        output === undefined || generationError
-          ? undefined
-          : [{ role: "assistant", content: output }],
       llmTools: stored?.event.tools,
-      status: generationError ? ("ERROR" as const) : undefined,
-      error: generationError,
       usage: eventUsage(event),
+      ...generationOutcome(event),
     };
 
     if (stored?.handle) {
@@ -1053,10 +1076,6 @@ export function vercelAI(
       endedAt,
       event.performance?.stepTimeMs ?? event.performance?.responseTimeMs,
     );
-    const output = structuredAssistantOutput(event.text, event.content);
-    const generationError =
-      event.error != null ? describeError(event.error) : undefined;
-
     for (const toolCall of event.toolCalls ?? []) {
       if (toolCall.toolCallId) {
         generationSpanIdsByToolCallId.set(
@@ -1067,18 +1086,12 @@ export function vercelAI(
     }
 
     stored.handle.end({
-      output: generationError ? undefined : output,
       model: event.model.modelId,
       durationMs,
       endedAt: addMs(stored.startedAt, durationMs),
       llmProvider: event.model.provider,
-      llmOutputMessages:
-        output === undefined || generationError
-          ? undefined
-          : [{ role: "assistant", content: output }],
-      status: generationError ? ("ERROR" as const) : undefined,
-      error: generationError,
       usage: eventUsage(event),
+      ...generationOutcome(event),
     });
   }
 
@@ -1168,18 +1181,13 @@ export function vercelAI(
         endedAt,
         event.performance.responseTimeMs,
       );
-      const output = structuredAssistantOutput(undefined, event.content);
       stored.handle.end({
-        output,
         model: event.modelId,
         durationMs,
         endedAt: addMs(stored.startedAt, durationMs),
         llmProvider: event.provider,
-        llmOutputMessages:
-          output === undefined
-            ? undefined
-            : [{ role: "assistant", content: output }],
         usage: eventUsage(event),
+        ...generationOutcome(event),
       });
     },
 

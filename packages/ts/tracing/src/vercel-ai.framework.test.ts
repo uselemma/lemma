@@ -1,18 +1,23 @@
 /**
- * Drive vercelAI() through real AI SDK generateText.
+ * Drive vercelAI() through real AI SDK 7 and 6 generateText / streamText.
  * No network: MockLanguageModelV3 + mocked ingest.
  */
-import { generateText, stepCountIs, tool } from "ai";
+import { generateText, stepCountIs, streamText, tool } from "ai";
 import {
   generateText as generateTextV6,
   stepCountIs as stepCountIsV6,
+  streamText as streamTextV6,
   tool as toolV6,
 } from "ai-v6";
-import { MockLanguageModelV3 as MockLanguageModelV6 } from "ai-v6/test";
-import { MockLanguageModelV3 } from "ai/test";
+import {
+  MockLanguageModelV3 as MockLanguageModelV6,
+  simulateReadableStream as simulateReadableStreamV6,
+} from "ai-v6/test";
+import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import { ingestFetchMock, jsonBody, LEMMA_PROJECT_ID } from "../test-helpers";
+import { Lemma } from "./client";
 import { resetIntegrationClientErrors } from "./integration-client";
 import { vercelAI } from "./vercel-ai";
 
@@ -201,6 +206,150 @@ describe("vercelAI through real AI SDK", () => {
     await lemmaTelemetry.flush();
 
     expectOneGenerationPerStep(fetchMock, result);
+  });
+
+  describe("a stream that fails mid-way", () => {
+    const failedStep = [
+      { type: "stream-start" as const, warnings: [] },
+      { type: "text-start" as const, id: "t1" },
+      { type: "text-delta" as const, id: "t1", delta: "partial " },
+      { type: "error" as const, error: new Error("upstream reset") },
+      { type: "text-end" as const, id: "t1" },
+    ];
+    const providerFinish = {
+      type: "finish" as const,
+      finishReason: { unified: "error" as const, raw: undefined },
+      usage: {
+        inputTokens: {
+          total: 1,
+          noCache: undefined,
+          cacheRead: undefined,
+          cacheWrite: undefined,
+        },
+        outputTokens: { total: 1, text: undefined, reasoning: undefined },
+      },
+    };
+    const failure = {
+      status: "ERROR",
+      error: 'Model call ended with finishReason "error"',
+      output: "partial ",
+    };
+
+    function integrationFor(fetchMock: ReturnType<typeof ingestFetchMock>) {
+      return vercelAI({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+    }
+
+    async function streamV7(
+      chunks: unknown[],
+      lemmaTelemetry: ReturnType<typeof vercelAI>,
+    ) {
+      const result = streamText({
+        model: new MockLanguageModelV3({
+          doStream: async () => ({
+            stream: simulateReadableStream({ chunks: chunks as never[] }),
+          }),
+        }),
+        prompt: "q",
+        onError: () => {},
+        telemetry: { functionId: "agent", integrations: [lemmaTelemetry] },
+      });
+      for await (const _part of result.fullStream) {
+        // Drain the stream like a route handler does.
+      }
+      return result.text;
+    }
+
+    function expectFailedWithPartialOutput(
+      fetchMock: ReturnType<typeof ingestFetchMock>,
+    ) {
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const trace = jsonBody(fetchMock.mock.calls[0]).trace;
+      expect(trace).toMatchObject(failure);
+      expect(trace.spans).toHaveLength(1);
+      expect(trace.spans[0]).toMatchObject({ type: "generation", ...failure });
+    }
+
+    it("is sent as failed with its partial output on AI SDK 7", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemmaTelemetry = integrationFor(fetchMock);
+
+      await streamV7([...failedStep, providerFinish], lemmaTelemetry);
+      await lemmaTelemetry.flush();
+
+      expectFailedWithPartialOutput(fetchMock);
+    });
+
+    it("is sent as failed when the provider sends no finish after the error", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemmaTelemetry = integrationFor(fetchMock);
+
+      await streamV7(failedStep, lemmaTelemetry);
+      await lemmaTelemetry.flush();
+
+      expectFailedWithPartialOutput(fetchMock);
+    });
+
+    it("is sent as failed with its partial output on AI SDK 6", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemmaTelemetry = integrationFor(fetchMock);
+
+      const result = streamTextV6({
+        model: new MockLanguageModelV6({
+          doStream: async () => ({
+            stream: simulateReadableStreamV6({
+              chunks: [...failedStep, providerFinish] as never[],
+            }),
+          }),
+        }),
+        prompt: "q",
+        onError: () => {},
+        experimental_telemetry: {
+          isEnabled: true,
+          functionId: "agent",
+          integrations: [lemmaTelemetry],
+        },
+      });
+      for await (const _part of result.fullStream) {
+        // Drain the stream like a route handler does.
+      }
+      await lemmaTelemetry.flush();
+
+      expectFailedWithPartialOutput(fetchMock);
+    });
+
+    it("fails a trace handle passed to vercelAI({ trace })", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemma = new Lemma({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+      const lemmaTelemetry = vercelAI({ trace: lemma.trace("agent") });
+
+      await streamV7([...failedStep, providerFinish], lemmaTelemetry);
+      await lemmaTelemetry.flush();
+
+      expectFailedWithPartialOutput(fetchMock);
+    });
+
+    it("fails the root of a callback-form lemma.trace()", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemma = new Lemma({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+
+      await lemma.trace("agent", (trace) =>
+        streamV7([...failedStep, providerFinish], vercelAI({ trace })),
+      );
+
+      expectFailedWithPartialOutput(fetchMock);
+    });
   });
 
   describe("when credentials are missing", () => {
