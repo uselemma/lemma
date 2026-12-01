@@ -96,6 +96,11 @@ In async code, `ainvoke()` hands delivery to the SDK’s worker pool and returns
 | Retriever start/end | Span with query input, output, timing, and parent ID |
 | Nested chain start/end | Child span preserving LangChain parent run IDs (orphan-safe fallback to root) |
 
+Lemma records a Python tool call from LangGraph’s `ToolNode` or LangChain’s `create_agent` as failed when its `ToolMessage` has one of:
+
+- A soft error, such as `{"error": "…"}` or `{"isError": true}`, in its content or artifact
+- `status="error"`, which `handle_tool_error` or `handle_validation_error` sets
+
 Promote identity from configurable metadata/tag keys (`threadIdKey` / `thread_id_key`, `userIdKey` / `user_id_key`). Defaults also check `conversation_id`, `session_id`, and `resourceId`.
 
 Prompts, tool inputs, outputs, model output text, and error messages are always recorded. Redact secrets and sensitive user data before they reach the chain.

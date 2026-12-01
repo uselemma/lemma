@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 from typing import Any
 
+TOOL_ERROR_FALLBACK = "Tool returned an error result"
+
 
 def tool_result_error(output: Any) -> str | None:
     """Return an error message for MCP/Mastra-style tool failure payloads.
@@ -36,7 +38,7 @@ def tool_result_error(output: Any) -> str | None:
         try:
             return json.dumps(record, default=str)
         except TypeError:
-            return "Tool returned an error result"
+            return TOOL_ERROR_FALLBACK
 
     return _encoded_payload_error(record)
 

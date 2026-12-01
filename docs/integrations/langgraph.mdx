@@ -119,6 +119,11 @@ def call_graph(user_message: str):
 | Tool call | Tool span with input, output **or** soft/hard error, timing, and parent ID |
 | Retriever | Span with query input, output, timing, and parent ID |
 
+Lemma records a Python tool call from LangGraph’s `ToolNode` or LangChain’s `create_agent` as failed when its `ToolMessage` has one of:
+
+- A soft error, such as `{"error": "…"}` or `{"isError": true}`, in its content or artifact
+- `status="error"`, which `handle_tool_error` or `handle_validation_error` sets
+
 `langGraph()` / `langgraph()` is an explicit LangChain-callback adapter. LangGraph emits LangChain callback events; Lemma does not use a separate LangGraph tracer.
 
 Prompts, tool inputs, outputs, model output text, and error messages are always recorded. Redact secrets and sensitive user data before they reach the graph.
