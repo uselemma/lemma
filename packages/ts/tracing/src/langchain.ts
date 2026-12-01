@@ -72,8 +72,6 @@ type StoredTrace = {
   rootError?: string;
   earliestStart?: Date;
   latestEnd?: Date;
-  /** Latest start or end of any run in the trace; drives the open-trace TTL. */
-  lastActivityAt: Date;
   openedAt: Date;
   hasRootInput: boolean;
 };
@@ -794,8 +792,6 @@ export class LemmaLangChainCallbackHandler {
       stored.latestEnd =
         !stored.latestEnd || end > stored.latestEnd ? end : stored.latestEnd;
     }
-    const at = end ?? start;
-    if (at && at > stored.lastActivityAt) stored.lastActivityAt = at;
   }
 
   private noteRootInput(stored: StoredTrace, input: unknown) {
@@ -845,7 +841,6 @@ export class LemmaLangChainCallbackHandler {
       handle,
       ended: false,
       openedAt: startedAt,
-      lastActivityAt: startedAt,
       earliestStart: startedAt,
       hasRootInput: input != null,
       rootInput: rootTraceInput(input),
@@ -972,9 +967,13 @@ export class LemmaLangChainCallbackHandler {
 
   /** Send the partial trace of each root idle past `openTraceTtlMs`, and forget it. */
   private evictIdleTraces() {
-    this.idleTraces.sweep(this.traces, (rootRunId, stored) => {
-      void this.finalizeTrace(rootRunId, stored);
-    });
+    this.idleTraces.sweep(
+      this.traces,
+      this.runs.values(),
+      (rootRunId, stored) => {
+        void this.finalizeTrace(rootRunId, stored);
+      },
+    );
   }
 
   /**
