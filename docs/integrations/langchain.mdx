@@ -96,6 +96,8 @@ def call_agent(user_message: str, conversation_id: str):
 
 In async code, `ainvoke()` hands delivery to the SDK’s worker pool and returns without waiting for it, so retries don’t block your event loop. Await `lemma_handler.aflush()` before a short-lived process such as a serverless handler returns: it waits for those deliveries without blocking the loop. In sync code, call `lemma_handler.flush()`.
 
+You can share one handler across threads, like the module-level `lemma_handler` above. When concurrent runs share the handler, call `flush()` or `aflush()` only at shutdown. Either call sends every open trace immediately, and later steps of a run still in progress start new traces.
+
 ## Traces whose root run never ends
 
 A root run that never ends, such as an abandoned stream, keeps its trace open. The handler sends that partial trace once it has been idle for `openTraceTtlMs` / `open_trace_ttl` (default 2 hours), so handler memory stays bounded. Idle time counts from the latest start or end of any run in the trace, so a long agent loop that still emits callbacks stays open.
