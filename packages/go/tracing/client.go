@@ -1,0 +1,260 @@
+// Package lemma is the Go tracing client for Lemma.
+//
+// One agent execution is one trace. Start it, start a live handle around each
+// model call, tool call, and step, and end the trace once when the execution
+// finishes. End sends the complete trace in a single request.
+//
+//	client, err := lemma.NewClient(lemma.Config{})
+//	ctx, trace := client.StartTrace(ctx, lemma.TraceOptions{
+//		Name:     "support-agent",
+//		ThreadID: conversationID,
+//		Input:    userMessage,
+//	})
+//	defer trace.End(lemma.TraceEnd{})
+//
+// Live handles capture the start time when they are created and the end time
+// when End is called. Prefer them to the Record helpers, which describe work
+// that already happened.
+//
+// Every handle is safe for concurrent use, and every method on a nil *Trace
+// or *Span is a no-op, so tracing never panics in the caller's request path.
+package lemma
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"io"
+	mathrand "math/rand"
+	"net/http"
+	"os"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const (
+	// DefaultBaseURL is the Lemma API used when neither Config.BaseURL nor
+	// LEMMA_BASE_URL is set.
+	DefaultBaseURL = "https://api.uselemma.ai"
+
+	ingestPath = "/traces/ingest"
+
+	// Delivery budget, the same as the TypeScript and Python clients: three
+	// sends of at most 10s each, with a jittered backoff capped at 2s between
+	// them. End returns within about 34s when Lemma is unreachable.
+	ingestMaxAttempts    = 3
+	ingestRequestTimeout = 10 * time.Second
+	ingestRetryBaseDelay = 500 * time.Millisecond
+	ingestRetryMaxDelay  = 2 * time.Second
+
+	releaseMaxLength    = 200
+	errorBodyLimitBytes = 64 << 10
+)
+
+// Config configures a [Client]. Empty fields fall back to the environment.
+type Config struct {
+	// APIKey authorizes ingest. Defaults to LEMMA_API_KEY.
+	APIKey string
+	// ProjectID is the Lemma project UUID. Defaults to LEMMA_PROJECT_ID.
+	ProjectID string
+	// BaseURL is the Lemma API. Defaults to LEMMA_BASE_URL, then
+	// [DefaultBaseURL].
+	BaseURL string
+	// Release is the deployed app version stamped on every trace, such as the
+	// commit SHA. Defaults to LEMMA_RELEASE. Empty, over 200 characters, or
+	// containing a newline, tab, or carriage return means unreleased.
+	Release string
+	// UserAgent overrides the User-Agent header, for a library built on this
+	// client. Defaults to "uselemma-tracing-go/<Version>".
+	UserAgent string
+	// HTTPClient sends every request. Defaults to a client with no settings.
+	// Each request carries its own 10s timeout either way.
+	HTTPClient *http.Client
+}
+
+// Client builds traces and sends them to Lemma. It is immutable after
+// [NewClient] and safe for concurrent use. Create one per process.
+type Client struct {
+	apiKey     string
+	projectID  string
+	baseURL    string
+	release    string
+	userAgent  string
+	httpClient *http.Client
+
+	// Replaced in tests for deterministic payloads and fast retries.
+	now    func() time.Time
+	newID  func() string
+	sleep  func(time.Duration)
+	jitter func() float64
+}
+
+// NewClient returns a client, or an error when the API key or project ID is
+// missing from both cfg and the environment.
+func NewClient(cfg Config) (*Client, error) {
+	apiKey := strings.TrimSpace(firstNonEmpty(cfg.APIKey, os.Getenv("LEMMA_API_KEY")))
+	if apiKey == "" {
+		return nil, errors.New("lemma: missing LEMMA_API_KEY")
+	}
+	projectID := strings.TrimSpace(firstNonEmpty(cfg.ProjectID, os.Getenv("LEMMA_PROJECT_ID")))
+	if projectID == "" {
+		return nil, errors.New("lemma: missing LEMMA_PROJECT_ID")
+	}
+	baseURL := firstNonEmpty(cfg.BaseURL, strings.TrimSpace(os.Getenv("LEMMA_BASE_URL")), DefaultBaseURL)
+	httpClient := cfg.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{}
+	}
+	return &Client{
+		apiKey:     apiKey,
+		projectID:  projectID,
+		baseURL:    strings.TrimRight(baseURL, "/"),
+		release:    normalizeRelease(firstNonEmpty(cfg.Release, os.Getenv("LEMMA_RELEASE"))),
+		userAgent:  firstNonEmpty(cfg.UserAgent, defaultUserAgent),
+		httpClient: httpClient,
+		now:        time.Now,
+		newID:      newUUID,
+		sleep:      time.Sleep,
+		jitter:     mathrand.Float64,
+	}, nil
+}
+
+// StartTrace starts one trace for one agent execution and returns a context
+// that carries it, so nested code can attach children with [StartSpan],
+// [StartGeneration], and [StartTool]. The trace is sent when [Trace.End] is
+// called. A nil client returns ctx and a nil trace.
+func (c *Client) StartTrace(ctx context.Context, opts TraceOptions) (context.Context, *Trace) {
+	if c == nil {
+		return ctx, nil
+	}
+	trace := newTrace(c, opts)
+	return ContextWithTrace(ctx, trace), trace
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, value := range values {
+		if value != "" {
+			return value
+		}
+	}
+	return ""
+}
+
+func normalizeRelease(value string) string {
+	trimmed := strings.TrimSpace(value)
+	if trimmed == "" || len([]rune(trimmed)) > releaseMaxLength || strings.ContainsAny(trimmed, "\n\t\r") {
+		return ""
+	}
+	return trimmed
+}
+
+// newUUID returns a random version 4 UUID.
+func newUUID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		// crypto/rand does not fail on supported platforms; stay unique anyway.
+		return fmt.Sprintf("lemma-%d-%d", time.Now().UnixNano(), mathrand.Int63())
+	}
+	b[6] = (b[6] & 0x0f) | 0x40
+	b[8] = (b[8] & 0x3f) | 0x80
+	return fmt.Sprintf("%x-%x-%x-%x-%x", b[0:4], b[4:6], b[6:8], b[8:10], b[10:16])
+}
+
+// deliver sends one serialized trace, retrying failures a resend can fix.
+// The body is serialized once, so every attempt carries the same span IDs and
+// ingest skips a copy that an earlier attempt already stored.
+func (c *Client) deliver(traceID string, body []byte) error {
+	for attempt := 1; ; attempt++ {
+		failure := c.sendOnce(body)
+		if failure == nil {
+			return nil
+		}
+		if !failure.retryable || attempt >= ingestMaxAttempts {
+			return fmt.Errorf("lemma: dropped trace %s after %d attempt(s): %w", traceID, attempt, failure.err)
+		}
+		c.sleep(retryDelay(attempt, failure.retryAfter, c.jitter()))
+	}
+}
+
+type sendFailure struct {
+	err        error
+	retryable  bool
+	retryAfter time.Duration
+}
+
+func (c *Client) sendOnce(body []byte) *sendFailure {
+	ctx, cancel := context.WithTimeout(context.Background(), ingestRequestTimeout)
+	defer cancel()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+ingestPath, bytes.NewReader(body))
+	if err != nil {
+		return &sendFailure{err: err}
+	}
+	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("User-Agent", c.userAgent)
+	request.Header.Set("Authorization", "Bearer "+c.apiKey)
+
+	response, err := c.httpClient.Do(request)
+	if err != nil {
+		return &sendFailure{err: err, retryable: true}
+	}
+	defer response.Body.Close()
+	text, _ := io.ReadAll(io.LimitReader(response.Body, errorBodyLimitBytes))
+	if response.StatusCode >= 200 && response.StatusCode < 300 {
+		return nil
+	}
+
+	message := fmt.Sprintf("ingest returned %d", response.StatusCode)
+	if hint := ingestFailureHint(response.StatusCode); hint != "" {
+		message += " (" + hint + ")"
+	}
+	if detail := strings.TrimSpace(string(text)); detail != "" {
+		message += ": " + detail
+	}
+	status := response.StatusCode
+	return &sendFailure{
+		err:        errors.New(message),
+		retryable:  status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500,
+		retryAfter: parseRetryAfter(response.Header.Get("Retry-After")),
+	}
+}
+
+func ingestFailureHint(status int) string {
+	switch status {
+	case http.StatusUnauthorized:
+		return "check LEMMA_API_KEY"
+	case http.StatusForbidden:
+		return "API key doesn't own this project_id"
+	case http.StatusNotFound:
+		return "base URL likely wrong (not the Lemma API)"
+	case http.StatusTooManyRequests:
+		return "ingest rate limit exceeded; lower the trace rate if it persists"
+	}
+	return ""
+}
+
+// parseRetryAfter reads the delta-seconds form; an HTTP date falls back to
+// backoff.
+func parseRetryAfter(value string) time.Duration {
+	seconds, err := strconv.ParseFloat(strings.TrimSpace(value), 64)
+	if err != nil || seconds < 0 || seconds > 3600 {
+		return 0
+	}
+	return time.Duration(seconds * float64(time.Second))
+}
+
+// retryDelay is the wait before retry number retry (1-based): exponential
+// backoff with half jitter, raised to the server's Retry-After, capped.
+func retryDelay(retry int, retryAfter time.Duration, random float64) time.Duration {
+	backoff := ingestRetryBaseDelay << (retry - 1)
+	delay := backoff/2 + time.Duration(random*float64(backoff/2))
+	if retryAfter > delay {
+		delay = retryAfter
+	}
+	if delay > ingestRetryMaxDelay {
+		delay = ingestRetryMaxDelay
+	}
+	return delay
+}

@@ -15,15 +15,19 @@ metadata:
 
 Use the shared product operations to answer the user's question and perform
 its authorized actions. REST and MCP expose the same capabilities; use the
-live tool schemas and `lemma://tool-selection-guide` for exact inputs.
+live tool schemas and `lemma://tool-selection-guide` for exact inputs. When
+the server lists only `search_tools`, `list_tools` and `call_tool`, find an
+operation's schema with `list_tools` and run it through `call_tool`; there an
+operation is missing only when `list_tools` returns it in `not_found` or
+`call_tool` reports it unknown. Otherwise an operation is missing when the
+server doesn't list it.
 
 - Read known IDs directly. Discover a matching set only when the task needs it.
   Follow the [issue triage workflow](references/issues.md) for listing,
   evidence assessment, dismissal and fix follow-through.
 - Choose an operation by its intended outcome. The [operation examples](references/operations.md)
-  cover issue, trace, capability, monitor and artifact reads/actions; read only
-  the relevant section. Compatibility aliases remain usable when their older
-  contract is specifically needed.
+  cover issue, ticket, integration, trace, analytics, monitor and artifact
+  reads/actions; read only the relevant section.
 - Apply the user's or team's defect policy to the evidence. A sample is not
   proof that a rare outcome is absent. Report missing and contradictory
   evidence, and cite the returned trace/span identities.

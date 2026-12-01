@@ -1,10 +1,11 @@
-import {
-  Lemma,
-  type LemmaClientOptions,
-  type SpanOptions,
-  type TraceHandle,
-} from "./client";
+import { type Lemma, type SpanOptions, type TraceHandle } from "./client";
+import { failedBeforeSending } from "./delivery";
+import { reportDroppedTrace } from "./dropped-traces";
 import { describeError } from "./error-message";
+import {
+  integrationClientGetter,
+  type IntegrationClientOptions,
+} from "./integration-client";
 import { scheduleMacrotask } from "./schedule";
 import { pickModelIdentity } from "./model";
 import { toolResultError } from "./tool-result";
@@ -72,13 +73,7 @@ export type MastraTracingEvent =
   | { type: "span_updated"; exportedSpan: MastraExportedSpan }
   | { type: "span_ended"; exportedSpan: MastraExportedSpan };
 
-export type MastraIntegrationOptions = {
-  lemma?: Lemma;
-  apiKey?: LemmaClientOptions["apiKey"];
-  projectId?: LemmaClientOptions["projectId"];
-  baseUrl?: LemmaClientOptions["baseUrl"];
-  fetch?: LemmaClientOptions["fetch"];
-  release?: LemmaClientOptions["release"];
+export type MastraIntegrationOptions = IntegrationClientOptions & {
   agentName?: string;
   generationName?: string;
   toolName?: string;
@@ -300,26 +295,27 @@ function mastraUsage(span: MastraExportedSpan): TokenUsage | undefined {
   return normalizeTokenUsage(span.attributes?.usage) ?? normalizeTokenUsage(span.attributes);
 }
 
+function nextMacrotask(): Promise<void> {
+  return new Promise((resolve) => scheduleMacrotask(resolve));
+}
+
 export class LemmaMastraExporter {
   name = "lemma";
-  private lemma: Lemma | undefined;
+  private readonly getLemma: () => Lemma | undefined;
   private readonly buffers = new Map<string, BufferedTrace>();
   private readonly pending = new Set<Promise<void>>();
   private pendingUsage: unknown;
 
   constructor(private readonly options: MastraIntegrationOptions = {}) {
-    this.lemma = options.lemma;
+    this.getLemma = integrationClientGetter("LemmaMastraExporter", options);
   }
 
-  private getLemma() {
-    this.lemma ??= new Lemma({
-      apiKey: this.options.apiKey,
-      projectId: this.options.projectId,
-      baseUrl: this.options.baseUrl,
-      fetch: this.options.fetch,
-      release: this.options.release,
-    });
-    return this.lemma;
+  private track(promise: Promise<void>) {
+    this.pending.add(promise);
+    const settle = () => {
+      this.pending.delete(promise);
+    };
+    promise.then(settle, settle);
   }
 
   private bufferFor(traceId: string): BufferedTrace {
@@ -426,12 +422,37 @@ export class LemmaMastraExporter {
     trace.recordSpan(base);
   }
 
-  private deliver(root: MastraExportedSpan, children: MastraExportedSpan[]) {
+  private deliver(
+    root: MastraExportedSpan,
+    children: MastraExportedSpan[],
+  ): Promise<void> {
+    const lemma = this.getLemma();
+    if (!lemma) {
+      // The getter already logged why there is no client.
+      throw new Error(
+        `@uselemma/tracing: trace ${root.traceId} not sent: no client`,
+      );
+    }
+    try {
+      return this.send(lemma, root, children);
+    } catch (error) {
+      // send() builds the trace synchronously and its end() is async, so
+      // only a build failure reaches this catch.
+      reportDroppedTrace(root.traceId, failedBeforeSending(error).cause);
+      throw error;
+    }
+  }
+
+  private send(
+    lemma: Lemma,
+    root: MastraExportedSpan,
+    children: MastraExportedSpan[],
+  ): Promise<void> {
     const startedAt = toDate(root.startTime) ?? new Date();
     const endedAt = toDate(root.endTime) ?? new Date();
     const recordedIds = new Set(children.map((child) => child.id));
 
-    const trace = this.getLemma().trace({
+    const trace = lemma.trace({
       id: root.traceId,
       name: this.options.agentName ?? resolveAgentName(root),
       input: rootTraceInput(root.input),
@@ -465,7 +486,7 @@ export class LemmaMastraExporter {
       trace.fail(rootError);
     }
 
-    const endPromise = trace.end(
+    return trace.end(
       rootError
         ? { durationMs: durationMs(startedAt, endedAt), endedAt }
         : {
@@ -474,10 +495,6 @@ export class LemmaMastraExporter {
             endedAt,
           },
     );
-
-    this.pending.add(endPromise);
-    void endPromise.finally(() => this.pending.delete(endPromise));
-    return endPromise;
   }
 
   async exportTracingEvent(event: {
@@ -501,13 +518,9 @@ export class LemmaMastraExporter {
       const children = buffer?.children ?? [];
       this.buffers.delete(span.traceId);
       // Delay send so recordResult(generate return) can stamp usage first.
-      const promise = new Promise<void>((resolve, reject) => {
-        scheduleMacrotask(() => {
-          this.deliver(span, children).then(resolve, reject);
-        });
-      });
-      this.pending.add(promise);
-      void promise.finally(() => this.pending.delete(promise));
+      // deliver() runs in a continuation, so a throw rejects this promise
+      // instead of escaping the macrotask as an uncaughtException.
+      this.track(nextMacrotask().then(() => this.deliver(span, children)));
       return;
     }
 
@@ -523,9 +536,12 @@ export class LemmaMastraExporter {
     return 0;
   }
 
-  /** Send completed traces and await ingest delivery. */
+  /**
+   * Send completed traces and await ingest delivery. A trace that could not
+   * be sent was already reported, so it never rejects into the caller.
+   */
   async flush(): Promise<void> {
-    await Promise.all(Array.from(this.pending));
+    await Promise.allSettled(Array.from(this.pending));
   }
 
   async shutdown(): Promise<void> {
