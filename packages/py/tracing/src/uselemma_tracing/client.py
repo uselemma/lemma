@@ -1016,7 +1016,8 @@ class TraceHandle(TraceContext):
         )
         self._lemma = lemma
         self.started_at = _datetime_or_now(started_at)
-        self._ended = False
+        self._ended_at: datetime | None = None
+        self._sent = False
 
     def end(
         self,
@@ -1025,18 +1026,22 @@ class TraceHandle(TraceContext):
         ended_at: datetime | str | None = None,
         duration_ms: int | None = None,
     ) -> None:
-        if self._ended:
+        """Send the trace through ``ingest()``.
+
+        A failed send raises and leaves the handle open, so calling ``end()``
+        again resends it; once a send succeeds, later calls do nothing.
+        """
+        if self._sent:
             return
-        self._ended = True
         if output is not None:
             self.output(output)
         if duration_ms is not None:
             self.duration_ms = duration_ms
-        self._lemma.ingest(
-            self,
-            started_at=self.started_at,
-            ended_at=_datetime_or_now(ended_at),
-        )
+        # A retry without ``ended_at`` keeps the failed attempt's end time, so
+        # it resends the same payload.
+        self._ended_at = _datetime_or_now(ended_at or self._ended_at)
+        self._lemma.ingest(self, started_at=self.started_at, ended_at=self._ended_at)
+        self._sent = True
 
 
 class Lemma:

@@ -249,7 +249,7 @@ Automatic delivery fails open, so a Lemma outage can’t fail your application o
 - **Waiting for delivery**: `trace()` and `async_trace()` wait for delivery, retries included, before they return your callback’s result. If your own timeout or cancellation ends the call while delivery runs, that call’s result is lost, though the trace is still delivered. In Python, up to `min(32, CPU count + 4)` of those `async_trace()` deliveries run at once; during an outage, more queue, and each is still delivered or reported.
 - **Event loop**: in Python, `async_trace()` awaits delivery on the SDK’s own worker threads. The OpenAI Agents and LangChain integrations hand delivery to a worker pool when an event loop is running, LangChain’s `ainvoke()` included, and return without waiting for it, so retries don’t block your loop. In async code, a serverless handler awaits `aforce_flush()` or LangChain’s `aflush()` before it returns: each waits like `force_flush()` and `flush()` without blocking the loop.
 
-Use `ingest()` when you need a failed send to raise so you can retry: it sends once and does not retry. In Python, `TraceHandle.end()` delivers through `ingest()`, so it also sends once and raises on a non-2xx response or a network error.
+Use `ingest()` when you need a failed send to raise so you can retry: it sends once and does not retry. In Python, `TraceHandle.end()` delivers through `ingest()`, so it also sends once and raises on a non-2xx response or a network error. Call `end()` again to resend the same trace; once a send succeeds, later calls do nothing.
 
 ### Python timeouts on serverless runtimes
 
