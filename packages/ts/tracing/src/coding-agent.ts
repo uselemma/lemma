@@ -218,6 +218,35 @@ export function recordCodingAgentToolResult(
   return { ...open, tools };
 }
 
+/** Every field of T present, so an added field fails to compile here. */
+type AllFields<T> = { [K in keyof Required<T>]: T[K] };
+
+/**
+ * Reopen a completed turn so later events extend it under the same trace.
+ * Harnesses whose host can resume a turn after it reported completion use
+ * this; it is not part of the package's public API.
+ */
+export function reopenCodingAgentTurn(
+  turn: CodingAgentTurn,
+): OpenCodingAgentTurn {
+  if (turn.status === "open") return turn;
+  const base: AllFields<CodingAgentTurnBase> = {
+    version: turn.version,
+    harness: turn.harness,
+    sessionId: turn.sessionId,
+    turnId: turn.turnId,
+    traceId: turn.traceId,
+    generationId: turn.generationId,
+    prompt: turn.prompt,
+    model: turn.model,
+    provider: turn.provider,
+    metadata: turn.metadata,
+    startedAt: turn.startedAt,
+    tools: turn.tools.map(({ resultMissing: _resultMissing, ...tool }) => tool),
+  };
+  return { ...base, status: "open" };
+}
+
 export function completeCodingAgentTurn(
   turn: CodingAgentTurn,
   event: CompleteCodingAgentTurnOptions,

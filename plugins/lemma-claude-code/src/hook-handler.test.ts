@@ -1,4 +1,4 @@
-import { mkdtemp, readdir, rm, utimes } from "node:fs/promises";
+import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -19,8 +19,10 @@ import {
   hookResponse,
 } from "./hook-handler.js";
 import {
+  TURN_STATE_RETENTION_MS,
   listPendingTurns,
   queueCompletedTurn,
+  removeTurnsWrittenBefore,
   writeCredentials,
 } from "./storage.js";
 
@@ -378,7 +380,7 @@ describe("Claude Code hook turn assembly", () => {
     expect(await hookResponse(sessionStart, { dataDir })).toEqual({});
   });
 
-  it("removes a dropped trace's turn state when the backlog is capped", async () => {
+  it("drops the oldest trace when the backlog is capped", async () => {
     const dataDir = await temporaryDataDir();
     await handleClaudeHook(
       {
@@ -429,7 +431,190 @@ describe("Claude Code hook turn assembly", () => {
       MAX_PENDING_TRACES,
     );
     expect(prompts).not.toContain("Oldest");
-    expect(await readdir(join(dataDir, "turns"))).toEqual([]);
+  });
+
+  describe("after another Stop hook makes Claude continue", () => {
+    const prompt = {
+      hook_event_name: "UserPromptSubmit",
+      session_id: "session-1",
+      prompt_id: "prompt-1",
+      prompt: "Fix the failing test",
+      timestamp: "2026-08-20T10:00:00.000Z",
+    };
+    const tool = (id: string, second: number) => [
+      {
+        hook_event_name: "PreToolUse",
+        session_id: "session-1",
+        prompt_id: "prompt-1",
+        tool_use_id: id,
+        tool_name: "Bash",
+        tool_input: { command: `step ${id}` },
+        timestamp: `2026-08-20T10:00:0${second}.000Z`,
+      },
+      {
+        hook_event_name: "PostToolUse",
+        session_id: "session-1",
+        prompt_id: "prompt-1",
+        tool_use_id: id,
+        tool_name: "Bash",
+        tool_input: { command: `step ${id}` },
+        tool_response: { exit_code: 0 },
+        timestamp: `2026-08-20T10:00:0${second + 1}.000Z`,
+      },
+    ];
+    const stop = (message: string, second: number, continued: boolean) => ({
+      hook_event_name: "Stop",
+      session_id: "session-1",
+      prompt_id: "prompt-1",
+      last_assistant_message: message,
+      stop_hook_active: continued,
+      timestamp: `2026-08-20T10:00:0${second}.000Z`,
+    });
+
+    async function run(dataDir: string, events: Record<string, unknown>[]) {
+      for (const event of events) await handleClaudeHook(event, { dataDir });
+    }
+
+    function collect(sent: CompletedCodingAgentTurn[]) {
+      return async ({ turn }: { turn: CompletedCodingAgentTurn }) => {
+        sent.push(turn);
+      };
+    }
+
+    it("redelivers the extended turn after the first Stop was sent", async () => {
+      const dataDir = await temporaryDataDir();
+      const sent: CompletedCodingAgentTurn[] = [];
+      const flush = () =>
+        flushPendingTurns({
+          dataDir,
+          sendTrace: collect(sent),
+          now: () => new Date("2026-08-20T10:00:10.000Z"),
+        });
+      await run(dataDir, [
+        prompt,
+        ...tool("tool-1", 1),
+        stop("Tests still fail.", 3, false),
+      ]);
+      expect(await flush()).toBe(1);
+
+      await run(dataDir, [
+        ...tool("tool-2", 4),
+        stop("Tests pass now.", 6, true),
+      ]);
+      expect(await flush()).toBe(1);
+
+      expect(sent[1]?.traceId).toBe(sent[0]?.traceId);
+      expect(sent[1]).toMatchObject({
+        prompt: "Fix the failing test",
+        response: "Tests pass now.",
+        startedAt: "2026-08-20T10:00:00.000Z",
+        endedAt: "2026-08-20T10:00:06.000Z",
+      });
+      expect(sent[1]?.tools.map((entry) => entry.toolUseId)).toEqual([
+        "tool-1",
+        "tool-2",
+      ]);
+      expect(sent[1]?.tools[1]).toMatchObject({
+        startedAt: "2026-08-20T10:00:04.000Z",
+        endedAt: "2026-08-20T10:00:05.000Z",
+        output: { exit_code: 0 },
+      });
+    });
+
+    it("replaces a queued turn that was not sent yet", async () => {
+      const dataDir = await temporaryDataDir();
+      await run(dataDir, [
+        prompt,
+        ...tool("tool-1", 1),
+        stop("Tests still fail.", 3, false),
+      ]);
+      const [first] = await listPendingTurns(dataDir);
+      await run(dataDir, [
+        ...tool("tool-2", 4),
+        stop("Tests pass now.", 6, true),
+      ]);
+      const [second] = await listPendingTurns(dataDir);
+      expect(second.deliveryId).not.toBe(first.deliveryId);
+
+      const sent: CompletedCodingAgentTurn[] = [];
+      expect(
+        await flushPendingTurns({ dataDir, sendTrace: collect(sent) }),
+      ).toBe(1);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({ response: "Tests pass now." });
+      expect(sent[0]?.tools).toHaveLength(2);
+    });
+
+    it("takes the final response from a continuation without tools", async () => {
+      const dataDir = await temporaryDataDir();
+      await run(dataDir, [
+        prompt,
+        stop("Draft answer.", 1, false),
+        stop("Final answer.", 2, true),
+      ]);
+      const sent: CompletedCodingAgentTurn[] = [];
+      await flushPendingTurns({ dataDir, sendTrace: collect(sent) });
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toMatchObject({
+        response: "Final answer.",
+        endedAt: "2026-08-20T10:00:02.000Z",
+      });
+    });
+
+    it("sends a continuation that replaced the entry during a send", async () => {
+      const dataDir = await temporaryDataDir();
+      await run(dataDir, [
+        prompt,
+        ...tool("tool-1", 1),
+        stop("Draft.", 3, false),
+      ]);
+      const sent: CompletedCodingAgentTurn[] = [];
+      await flushPendingTurns({
+        dataDir,
+        sendTrace: async ({ turn }) => {
+          if (sent.length === 0) {
+            await run(dataDir, [
+              ...tool("tool-2", 4),
+              stop("Final.", 6, true),
+            ]);
+          }
+          sent.push(turn);
+        },
+      });
+      expect(sent.map((turn) => turn.response)).toEqual(["Draft.", "Final."]);
+      expect(await listPendingTurns(dataDir)).toEqual([]);
+    });
+
+    it("removes turn state a day after its last write", async () => {
+      const dataDir = await temporaryDataDir();
+      await run(dataDir, [prompt, stop("Done.", 1, false)]);
+      await handleClaudeHook(
+        {
+          hook_event_name: "UserPromptSubmit",
+          session_id: "session-1",
+          prompt_id: "prompt-interrupted",
+          prompt: "Never finished",
+        },
+        { dataDir },
+      );
+      const sent: CompletedCodingAgentTurn[] = [];
+      await flushPendingTurns({ dataDir, sendTrace: collect(sent) });
+      await writeFile(join(dataDir, "turns", "corrupt.json"), "{");
+      await removeTurnsWrittenBefore(
+        dataDir,
+        Date.now() - TURN_STATE_RETENTION_MS,
+      );
+      expect(await readdir(join(dataDir, "turns"))).toHaveLength(3);
+      await removeTurnsWrittenBefore(dataDir, Date.now() + 1_000);
+      expect(await readdir(join(dataDir, "turns"))).toEqual([]);
+
+      await run(dataDir, [
+        ...tool("tool-2", 4),
+        stop("Late.", 6, true),
+      ]);
+      await flushPendingTurns({ dataDir, sendTrace: collect(sent) });
+      expect(sent.map((turn) => turn.response)).toEqual(["Done."]);
+    });
   });
 
   it("fails open when setup has not stored credentials", async () => {
