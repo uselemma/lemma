@@ -152,6 +152,8 @@ await lemmaTelemetry.flush();
 | Model call / step | Generation with model, provider, normalized messages, structured assistant output, and duration |
 | Tool execution | Tool call with name, arguments, result or soft/hard error (never both success output and error), and duration |
 
+When a model call ends with `finishReason: "error"`, for example because the provider sent an error mid-stream, Lemma marks that generation failed with `Model call ended with finishReason "error"` and keeps its partial output. When the run’s last step ends that way, the root fails too. The AI SDK sends the provider’s error only to your own `onError`, so Lemma records the run as a success when the provider reports a different finish reason after the error.
+
 AI SDK v7 includes model and tool durations. AI SDK v6 includes tool execution durations; model-call durations are inferred from start and finish timestamps when the AI SDK omits an explicit duration. `system` / `instructions` is prepended onto `messages` or `prompt` so generations include the playbook that was sent for that step.
 
 Use `telemetry.functionId` / `experimental_telemetry.functionId` for the agent name, or set it on the integration with `vercelAI({ agentName: "support-agent" })`.

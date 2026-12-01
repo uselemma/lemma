@@ -1791,6 +1791,100 @@ describe("vercelAI", () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 
+  describe('finishReason "error"', () => {
+    const model = { provider: "openai", modelId: "gpt-4o" };
+    const finishError = 'Model call ended with finishReason "error"';
+
+    function integrationWithIngest() {
+      const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+      const integration = vercelAI({
+        apiKey: "key",
+        projectId: "10000000-0000-0000-0000-000000000001",
+        fetch: fetchMock as typeof fetch,
+      });
+      return { fetchMock, integration };
+    }
+
+    function startStep(integration: ReturnType<typeof vercelAI>) {
+      integration.onStepStart?.({
+        callId: "call-1",
+        ...model,
+        stepNumber: 0,
+        messages: [{ role: "user", content: "q" }],
+      } as never);
+    }
+
+    it("keeps a model call's partial output on its failed generation", async () => {
+      const { fetchMock, integration } = integrationWithIngest();
+
+      integration.onLanguageModelCallStart?.({
+        callId: "call-1",
+        ...model,
+      } as never);
+      integration.onLanguageModelCallEnd?.({
+        callId: "call-1",
+        ...model,
+        content: [{ type: "text", text: "partial" }],
+        finishReason: "error",
+        performance: {},
+      } as never);
+      await integration.onEnd?.({ text: "partial", finishReason: "error" });
+      await integration.flush();
+
+      const trace = jsonBody(fetchMock.mock.calls[0]).trace;
+      const failure = {
+        status: "ERROR",
+        error: finishError,
+        output: "partial",
+      };
+      expect(trace).toMatchObject(failure);
+      expect(trace.spans[0]).toMatchObject(failure);
+    });
+
+    it("drops the output when the step also carries a thrown error", async () => {
+      const { fetchMock, integration } = integrationWithIngest();
+
+      startStep(integration);
+      integration.onStepEnd?.({
+        callId: "call-1",
+        stepNumber: 0,
+        model,
+        text: "partial",
+        finishReason: "error",
+        error: new Error("socket hang up"),
+      } as never);
+      await integration.onEnd?.({ text: "partial" });
+      await integration.flush();
+
+      const [generation] = jsonBody(fetchMock.mock.calls[0]).trace.spans;
+      expect(generation).toMatchObject({
+        status: "ERROR",
+        error: "socket hang up",
+      });
+      expect(generation).not.toHaveProperty("output");
+    });
+
+    it("lets fail() during delivery replace it and clear the root output", async () => {
+      const { fetchMock, integration } = integrationWithIngest();
+
+      startStep(integration);
+      integration.onStepEnd?.({
+        callId: "call-1",
+        stepNumber: 0,
+        model,
+        text: "partial",
+        finishReason: "error",
+      } as never);
+      await integration.onEnd?.({ text: "partial", finishReason: "error" });
+      await integration.fail(new Error("app gave up"));
+      await integration.flush();
+
+      const trace = jsonBody(fetchMock.mock.calls[0]).trace;
+      expect(trace).toMatchObject({ status: "ERROR", error: "app gave up" });
+      expect(trace.output).toBeUndefined();
+    });
+  });
+
   describe("without credentials", () => {
     const model = { provider: "openai", modelId: "gpt-4o" };
     const toolCall = { toolCallId: "tc1", toolName: "lookup", input: {} };

@@ -157,6 +157,8 @@ Prompts, tool inputs, tool outputs, model output text, and error messages are al
 | Model call | Generation with model, provider, normalized messages, structured assistant output, and duration when available |
 | Tool execution | Tool call with name, input, output or error, and duration when available |
 
+A model call that ends with `finishReason: "error"` (for example a provider error mid-stream) is recorded as a failed generation that keeps its partial output. When that call is the run's last step, the root fails too. The AI SDK sends the provider's error only to the app's own `onError`, so the run is recorded as a success when the provider reports a different finish reason after the error part.
+
 AI SDK v7 provides model and tool durations directly. AI SDK v6 provides tool execution durations; model-call durations may be inferred by Lemma from start/finish timestamps. `system` / `instructions` is prepended onto `messages` or `prompt` for that step.
 
 ## Debugging
