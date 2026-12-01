@@ -13,6 +13,7 @@ import { createAgent } from "langchain";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
 import {
+  captureWarnings,
   gate,
   ingestFetchMock,
   jsonBody,
@@ -254,7 +255,7 @@ describe("langChain open-trace TTL through real LangChain", () => {
   it("sends an abandoned stream's partial trace once it idles past openTraceTtlMs", async () => {
     const fetchMock = ingestFetchMock();
     const h = handler(fetchMock, { openTraceTtlMs: 20, evictionIntervalMs: 0 });
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const warn = captureWarnings();
     const tokens = RunnableLambda.from(async function* () {
       for (let i = 0; i < 100; i++) yield `tok${i} `;
     }).withConfig({ runName: "stream" });

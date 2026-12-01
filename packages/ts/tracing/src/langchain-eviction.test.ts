@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { captureWarnings, jsonBody } from "../test-helpers";
+import { captureWarnings, jsonBody, LEMMA_PROJECT_ID } from "../test-helpers";
 import { langChain } from "./langchain";
 
 function handler(
@@ -8,11 +8,13 @@ function handler(
 ) {
   return langChain({
     apiKey: "key",
-    projectId: "10000000-0000-0000-0000-000000000001",
+    projectId: LEMMA_PROJECT_ID,
     fetch: fetchMock as typeof fetch,
     ...options,
   });
 }
+
+type Handler = ReturnType<typeof langChain>;
 
 describe("langChain open-trace TTL", () => {
   const HOUR = 60 * 60 * 1000;
@@ -107,17 +109,15 @@ describe("langChain open-trace TTL", () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("first, second"));
   });
 
-  it("keeps a long run whose child ended or started recently", async () => {
+  it("keeps a long run whose child ended recently", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const h = handler(fetchMock, { evictionIntervalMs: 0 });
 
-    h.handleChainStart({ name: "ended-child" }, "hi", "long-1");
-    h.handleChainStart({ name: "open-child" }, "hi", "long-2");
+    h.handleChainStart({ name: "long" }, "hi", "long-1");
     at(30 * MINUTE);
     h.handleLLMStart({ name: "ChatOpenAI" }, ["hi"], "llm-1", "long-1");
     at(HOUR + 50 * MINUTE);
     await h.handleLLMEnd({ generations: [[{ text: "still going" }]] }, "llm-1");
-    h.handleLLMStart({ name: "ChatOpenAI" }, ["hi"], "llm-2", "long-2");
 
     // Opened 3 hours ago, but idle for only 70 minutes.
     at(3 * HOUR);
@@ -127,32 +127,72 @@ describe("langChain open-trace TTL", () => {
 
     await h.handleChainEnd("done", "long-1");
     await h.flush();
-    expect(sentTraceNames(fetchMock)).toEqual(["ended-child"]);
+    expect(sentTraceNames(fetchMock)).toEqual(["long"]);
     expect(jsonBody(fetchMock.mock.calls[0]).trace).toMatchObject({
       output: "done",
       spans: [expect.objectContaining({ name: "ChatOpenAI" })],
     });
   });
 
-  it("sweeps before a start callback looks up its parent, as the Python handler does", async () => {
+  it("keeps a long run whose child is still running", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const h = handler(fetchMock, { evictionIntervalMs: 0 });
-    captureWarnings();
 
-    h.handleChainStart({ name: "paused" }, "hi", "root-1");
+    h.handleChainStart({ name: "long" }, "hi", "long-1");
+    at(HOUR + 50 * MINUTE);
+    h.handleLLMStart({ name: "ChatOpenAI" }, ["hi"], "llm-1", "long-1");
+
     at(3 * HOUR);
-    h.handleLLMStart({ name: "ChatOpenAI" }, ["resume"], "llm-1", "root-1");
-    await h.handleLLMEnd({ generations: [[{ text: "resumed" }]] }, "llm-1");
+    h.handleChainStart({ name: "other" }, "later", "other-1");
+    await h.handleLLMEnd({ generations: [[{ text: "done" }]] }, "llm-1");
+    await h.handleChainEnd("done", "long-1");
     await h.flush();
 
-    const traces = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
-    expect(
-      traces.map((t: { name: string; spans: unknown[] }) => [t.name, t.spans.length]),
-    ).toEqual([
-      ["paused", 0],
-      ["ChatOpenAI", 1],
-    ]);
+    expect(sentTraceNames(fetchMock)).toEqual(["long"]);
+    expect(jsonBody(fetchMock.mock.calls[0]).trace.spans).toHaveLength(1);
   });
+
+  // A root chain records no span of its own; the other kinds record one.
+  it.each([
+    ["chain", 0, (h: Handler) => h.handleChainStart({ name: "child" }, "q", "child-1", "root-1")],
+    ["llm", 1, (h: Handler) => h.handleLLMStart({ name: "child" }, ["q"], "child-1", "root-1")],
+    [
+      "chat model",
+      1,
+      (h: Handler) =>
+        h.handleChatModelStart(
+          { name: "child" },
+          [[{ type: "human", content: "q" }]],
+          "child-1",
+          "root-1",
+        ),
+    ],
+    ["tool", 1, (h: Handler) => h.handleToolStart({ name: "child" }, "q", "child-1", "root-1")],
+    ["retriever", 1, (h: Handler) => h.handleRetrieverStart({ name: "child" }, "q", "child-1", "root-1")],
+  ] as const)(
+    "a %s start sweeps before it looks up its parent, as the Python handler does",
+    async (_kind, childSpans, startChild) => {
+      const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+      const h = handler(fetchMock, { evictionIntervalMs: 0 });
+      captureWarnings();
+
+      h.handleChainStart({ name: "paused" }, "hi", "root-1");
+      at(3 * HOUR);
+      startChild(h);
+      await h.shutdown();
+
+      const traces = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+      expect(
+        traces.map((t: { name: string; spans: unknown[] }) => [
+          t.name,
+          t.spans.length,
+        ]),
+      ).toEqual([
+        ["paused", 0],
+        ["child", childSpans],
+      ]);
+    },
+  );
 
   it("never evicts when openTraceTtlMs is null", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
