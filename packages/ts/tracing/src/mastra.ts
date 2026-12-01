@@ -2,6 +2,7 @@ import {
   Lemma,
   type LemmaClientOptions,
   type SpanOptions,
+  startBackgroundTrace,
   type TraceHandle,
 } from "./client";
 import { describeError } from "./error-message";
@@ -431,7 +432,7 @@ export class LemmaMastraExporter {
     const endedAt = toDate(root.endTime) ?? new Date();
     const recordedIds = new Set(children.map((child) => child.id));
 
-    const trace = this.getLemma().trace({
+    const trace = startBackgroundTrace(this.getLemma(), {
       id: root.traceId,
       name: this.options.agentName ?? resolveAgentName(root),
       input: rootTraceInput(root.input),

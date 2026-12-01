@@ -2,6 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { captureWarnings, timed, withFakeTimers } from "../test-helpers";
 import { Lemma, TraceContext } from "./client";
 import { disableDebugMode, enableDebugMode } from "./debug-mode";
+import { openAIAgents } from "./openai-agents";
+import { vercelAI } from "./vercel-ai";
 import {
   AWAITED_INGEST_TOTAL_TIMEOUT_MS,
   INGEST_MAX_ATTEMPTS,
@@ -126,12 +128,46 @@ describe("automatic trace delivery", () => {
     expect(elapsedMs).toBeLessThanOrEqual(AWAITED_INGEST_TOTAL_TIMEOUT_MS);
   });
 
-  it("keeps the background budget for a trace handle's end()", async () => {
+  it("returns an awaited trace handle end() within the awaited ceiling while ingest hangs", async () => {
     captureWarnings();
     const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
     const trace = lemmaWith(fetchMock).trace("support-agent");
 
     const { elapsedMs } = await timed(() => trace.end({ output: "ok" }));
+
+    expect(fetchMock).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
+    expect(elapsedMs).toBeLessThanOrEqual(AWAITED_INGEST_TOTAL_TIMEOUT_MS);
+  });
+
+  it("keeps the awaited ceiling for a caller's handle that vercelAI() ends", async () => {
+    captureWarnings();
+    const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+    const trace = lemmaWith(fetchMock).trace("support-agent");
+    const integration = vercelAI({ trace });
+
+    const { elapsedMs } = await timed(async () => {
+      await integration.onEnd?.({ text: "hi" });
+      await integration.flush();
+    });
+
+    expect(fetchMock).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
+    expect(elapsedMs).toBeLessThanOrEqual(AWAITED_INGEST_TOTAL_TIMEOUT_MS);
+  });
+
+  it("keeps the background budget for a trace an integration starts and ends", async () => {
+    captureWarnings();
+    const fetchMock = vi.fn(() => new Promise<Response>(() => {}));
+    const processor = openAIAgents({
+      apiKey: "key",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      fetch: fetchMock as typeof fetch,
+    });
+
+    const { elapsedMs } = await timed(async () => {
+      await processor.onTraceStart({ traceId: "trace_1", name: "agent" });
+      await processor.onTraceEnd({ traceId: "trace_1", name: "agent" });
+      await processor.forceFlush();
+    });
 
     expect(fetchMock).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
     expect(elapsedMs).toBeGreaterThanOrEqual(

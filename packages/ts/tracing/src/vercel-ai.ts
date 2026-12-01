@@ -2,6 +2,7 @@ import {
   Lemma,
   type LemmaClientOptions,
   type SpanHandle,
+  startBackgroundTrace,
   type TraceContext,
   type TraceHandle,
 } from "./client";
@@ -790,7 +791,7 @@ export function vercelAI(
     }
     if (!managedTrace) {
       const rawInput = eventTraceInput(event);
-      managedTrace = getLemma().trace({
+      managedTrace = startBackgroundTrace(getLemma(), {
         name: traceName(options, event),
         input: rootTraceInput(rawInput),
         metadata: mergedMetadata(metadata),
@@ -820,7 +821,7 @@ export function vercelAI(
   function ensureManagedTrace(event?: TerminalEvent) {
     if (options.trace || managedTrace) return;
     beginActivity();
-    managedTrace = getLemma().trace({
+    managedTrace = startBackgroundTrace(getLemma(), {
       name: traceName(
         options,
         event as VercelAIEndEvent | VercelAIV6FinishEvent | undefined,

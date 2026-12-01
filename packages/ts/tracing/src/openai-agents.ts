@@ -1,4 +1,9 @@
-import { Lemma, type SpanHandle, type TraceHandle } from "./client";
+import {
+  Lemma,
+  type SpanHandle,
+  startBackgroundTrace,
+  type TraceHandle,
+} from "./client";
 import { describeError } from "./error-message";
 import { scheduleMacrotask } from "./schedule";
 import { toolResultError } from "./tool-result";
@@ -304,7 +309,7 @@ export function openAIAgents(
       return existing;
     }
 
-    const handle = lemma.trace({
+    const handle = startBackgroundTrace(lemma, {
       name: trace.name || "openai-agents-trace",
       metadata: {
         ...options.metadata,

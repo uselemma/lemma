@@ -14,16 +14,16 @@ export const INGEST_STRICT_ATTEMPTS = 1;
  */
 export const INGEST_MAX_ATTEMPTS = 3;
 /**
- * Per-request timeout, the OTLP exporter default, for `TraceHandle.end()` and
- * `ingest()`. Ingest answers once the payload is stored and enqueued, so a
- * healthy send finishes well inside it; without one, a stalled connection
- * blocks the caller indefinitely.
+ * Per-request timeout, the OTLP exporter default, for a delivery no request
+ * waits on, and for `ingest()`. Ingest answers once the payload is stored and
+ * enqueued, so a healthy send finishes well inside it; without one, a
+ * stalled connection blocks the caller indefinitely.
  */
 export const INGEST_REQUEST_TIMEOUT_MS = 10_000;
 /**
- * Per-request timeout for a delivery the caller's request waits on, a
- * callback `lemma.trace()` that doesn't return a stream. Two full attempts and their backoff fit
- * inside the total below, which shortens the third.
+ * Per-request timeout for a delivery the caller's request waits on. Two full
+ * attempts and their backoff fit inside the total below, which shortens the
+ * third.
  */
 export const AWAITED_INGEST_REQUEST_TIMEOUT_MS = 4_000;
 /**
@@ -95,7 +95,10 @@ export type DeliveryBudget = {
   totalTimeoutMs: number;
 };
 
-/** A delivery the caller's request waits on. */
+/**
+ * A delivery the caller's request waits on: a callback `lemma.trace()` that
+ * doesn't return a stream, and the caller's own `TraceHandle.end()`.
+ */
 export const AWAITED_DELIVERY: DeliveryBudget = {
   maxAttempts: INGEST_MAX_ATTEMPTS,
   requestTimeoutMs: AWAITED_INGEST_REQUEST_TIMEOUT_MS,
@@ -103,10 +106,8 @@ export const AWAITED_DELIVERY: DeliveryBudget = {
 };
 
 /**
- * `TraceHandle.end()`, and a callback trace sent when its returned stream
- * ends. Integrations that schedule `end()` after the run don't hold the
- * request; any caller or callback that awaits `end()` waits out this whole
- * budget.
+ * A delivery no request waits on: a trace an integration starts and ends
+ * after the run, and a callback trace sent when its returned stream ends.
  */
 export const BACKGROUND_DELIVERY: DeliveryBudget = {
   maxAttempts: INGEST_MAX_ATTEMPTS,

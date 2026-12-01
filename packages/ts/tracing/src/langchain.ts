@@ -3,6 +3,7 @@ import {
   type LemmaClientOptions,
   type SpanHandle,
   type SpanOptions,
+  startBackgroundTrace,
   type TraceHandle,
 } from "./client";
 import { describeError } from "./error-message";
@@ -815,7 +816,7 @@ export class LemmaLangChainCallbackHandler {
     tags?: string[],
   ): { stored: StoredTrace; run: StoredRun } {
     const startedAt = new Date();
-    const handle = this.getLemma().trace({
+    const handle = startBackgroundTrace(this.getLemma(), {
       name,
       input: rootTraceInput(input),
       metadata: {
