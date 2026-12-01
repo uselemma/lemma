@@ -116,6 +116,8 @@ pnpm --filter @uselemma/setup build
 
 Plugin packages use `pnpm --filter <package> type-check`, `test`, and `build`. Examples: `@uselemma/codex-plugin`, `@uselemma/opencode`, `@uselemma/pi`. See each plugin README.
 
+Tests never reach the network. The vitest setup of every TypeScript package (`test-support/vitest.setup.ts`) and the Python suite (`packages/py/tracing/tests/network_guard.py`) set `LEMMA_BASE_URL` to `http://127.0.0.1:9`, and block every connection to a host other than localhost and every request to that URL. The test that made the request fails, even when the SDK swallows the error. Stub the transport or `fetch`, or serve the test from a local server. A request sent after its test ended fails whichever test runs then. The guard doesn't reach child processes, which inherit only `LEMMA_BASE_URL`, or the `node --test` scripts, so those stub their transport themselves.
+
 Skills: every Lemma MCP tool a skill names in backticks, every `operation_id` example with its `input` keys, and every backticked route outside code blocks, written with its method as in `GET /projects/{project_id}/analytics` and with its query parameters, must match an operation in production's public [OpenAPI document](https://api.uselemma.ai/openapi.json). A GET operation's `fields` values aren't checked, since the document declares them as one string. CI checks this on each change to `skills/` and weekly, and warns instead of failing when the document can't be read:
 
 ```bash

@@ -4,6 +4,7 @@ on:
   pull_request:
     paths:
       - ".github/workflows/setup-command.yml"
+      - "test-support/**"
       - "packages/ts/setup/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
@@ -12,6 +13,7 @@ on:
       - main
     paths:
       - ".github/workflows/setup-command.yml"
+      - "test-support/**"
       - "packages/ts/setup/**"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
