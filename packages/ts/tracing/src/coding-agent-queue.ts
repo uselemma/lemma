@@ -584,7 +584,7 @@ export type RetainedTurn =
   | { kind: "invalid" }
   /** It was queued for another API or project than the stored credential's. */
   | { kind: "otherProject" }
-  /** Sending it failed. */
+  /** Sending or dequeuing it failed. */
   | { kind: "failed"; error: unknown };
 
 export type FlushPendingTurnsOptions<Credentials extends CredentialScope> = {

@@ -83,8 +83,8 @@ function retryWarning(retained: RetainedTurn[]): string | undefined {
       ? [reason.error]
       : [],
   );
+  if (failures.length === 0) return undefined;
   const latest = failures.at(-1);
-  if (latest === undefined) return undefined;
   const count = failures.length === 1 ? "1 trace" : `${failures.length} traces`;
   const cause = latest instanceof Error ? latest.message : String(latest);
   return `Lemma Pi will retry ${count} after the next turn: ${cause}.`;
