@@ -50,6 +50,14 @@ export async function callAgent(userMessage: string, conversationId: string) {
 }
 ```
 
+LangChain passes callbacks through `AsyncLocalStorage` to nested calls that don’t receive `config`, such as a model call inside a chain step. `langChain()` sets that storage up on these runtimes:
+
+- Node 20.16 or later, or 22.3 or later
+- Edge runtimes that expose `AsyncLocalStorage`
+- Cloudflare Workers with `nodejs_compat` and a compatibility date of 2024-09-23 or later
+
+Elsewhere, pass the enclosing runnable’s `config` to nested calls. See [Cloudflare Workers and edge runtimes](/integrations/langgraph#cloudflare-workers-and-edge-runtimes).
+
 `flush()` returns once Lemma has sent every trace whose root run already ended. A trace whose root run is still running stays open, so when concurrent requests share one handler, one request’s flush doesn’t cut short another’s trace. `shutdown()` also sends the traces still open: call it before the process exits.
 
 ## Python
