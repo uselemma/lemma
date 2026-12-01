@@ -8,9 +8,10 @@ keys (ids, timings, names, roles) are never replaced.
 from __future__ import annotations
 
 import json
-from typing import Any, Callable, Iterable
+from typing import Any, Callable, Iterable, Optional
 
-BeforeSend = Callable[[dict[str, Any]], dict[str, Any] | None]
+# A runtime alias, so it cannot use PEP 604 ``X | None`` on Python 3.9.
+BeforeSend = Callable[[dict[str, Any]], Optional[dict[str, Any]]]
 
 # Identity, timing, and classification. Redactors must keep these so Lemma
 # can still assemble the tree, attribute a model call, and show roles.

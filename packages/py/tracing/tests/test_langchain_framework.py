@@ -14,6 +14,10 @@ import threading
 from typing import Any
 
 import pytest
+
+# create_agent and its middleware ship in langchain 1.x, which needs Python 3.10+.
+pytest.importorskip("langchain.agents.middleware")
+
 from langchain.agents import create_agent
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.language_models.chat_models import BaseChatModel

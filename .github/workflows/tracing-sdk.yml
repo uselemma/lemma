@@ -56,14 +56,42 @@ jobs:
         run: pnpm --filter @uselemma/tracing test
 
   python:
+    name: python (${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+          enable-cache: true
+
+      - name: Test
+        run: uv run --project packages/py/tracing --extra dev pytest packages/py/tracing/tests
+
+  # The workspace lock requires Python 3.10+ (the examples do), so the
+  # package's declared floor is installed from its own metadata instead.
+  python-floor:
+    name: python (3.9, declared floor)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
       - uses: astral-sh/setup-uv@v5
         with:
-          python-version: "3.11"
           enable-cache: true
 
+      - name: Import with no extras
+        run: |
+          uv venv --python 3.9 .venv-floor
+          uv pip install --python .venv-floor/bin/python -e packages/py/tracing
+          .venv-floor/bin/python -c "import uselemma_tracing"
+
       - name: Test
-        run: uv run --project packages/py/tracing --extra dev pytest packages/py/tracing/tests
+        run: |
+          uv pip install --python .venv-floor/bin/python -e "packages/py/tracing[dev]"
+          .venv-floor/bin/python -m pytest packages/py/tracing/tests
