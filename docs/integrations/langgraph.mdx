@@ -58,6 +58,24 @@ export async function callGraph(userMessage: string) {
 }
 ```
 
+### Cloudflare Workers and edge runtimes
+
+Wrangler and edge bundlers resolve LangGraph’s `browser` export. That build doesn’t set up the `AsyncLocalStorage` LangChain uses to pass callbacks to calls inside a node. `langGraph()` sets it up when the runtime provides `AsyncLocalStorage`, so Lemma still records the generation of a model call made without `config`.
+
+`nodejs_als` alone isn’t enough on Cloudflare Workers. Enable `nodejs_compat` in your Wrangler config, with a compatibility date of 2024-09-23 or later:
+
+```toml
+compatibility_flags = ["nodejs_compat"]
+```
+
+Where `AsyncLocalStorage` isn’t available, pass the node’s `config` to each model or tool call, or the call is missing from the trace. For a graph on `MessagesAnnotation`:
+
+```typescript
+.addNode("agent", async (state, config) => ({
+  messages: [await model.invoke(state.messages, config)],
+}))
+```
+
 ## Python
 
 Install the optional extra:

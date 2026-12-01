@@ -7,7 +7,10 @@ JavaScript object, and a LangChain message as ``{role, content, ...}``.
 Datetimes, enums, sets and bytes have JSON forms of their own, and any other
 object is sent as its ``str()``. A value that can't be encoded, such as a
 reference cycle or an object whose ``str()`` raises, becomes a placeholder in
-its own field, so one bad value never drops the trace.
+its own field, so one bad value never drops the trace. A string longer than
+``TRACE_STRING_MAX_LENGTH`` keeps that many characters and ends with
+``…[truncated N chars]``, so one huge field can't push a trace past ingest's
+size limit.
 """
 
 from __future__ import annotations
@@ -20,6 +23,11 @@ import math
 import sys
 from typing import Any
 
+# Longest string value a trace sends, in code points. The TypeScript SDK's
+# same-named constant counts UTF-16 code units; the two differ only for text
+# outside the Basic Multilingual Plane.
+TRACE_STRING_MAX_LENGTH = 65_536
+
 
 def dumps_json(
     value: Any,
@@ -27,23 +35,12 @@ def dumps_json(
     separators: tuple[str, str] | None = None,
     sort_keys: bool = False,
 ) -> str:
-    try:
-        # The C encoder handles the common payload; only one it rejects pays
-        # for the Python walk below.
-        return json.dumps(
-            value,
-            default=_encode_object,
-            allow_nan=False,
-            separators=separators,
-            sort_keys=sort_keys,
-        )
-    except Exception:
-        return json.dumps(
-            _json_safe(value, set()),
-            allow_nan=False,
-            separators=separators,
-            sort_keys=sort_keys,
-        )
+    return json.dumps(
+        _json_safe(value, set()),
+        allow_nan=False,
+        separators=separators,
+        sort_keys=sort_keys,
+    )
 
 
 def _encode_object(value: Any) -> Any:
@@ -139,10 +136,13 @@ def _placeholder(value: Any) -> str:
 
 
 def _json_safe(value: Any, ancestors: set[int]) -> Any:
-    """``value`` as JSON types, degrading only the parts ``json.dumps`` rejects."""
+    """``value`` as JSON types, with long strings cut and only the parts
+    ``json.dumps`` rejects degraded."""
+    if isinstance(value, str):
+        return _cap_string(value)
     if isinstance(value, float):
         return value if math.isfinite(value) else None
-    if value is None or isinstance(value, (str, int)):
+    if value is None or isinstance(value, int):
         return value
     if id(value) in ancestors:
         return _placeholder(value)
@@ -162,6 +162,13 @@ def _json_safe(value: Any, ancestors: set[int]) -> Any:
         return _placeholder(value)
     finally:
         ancestors.discard(id(value))
+
+
+def _cap_string(value: str) -> str:
+    cut = len(value) - TRACE_STRING_MAX_LENGTH
+    if cut <= 0:
+        return value
+    return f"{value[:TRACE_STRING_MAX_LENGTH]}…[truncated {cut} chars]"
 
 
 def _json_key(key: Any) -> str:
