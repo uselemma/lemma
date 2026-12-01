@@ -8,7 +8,7 @@ Datetimes, enums, sets and bytes have JSON forms of their own, and any other
 object is sent as its ``str()``. A value that can't be encoded, such as a
 reference cycle or an object whose ``str()`` raises, becomes a placeholder in
 its own field, so one bad value never drops the trace. A string longer than
-``MAX_STRING_FIELD_CHARS`` keeps that many characters and ends with
+``TRACE_STRING_MAX_LENGTH`` keeps that many characters and ends with
 ``…[truncated N chars]``, so one huge field can't push a trace past ingest's
 size limit.
 """
@@ -23,8 +23,10 @@ import math
 import sys
 from typing import Any
 
-# Longest string sent in one field, in characters: 64 KB of ASCII text.
-MAX_STRING_FIELD_CHARS = 65_536
+# Longest string value a trace sends, in code points. The TypeScript SDK's
+# same-named constant counts UTF-16 code units; the two differ only for text
+# outside the Basic Multilingual Plane.
+TRACE_STRING_MAX_LENGTH = 65_536
 
 
 def dumps_json(
@@ -33,22 +35,6 @@ def dumps_json(
     separators: tuple[str, str] | None = None,
     sort_keys: bool = False,
 ) -> str:
-    try:
-        text = json.dumps(
-            value,
-            default=_encode_object,
-            allow_nan=False,
-            separators=separators,
-            sort_keys=sort_keys,
-        )
-    except Exception:
-        pass
-    else:
-        # A string encodes to at least its own length, so text within the cap
-        # holds no string to cut. Only a longer payload, or one the C encoder
-        # rejects, pays for the Python walk below.
-        if len(text) <= MAX_STRING_FIELD_CHARS:
-            return text
     return json.dumps(
         _json_safe(value, set()),
         allow_nan=False,
@@ -179,10 +165,10 @@ def _json_safe(value: Any, ancestors: set[int]) -> Any:
 
 
 def _cap_string(value: str) -> str:
-    cut = len(value) - MAX_STRING_FIELD_CHARS
+    cut = len(value) - TRACE_STRING_MAX_LENGTH
     if cut <= 0:
         return value
-    return f"{value[:MAX_STRING_FIELD_CHARS]}…[truncated {cut} chars]"
+    return f"{value[:TRACE_STRING_MAX_LENGTH]}…[truncated {cut} chars]"
 
 
 def _json_key(key: Any) -> str:

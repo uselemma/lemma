@@ -16,7 +16,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage, Tool
 from pydantic import v1 as pydantic_v1
 
 from helpers import parse_like_ingest
-from uselemma_tracing.serialize import MAX_STRING_FIELD_CHARS, dumps_json
+from uselemma_tracing.serialize import TRACE_STRING_MAX_LENGTH, _encode_object, dumps_json
 
 
 class _Score(float):
@@ -37,10 +37,30 @@ class _Status(enum.Enum):
     SHIPPED = "shipped"
 
 
-def test_plain_payload_encodes_as_json_dumps_does():
-    value = {"a": [1, 2.5, "x", None, True], "b": {"c": "d"}, 3: "int key"}
+@pytest.mark.parametrize(
+    "options", [{}, {"separators": (",", ":"), "sort_keys": True}]
+)
+def test_a_value_json_dumps_accepts_encodes_the_same(options):
+    small = {"a": [1, 2.5, "x", None, True], "b": {"c": "d"}}
+    # Over the string cap in total, with no single string over it.
+    large = {
+        "rows": [
+            {
+                "id": n,
+                "text": "row " * 50,
+                "score": n / 3,
+                "at": datetime.date(2026, 1, 2),
+                "status": _Status.SHIPPED,
+                "tags": ("a", None),
+            }
+            for n in range(500)
+        ]
+    }
 
-    assert dumps_json(value) == json.dumps(value)
+    for value in (small, large):
+        assert dumps_json(value, **options) == json.dumps(
+            value, default=_encode_object, allow_nan=False, **options
+        )
 
 
 def test_non_finite_numbers_become_null_anywhere():
@@ -413,12 +433,12 @@ def test_langchain_document_is_sent_as_content_and_metadata():
     ]
 
 
-# Long strings are cut at MAX_STRING_FIELD_CHARS.
+# Long strings are cut at TRACE_STRING_MAX_LENGTH.
 
 
 def test_strings_at_and_under_the_cap_are_sent_whole():
-    at_cap = "a" * MAX_STRING_FIELD_CHARS
-    under = "b" * (MAX_STRING_FIELD_CHARS - 1)
+    at_cap = "a" * TRACE_STRING_MAX_LENGTH
+    under = "b" * (TRACE_STRING_MAX_LENGTH - 1)
 
     assert json.loads(dumps_json({"at": at_cap, "under": under})) == {
         "at": at_cap,
@@ -427,19 +447,19 @@ def test_strings_at_and_under_the_cap_are_sent_whole():
 
 
 def test_a_string_over_the_cap_is_cut_and_says_how_much():
-    over = "a" * MAX_STRING_FIELD_CHARS + "bc"
+    over = "a" * TRACE_STRING_MAX_LENGTH + "bc"
 
     decoded = json.loads(dumps_json({"doc": over, "kept": "short"}))
 
     assert decoded == {
-        "doc": "a" * MAX_STRING_FIELD_CHARS + "…[truncated 2 chars]",
+        "doc": "a" * TRACE_STRING_MAX_LENGTH + "…[truncated 2 chars]",
         "kept": "short",
     }
 
 
 def test_the_cap_counts_characters_not_encoded_length():
     # Escaped as é, the text is six times longer than the string.
-    accented = "é" * (MAX_STRING_FIELD_CHARS // 2)
+    accented = "é" * (TRACE_STRING_MAX_LENGTH // 2)
 
     assert json.loads(dumps_json([accented])) == [accented]
 
@@ -447,12 +467,25 @@ def test_the_cap_counts_characters_not_encoded_length():
 def test_the_cap_applies_at_any_depth_and_to_encoded_objects():
     class Huge:
         def __str__(self):
-            return "x" * (MAX_STRING_FIELD_CHARS + 10)
+            return "x" * (TRACE_STRING_MAX_LENGTH + 10)
 
-    cut = "x" * MAX_STRING_FIELD_CHARS + "…[truncated 10 chars]"
+    cut = "x" * TRACE_STRING_MAX_LENGTH + "…[truncated 10 chars]"
 
     decoded = json.loads(
-        dumps_json({"rows": [{"text": "x" * (MAX_STRING_FIELD_CHARS + 10)}], "obj": Huge()})
+        dumps_json({"rows": [{"text": "x" * (TRACE_STRING_MAX_LENGTH + 10)}], "obj": Huge()})
     )
 
     assert decoded == {"rows": [{"text": cut}], "obj": cut}
+
+
+def test_an_attribute_sent_as_encoded_json_is_cut_as_text():
+    tools = [{"name": f"tool_{n}", "description": "d" * 200} for n in range(400)]
+    encoded = dumps_json(tools, separators=(",", ":"))
+
+    sent = json.loads(dumps_json({"llm.tools": encoded}))["llm.tools"]
+
+    assert len(encoded) > TRACE_STRING_MAX_LENGTH
+    assert sent == (
+        encoded[:TRACE_STRING_MAX_LENGTH]
+        + f"…[truncated {len(encoded) - TRACE_STRING_MAX_LENGTH} chars]"
+    )

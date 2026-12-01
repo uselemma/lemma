@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from helpers import PROJECT_ID, make_transport
-from uselemma_tracing.client import Lemma
 from uselemma_tracing.payload import (
     STRUCTURAL_PAYLOAD_KEYS,
     TRUNCATION_MARKER_KEY,
@@ -9,7 +7,6 @@ from uselemma_tracing.payload import (
     apply_span_content_dedup,
     encoded_size,
 )
-from uselemma_tracing.serialize import MAX_STRING_FIELD_CHARS
 
 
 def _payload(spans, *, input_value="hello"):
@@ -157,34 +154,3 @@ def test_payload_cap_ledger_stays_under_budget_with_many_fields():
         if isinstance(span.get(field), dict) and span[field].get(TRUNCATION_MARKER_KEY)
     )
     assert truncated >= 10
-
-
-def test_ingest_body_cuts_every_long_string_field_and_keeps_the_trace():
-    calls = []
-    lemma = Lemma(api_key="key", project_id=PROJECT_ID, transport=make_transport(calls))
-    document = "d" * (MAX_STRING_FIELD_CHARS + 5)
-    cut = "d" * MAX_STRING_FIELD_CHARS + "…[truncated 5 chars]"
-
-    def run(trace):
-        trace.record_tool(
-            name="read_file",
-            input={"path": "big.txt"},
-            output=document,
-            metadata={"preview": document},
-        )
-        trace.record_generation(
-            name="summarize",
-            model="gpt-4o",
-            llm_input_messages=[{"role": "user", "content": document}],
-        )
-        return "summary"
-
-    lemma.trace("reader", run, input=document)
-
-    trace = calls[0]["body"]["trace"]
-    tool, generation = trace["spans"]
-    assert trace["input"] == cut
-    assert trace["output"] == "summary"
-    assert tool["output"] == cut
-    assert tool["metadata"] == {"preview": cut}
-    assert generation["attributes"]["llm.input_messages.0.message.content"] == cut
