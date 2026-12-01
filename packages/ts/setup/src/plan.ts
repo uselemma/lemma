@@ -57,7 +57,7 @@ export async function plan(input: {
   const appEnv = appEnvFor(input.apiUrl);
   const runtime = await detectRuntime({
     appDir,
-    variables: appEnv.variables,
+    appEnv,
     env: environment.env,
   });
   const [env, example, mcp, shadows] = await Promise.all([

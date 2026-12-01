@@ -76,7 +76,7 @@ Untracking `.env` doesn’t remove a key already in git history. When the tracke
 
 The warning names the variables, never their values.
 
-In a Cloudflare Workers app, one with `wrangler.json`, `wrangler.jsonc`, or `wrangler.toml` in the directory, `wrangler dev` reads `.dev.vars` when it exists, and `.env` with `.env.local` otherwise. So setup writes `.dev.vars` when it exists or there’s no `.env`, and `.env` otherwise, which keeps the app’s other `.env` variables reaching the Worker. `start` says which before the approval, and names `.env.local` when creating `.dev.vars` would stop it reaching the Worker.
+In a Cloudflare Workers app, one with `wrangler.json`, `wrangler.jsonc`, or `wrangler.toml` in the directory, `wrangler dev` reads `.dev.vars` when it exists, and the app’s `.env` files otherwise. So setup writes `.dev.vars` when it exists or the app has no `.env` file, and `.env` otherwise, which keeps the app’s `.env` files reaching the Worker. With `CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false`, set in the shell or the app’s `.env` or `.env.local`, wrangler reads no `.env` file, so setup writes `.dev.vars`. `start` says which before the approval.
 
 Not every app with a Wrangler config is a Worker: Next.js (including through OpenNext), SvelteKit, and Nuxt run their dev server in Node and load `.env` themselves, so setup keeps `.env` when one of their config files is beside a Wrangler config. Astro and React Router on Cloudflare run their dev server in the Workers runtime, so setup treats them as Workers.
 
@@ -86,11 +86,12 @@ For a Worker, `start` and `wait` check only what wrangler loads ahead of or in p
 
 - **`.env.local`**: when setup writes `.env`, as in the list above
 - **The environment**: when setup writes `.env` and the Wrangler config declares `secrets` or `CLOUDFLARE_INCLUDE_PROCESS_ENV` is `true`. Otherwise wrangler doesn’t read it
+- **`.env.<environment>` and `.env.<environment>.local`**: when setup writes `.env`, for each environment the Wrangler config names. With `--env <environment>`, wrangler loads them ahead of `.env`
 - **`.dev.vars.<environment>`**: wrangler loads it in place of the file setup writes for that environment, so `start` and `wait` warn whenever one exists and say to add the variables to it too
 
-When a Worker’s Wrangler config declares `secrets`, `start` and `wait` warn to add the variables setup writes to `secrets.required`, since wrangler then loads only the keys listed there.
+When a Worker’s Wrangler config declares `secrets`, `start` and `wait` warn to add the variables setup writes to `secrets.required`, since wrangler then loads them from the file only when it lists them.
 
-With any Wrangler config, `wait` ends with an `npx wrangler secret put` command for each variable, in place of the line that says to add the variables to your deployment’s environment variables or secrets. For a Pages project it gives `npx wrangler pages secret put` instead, and says to redeploy, since Pages secrets reach only later deployments. When the config’s `vars` sets a variable setup writes, `start` and `wait` warn to remove it, and to redeploy first if your deployment has it, before you run the secret commands: wrangler refuses a secret whose name a var uses, and deploying the var deletes the secret.
+With any Wrangler config, `wait` ends with an `npx wrangler secret put` command for each variable, in place of the line that says to add the variables to your deployment’s environment variables or secrets. For a Pages project it gives `npx wrangler pages secret put` instead, and says to redeploy, since Pages secrets reach only later deployments. When the config’s `vars` sets a variable setup writes, `start` and `wait` warn to remove it, and to redeploy first if your deployment has it, before you run the secret commands: wrangler refuses a secret whose name a var uses, and deploying the var deletes the secret. On a production setup, they also warn about `LEMMA_BASE_URL` under `vars`, which would send the Worker’s traces to another API.
 
 Lemma returns the new key once, so `wait` never drops it. When `.env` can’t take the ingest key although neither `start` nor `wait` found anything wrong before polling, `wait` saves `LEMMA_API_KEY` and `LEMMA_PROJECT_ID`, with `LEMMA_BASE_URL` for an API other than production, to that private file, says where, finishes the other steps, and exits with `1`. Copy the values where the app loads its environment, then delete that file. When `wait` can’t set `LEMMA_BASE_URL` beside a key Lemma kept, or can’t remove a leftover one on a production setup, it says what to change by hand and exits with `1`.
 

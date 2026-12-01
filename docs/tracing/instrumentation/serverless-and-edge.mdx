@@ -119,13 +119,13 @@ npx wrangler secret put LEMMA_API_KEY
 npx wrangler secret put LEMMA_PROJECT_ID
 ```
 
-Each command prompts for the value and deploys the change immediately. With gradual deployments, use `npx wrangler versions secret put`. For a named Wrangler environment, add `--env <name>` to each.
+Each command prompts for the value and deploys the change immediately. With gradual deployments, use `npx wrangler versions secret put`, then deploy the version with `npx wrangler versions deploy`. For a named Wrangler environment, add `--env <name>` to each.
 
 Don’t also list them under `vars`: wrangler refuses a secret whose name a deployed var uses, and deploying a var deletes the secret of the same name. `LEMMA_RELEASE` isn’t a secret, so it can go under `vars`.
 
-Wrangler reads `.env` only while there’s no `.dev.vars`, so for `wrangler dev`, put `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` in `.dev.vars` when it exists or there’s no `.env`, and in `.env` otherwise. For a Worker, the setup command writes the same file. When a `.dev.vars.<name>` file exists, `wrangler dev --env <name>` reads it in place of either file, so add the names there too.
+Wrangler reads the `.env` files only while there’s no `.dev.vars`. For `wrangler dev`, put `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` in `.dev.vars` when it exists or the app has no `.env` file, and in `.env` otherwise. For a Worker, the setup command writes the same file. When a `.dev.vars.<name>` file exists, `wrangler dev --env <name>` reads it in place of either file, so add the names there too.
 
-When the Wrangler config declares `secrets`, wrangler loads from that file only the keys listed under `secrets.required`. Add `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` to it.
+When the Wrangler config declares `secrets`, wrangler loads `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` from that file only when `secrets.required` lists them. Add both to it.
 
 Build the client from the handler’s `env`, so it doesn’t depend on whether the runtime fills `process.env`:
 
@@ -159,7 +159,7 @@ Bindings, `ctx.waitUntil()`, and Node.js compatibility behave as they do in prod
   <Step title="Turn on debug mode">
     Add `LEMMA_DEBUG=1` to the Worker’s local file, next to the credentials. `lemmaFor()` above turns on debug mode when it’s `1`.
 
-    When the Wrangler config declares `secrets`, wrangler drops that key from the local file, as above. Call `enableDebugMode()` unconditionally for the run and remove the call afterwards, or set `LEMMA_DEBUG = "1"` under `vars` while you debug locally and remove it before you deploy. Don’t list it under `secrets.required`: every deploy then fails until a `LEMMA_DEBUG` secret exists.
+    When the Wrangler config declares `secrets`, wrangler ignores `LEMMA_DEBUG` in that file too, since `secrets.required` doesn’t list it. Replace the `if` in `lemmaFor()` with a bare `enableDebugMode()` call for the run, and restore it afterwards. Or set `LEMMA_DEBUG = "1"` under `vars` (`"LEMMA_DEBUG": "1"` in `wrangler.jsonc`) while you debug locally, and remove it before you deploy. Don’t list it under `secrets.required`: every deploy then fails until a `LEMMA_DEBUG` secret exists.
   </Step>
   <Step title="Run the Worker">
     Start the Worker with `wrangler dev`, and send it a request that runs the agent.

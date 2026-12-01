@@ -3,17 +3,24 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { lemmaApiUrl } from "./api.js";
+import { appEnvFor } from "./env-file.js";
 import { deployStep, detectRuntime, type Runtime } from "./runtime.js";
 import { temporaryDirectories } from "./testing/temp.js";
 
 const tempDir = temporaryDirectories("lemma-setup-runtime-");
 const VARIABLES = ["LEMMA_API_KEY", "LEMMA_PROJECT_ID"];
+const PRODUCTION = appEnvFor(
+  lemmaApiUrl("https://api.uselemma.ai", "--api-url"),
+);
 const WORKER_NOTE =
   ".dev.vars: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .dev.vars and ignores .env files once .dev.vars exists, so setup uses .dev.vars in place of .env.";
+const CREATE_NOTE =
+  ".dev.vars: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .dev.vars, and the app has no .env file for it to keep reading, so setup creates .dev.vars.";
 const ENV_NOTE =
-  ".env: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .env while there's no .dev.vars, so setup uses .env, and the app's other variables there keep reaching the Worker.";
+  ".env: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .env files while there's no .dev.vars, so setup uses .env, which keeps the app's .env files reaching the Worker.";
 const SECRETS_NOTE =
-  "Warning: the Wrangler config declares secrets, so wrangler loads from .dev.vars only the keys `secrets.required` lists. Add LEMMA_API_KEY and LEMMA_PROJECT_ID to it.";
+  "Warning: the Wrangler config declares secrets, so wrangler loads LEMMA_API_KEY and LEMMA_PROJECT_ID from .dev.vars only when `secrets.required` lists them. Add them to it.";
 
 /** What wins over `.env` for Next.js, Vite, and dotenv loaders. */
 const DOTENV_SOURCES: Runtime["overriding"] = [
@@ -28,8 +35,12 @@ const DOTENV_SOURCES: Runtime["overriding"] = [
 ];
 const ENV_LOCAL = { kind: "file", file: ".env.local" } as const;
 
-function runtimeOf(appDir: string, env: NodeJS.ProcessEnv = {}) {
-  return detectRuntime({ appDir, variables: VARIABLES, env });
+function runtimeOf(
+  appDir: string,
+  env: NodeJS.ProcessEnv = {},
+  appEnv = PRODUCTION,
+) {
+  return detectRuntime({ appDir, appEnv, env });
 }
 
 async function appWith(files: Record<string, string>): Promise<string> {
@@ -62,7 +73,7 @@ describe("the app's runtime", () => {
         envFile: ".dev.vars",
         overriding: [],
         secretCommand: "wrangler secret put",
-        notes: [WORKER_NOTE],
+        notes: [CREATE_NOTE],
       });
       expect(deployStep(runtime, [...VARIABLES, "LEMMA_BASE_URL"])).toBe(
         "To give the deployed Worker these values, run `npx wrangler secret put LEMMA_API_KEY`, `npx wrangler secret put LEMMA_PROJECT_ID`, and `npx wrangler secret put LEMMA_BASE_URL` in this directory, and enter each value when wrangler prompts for it. Each command deploys the change at once; with gradual deployments, use `npx wrangler versions secret put`. For a named Wrangler environment, add `--env <name>` to each.",
@@ -108,7 +119,7 @@ describe("the app's runtime", () => {
       secretCommand: "wrangler secret put",
       notes: [
         ENV_NOTE,
-        "Warning: the Wrangler config declares secrets, so wrangler loads from .env only the keys `secrets.required` lists. Add LEMMA_API_KEY and LEMMA_PROJECT_ID to it.",
+        "Warning: the Wrangler config declares secrets, so wrangler loads LEMMA_API_KEY and LEMMA_PROJECT_ID from .env only when `secrets.required` lists them. Add them to it.",
         "Warning: for environment staging (`--env staging` or `CLOUDFLARE_ENV=staging`), wrangler loads .dev.vars.staging in place of .env, so the Worker would not see the new values there. Add LEMMA_API_KEY and LEMMA_PROJECT_ID to .dev.vars.staging too.",
       ],
     });
@@ -139,22 +150,96 @@ describe("the app's runtime", () => {
     ).resolves.toMatchObject({ envFile: ".dev.vars", overriding: [] });
   });
 
-  it("creates .dev.vars when neither file exists, naming .env.local, which then stops reaching the Worker", async () => {
+  it.each([
+    [".env.local", "OTHER=2\n"],
+    [".env.production", "OTHER=3\n"],
+    [".env.staging.local", "OTHER=4\n"],
+  ])(
+    "writes .env when %s is the only .env file, so it keeps reaching the Worker",
+    async (file, contents) => {
+      const runtime = await runtimeOf(
+        await appWith({ "wrangler.toml": "", [file]: contents }),
+      );
+      expect(runtime).toMatchObject({ envFile: ".env", notes: [ENV_NOTE] });
+    },
+  );
+
+  it("creates .dev.vars when the app has no .env file but an example or a backup", async () => {
     const runtime = await runtimeOf(
       await appWith({
         "wrangler.toml": "",
-        ".env.local": "OTHER=2\n",
-        ".env.production": "OTHER=3\n",
+        ".env.example": "LEMMA_API_KEY=\n",
+        ".env.local.bak": "OTHER=1\n",
+        ".envrc": "export OTHER=1\n",
       }),
     );
     expect(runtime).toMatchObject({
       envFile: ".dev.vars",
       overriding: [],
-      notes: [
-        WORKER_NOTE,
-        "Once setup creates .dev.vars, .env.local stops reaching the Worker: copy the variables the Worker reads from there to .dev.vars, leaving out the Lemma variables setup writes.",
+      notes: [CREATE_NOTE],
+    });
+  });
+
+  it.each([
+    ["the shell", { CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "FALSE" }, {}],
+    ["the app's .env", {}, { ".env": "CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false\nOTHER=1\n" }],
+    [
+      "the app's .env.local, over its .env",
+      {},
+      {
+        ".env": "CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=true\n",
+        ".env.local": "CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false\n",
+      },
+    ],
+  ])(
+    "uses .dev.vars when %s turns off wrangler's .env loading",
+    async (_where, env, files) => {
+      const runtime = await runtimeOf(
+        await appWith({ "wrangler.toml": "", ".env": "OTHER=1\n", ...files }),
+        env,
+      );
+      expect(runtime).toMatchObject({
+        envFile: ".dev.vars",
+        overriding: [],
+        notes: [
+          ".dev.vars: with CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false, the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads no .env file, so setup uses .dev.vars.",
+        ],
+      });
+    },
+  );
+
+  it("lets a non-empty shell setting win over the app's .env, as wrangler does", async () => {
+    const appDir = await appWith({
+      "wrangler.toml": "",
+      ".env": "CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false\nCLOUDFLARE_INCLUDE_PROCESS_ENV=true\n",
+    });
+    await expect(
+      runtimeOf(appDir, { CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV: "true" }),
+    ).resolves.toMatchObject({
+      envFile: ".env",
+      overriding: [
+        ENV_LOCAL,
+        {
+          kind: "environment",
+          keeps:
+            "With CLOUDFLARE_INCLUDE_PROCESS_ENV=true, wrangler keeps what the environment sets over .env",
+        },
       ],
     });
+  });
+
+  it("checks each named environment's .env files for a Worker on .env", async () => {
+    const runtime = await runtimeOf(
+      await appWith({
+        "wrangler.toml": '[env.staging]\nname = "support-staging"\n',
+        ".env": "OTHER=1\n",
+      }),
+    );
+    expect(runtime.overriding).toEqual([
+      ENV_LOCAL,
+      { kind: "file", file: ".env.staging.local", environment: "staging" },
+      { kind: "file", file: ".env.staging", environment: "staging" },
+    ]);
   });
 
   it.each([
@@ -183,7 +268,7 @@ describe("the app's runtime", () => {
       const runtime = await runtimeOf(
         await appWith({ [config]: contents }),
       );
-      expect(runtime.notes).toEqual([WORKER_NOTE, SECRETS_NOTE]);
+      expect(runtime.notes).toEqual([CREATE_NOTE, SECRETS_NOTE]);
     },
   );
 
@@ -194,7 +279,7 @@ describe("the app's runtime", () => {
     const runtime = await runtimeOf(
       await appWith({ [config]: contents }),
     );
-    expect(runtime.notes).toEqual([WORKER_NOTE]);
+    expect(runtime.notes).toEqual([CREATE_NOTE]);
     expect(runtime.secretCommand).toBe("wrangler secret put");
   });
 
@@ -330,9 +415,30 @@ describe("the app's runtime", () => {
     "leaves %s alone when no variable setup writes is a var, or it can't be read (%#)",
     async (config, contents) => {
       const runtime = await runtimeOf(await appWith({ [config]: contents }));
-      expect(runtime.notes).toEqual([WORKER_NOTE]);
+      expect(runtime.notes).toEqual([CREATE_NOTE]);
     },
   );
+
+  it("warns about LEMMA_BASE_URL under vars on a production setup only", async () => {
+    const appDir = await appWith({
+      "wrangler.toml":
+        '[vars]\nLEMMA_BASE_URL = "https://dev.api.uselemma.ai"\n',
+    });
+    await expect(runtimeOf(appDir)).resolves.toMatchObject({
+      notes: [
+        CREATE_NOTE,
+        "Warning: wrangler.toml sets LEMMA_BASE_URL under `vars`, so the Worker would send its traces to that API, not Lemma's production API. Remove it.",
+      ],
+    });
+    // Another API's setup writes LEMMA_BASE_URL, so it gets the secret warning.
+    const dev = appEnvFor(
+      lemmaApiUrl("https://dev.api.uselemma.ai", "--api-url"),
+    );
+    const runtime = await runtimeOf(appDir, {}, dev);
+    expect(runtime.notes.at(-1)).toMatch(
+      /^Warning: wrangler\.toml sets LEMMA_BASE_URL under `vars`\. Remove it, and redeploy/,
+    );
+  });
 
   it("warns about a var with the Pages command, and beside a framework that keeps .env", async () => {
     const pages = await runtimeOf(
