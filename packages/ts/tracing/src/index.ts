@@ -57,6 +57,7 @@ export {
   type OpenCodingAgentTurn,
   type StartCodingAgentTurnOptions,
 } from "./coding-agent";
+export { IngestError } from "./delivery";
 export { normalizeRelease, RELEASE_MAX_LENGTH } from "./release";
 export {
   disableDebugMode,

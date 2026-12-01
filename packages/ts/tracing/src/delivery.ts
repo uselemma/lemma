@@ -30,8 +30,39 @@ export const INGEST_RETRY_BASE_DELAY_MS = 500;
  */
 export const INGEST_RETRY_MAX_DELAY_MS = 2_000;
 
-export function ingestFailureHint(status: number): string | undefined {
+/**
+ * What `ingest()` throws when Lemma rejects a trace with a non-2xx status.
+ * A network error or timeout is thrown as it is, and is always worth
+ * retrying.
+ */
+export class IngestError extends Error {
+  /** The HTTP status ingest answered with. */
+  readonly status: number;
+  /** Whether resending the same payload can succeed (408, 429 and 5xx). */
+  readonly retryable: boolean;
+  /** The response body, often JSON with a `detail` naming the problem. */
+  readonly body: string;
+
+  constructor(status: number, body: string) {
+    super(
+      `@uselemma/tracing: failed to ingest trace (${status})${body ? `: ${body}` : ""}`,
+    );
+    this.name = "IngestError";
+    this.status = status;
+    this.retryable = isRetryableIngestStatus(status);
+    this.body = body;
+  }
+}
+
+export function ingestFailureHint(
+  status: number,
+  body = "",
+): string | undefined {
   switch (status) {
+    case 400:
+      // A 400 is never retried, so the warning carries the `detail` ingest
+      // returns naming what it rejected.
+      return responseDetail(body) ?? "ingest rejected the payload as invalid";
     case 401:
       return "check LEMMA_API_KEY";
     case 403:
@@ -42,6 +73,19 @@ export function ingestFailureHint(status: number): string | undefined {
       return "baseUrl likely wrong (not Lemma API)";
     default:
       return undefined;
+  }
+}
+
+function responseDetail(body: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(body);
+    const detail =
+      parsed !== null && typeof parsed === "object"
+        ? (parsed as { detail?: unknown }).detail
+        : undefined;
+    return typeof detail === "string" && detail ? detail : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -153,7 +197,7 @@ async function sendOnce(
       if (response.ok) return { ok: true, response };
 
       const body = await response.text().catch(() => "");
-      const hint = ingestFailureHint(response.status);
+      const hint = ingestFailureHint(response.status, body);
       lemmaDebug("client", "trace ingest failed", {
         ...log,
         status: response.status,
@@ -163,9 +207,7 @@ async function sendOnce(
       });
       return {
         ok: false,
-        error: new Error(
-          `@uselemma/tracing: failed to ingest trace (${response.status})${body ? `: ${body}` : ""}`,
-        ),
+        error: new IngestError(response.status, body),
         reason: `ingest returned ${response.status}${hint ? ` (${hint})` : ""}`,
         retryable: isRetryableIngestStatus(response.status),
         retryAfterMs: parseRetryAfterMs(response.headers.get("retry-after")),

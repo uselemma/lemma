@@ -1227,8 +1227,9 @@ export class Lemma {
    * fields do not preserve prior values, and after Lemma processes the trace
    * once, a later re-delivery does not re-run issue extraction (late new span
    * IDs may still append for display). Retries of the same complete payload are
-   * safe: already-stored span IDs are skipped. Throws on a non-2xx response and
-   * never mutates the trace's status, so a failed send can be retried as-is.
+   * safe: already-stored span IDs are skipped. Throws an `IngestError` on
+   * a non-2xx response, and never mutates the trace's status, so a failed send
+   * can be retried as-is.
    */
   async ingest(
     context: TraceContext,

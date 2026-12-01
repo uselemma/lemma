@@ -2,7 +2,11 @@ import { describe, expect, it, vi } from "vitest";
 import { captureWarnings, withFakeTimers } from "../test-helpers";
 import { Lemma, TraceContext } from "./client";
 import { disableDebugMode, enableDebugMode } from "./debug-mode";
-import { INGEST_MAX_ATTEMPTS, INGEST_REQUEST_TIMEOUT_MS } from "./delivery";
+import {
+  INGEST_MAX_ATTEMPTS,
+  INGEST_REQUEST_TIMEOUT_MS,
+  IngestError,
+} from "./delivery";
 
 describe("automatic trace delivery", () => {
   function lemmaWith(fetchMock: unknown) {
@@ -204,6 +208,69 @@ describe("automatic trace delivery", () => {
       traceId: "trace-1",
       error: "unserializable output",
     });
+  });
+
+  it.each([
+    [422, "schema", false],
+    [413, "too large", false],
+    [503, "busy", true],
+    [429, "slow down", true],
+  ])(
+    "ingest() throws an IngestError with status %i and its retryability",
+    async (status, body, retryable) => {
+      const lemma = lemmaWith(
+        vi.fn(async () => new Response(body, { status })),
+      );
+
+      const error = await lemma
+        .ingest(new TraceContext({ id: "trace-1", name: "t" }), {
+          startedAt: new Date(),
+        })
+        .catch((caught: unknown) => caught);
+
+      expect(error).toBeInstanceOf(IngestError);
+      expect(error).toMatchObject({
+        name: "IngestError",
+        status,
+        retryable,
+        body,
+      });
+    },
+  );
+
+  it("ingest() throws a network error as it is, not as an IngestError", async () => {
+    const lemma = lemmaWith(
+      vi.fn(async () => {
+        throw new TypeError("fetch failed");
+      }),
+    );
+
+    const error = await lemma
+      .ingest(new TraceContext({ id: "trace-1", name: "t" }), {
+        startedAt: new Date(),
+      })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(TypeError);
+    expect(error).not.toBeInstanceOf(IngestError);
+  });
+
+  it("warns with ingest's detail when it rejects a trace with a 400", async () => {
+    const warn = captureWarnings();
+    const lemma = lemmaWith(
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify({ detail: "span.name is required" }), {
+            status: 400,
+          }),
+      ),
+    );
+
+    await lemma.trace({ id: "trace-1", name: "agent" }).end();
+
+    expect(warn.mock.calls[0]?.[0]).toContain(
+      "dropped trace trace-1 after 1 attempt: ingest returned 400 (span.name is required).",
+    );
   });
 
   it("ingest() sends once and throws when the send times out", async () => {

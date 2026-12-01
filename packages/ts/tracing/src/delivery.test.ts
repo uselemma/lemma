@@ -79,7 +79,7 @@ describe("delivery", () => {
       cause: `after ${INGEST_MAX_ATTEMPTS} attempts: ingest returned 503`,
     });
     expect(result.ok ? null : String(result.error)).toBe(
-      "Error: @uselemma/tracing: failed to ingest trace (503): busy",
+      "IngestError: @uselemma/tracing: failed to ingest trace (503): busy",
     );
   });
 
@@ -142,6 +142,28 @@ describe("delivery", () => {
       cause: `after 1 attempt: TimeoutError: ingest request timed out after ${INGEST_REQUEST_TIMEOUT_MS}ms`,
     });
     expect(signal?.aborted).toBe(true);
+  });
+
+  it("names what ingest rejected in a 400's drop cause", async () => {
+    const post = respond(
+      400,
+      JSON.stringify({ detail: "span.name is required" }),
+    );
+    const result = await deliver(post, LOG, INGEST_MAX_ATTEMPTS);
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({
+      ok: false,
+      cause: "after 1 attempt: ingest returned 400 (span.name is required)",
+    });
+  });
+
+  it("falls back to a generic 400 hint when the body has no detail", () => {
+    expect(ingestFailureHint(400, "<html>")).toBe(
+      "ingest rejected the payload as invalid",
+    );
+    expect(ingestFailureHint(400, JSON.stringify({ detail: "" }))).toBe(
+      "ingest rejected the payload as invalid",
+    );
   });
 
   it("sends once when one attempt is allowed", async () => {
