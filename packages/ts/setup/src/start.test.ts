@@ -179,7 +179,7 @@ describe("start", () => {
 
     /**
      * Runs start and wait in a Worker app with `files` beside its Wrangler
-     * config, a stale key in `.env.local` and in the shell, and git that
+     * config, a stale key in the shell, and git that
      * ignores nothing.
      */
     async function workerRun(
@@ -191,7 +191,6 @@ describe("start", () => {
         envInGit,
         prepare: async (app) => {
           await writeFile(join(app, "wrangler.toml"), 'name = "support"\n');
-          await writeFile(join(app, ".env.local"), "LEMMA_API_KEY=old\n");
           for (const [name, contents] of Object.entries(files)) {
             await writeFile(join(app, name), contents);
           }
@@ -220,6 +219,7 @@ describe("start", () => {
     it("writes .dev.vars when it exists, leaves .env alone, and gives the wrangler secret steps", async () => {
       const { run, beforeApproval, warnings } = await workerRun({
         ".dev.vars": "OTHER=1\n",
+        ".env.local": "LEMMA_API_KEY=old\n",
         ".env": "OTHER=2\n",
       });
       expect(beforeApproval).toContain(DEV_VARS_NOTE);
@@ -240,9 +240,10 @@ describe("start", () => {
     it("writes .env when only .env exists, so its other variables keep reaching the Worker, and warns about .env.local but not the shell", async () => {
       const { run, beforeApproval, warnings } = await workerRun({
         ".env": "OTHER=1\n",
+        ".env.local": "LEMMA_API_KEY=old\n",
       });
       expect(beforeApproval).toContain(
-        ".env: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .env while there's no .dev.vars, so setup uses .env, and the app's other variables there keep reaching the Worker.",
+        ".env: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .env files while there's no .dev.vars, so setup uses .env, which keeps the app's .env files reaching the Worker.",
       );
       expect(await readFile(join(run.app, ".env"), "utf8")).toBe(
         `OTHER=1\n${KEY_LINES}`,
@@ -261,6 +262,7 @@ describe("start", () => {
     it("warns about the shell for a Worker on .env when the config declares secrets, since wrangler then reads it", async () => {
       const { run, warnings } = await workerRun({
         "wrangler.toml": '[secrets]\nrequired = ["LEMMA_API_KEY"]\n',
+        ".env.local": "LEMMA_API_KEY=old\n",
         ".env": "OTHER=1\n",
       });
       expect(await readFile(join(run.app, ".env"), "utf8")).toBe(
@@ -268,7 +270,7 @@ describe("start", () => {
       );
       expect(warnings).toEqual(
         new Set([
-          "Warning: the Wrangler config declares secrets, so wrangler loads from .env only the keys `secrets.required` lists. Add LEMMA_API_KEY and LEMMA_PROJECT_ID to it.",
+          "Warning: the Wrangler config declares secrets, so wrangler loads LEMMA_API_KEY and LEMMA_PROJECT_ID from .env only when `secrets.required` lists them. Add them to it.",
           "Warning: .env.local also sets LEMMA_API_KEY. The app's dev server loads it ahead of .env, so the app would keep those values. Remove LEMMA_API_KEY from .env.local.",
           "Warning: LEMMA_API_KEY is already set in the environment setup runs in. With secrets declared in the Wrangler config, wrangler keeps what the environment sets over .env, so an app started from this shell would keep those values. Run the app without it, and remove the export where it is set.",
           "Warning: git does not ignore .env. Add .env to .gitignore before you commit, so the key stays out of the repository.",
@@ -286,13 +288,24 @@ describe("start", () => {
       expect(printed(run)).toContain("git rm --cached .env");
     });
 
-    it("creates .dev.vars when neither file exists, saying .env.local stops reaching the Worker", async () => {
+    it("writes .env for a Worker with only .env.local, so it keeps reaching the Worker, and warns about the key there", async () => {
+      const { run, warnings } = await workerRun({
+        ".env.local": "OTHER=1\nLEMMA_API_KEY=old\n",
+      });
+      expect(await readFile(join(run.app, ".env"), "utf8")).toBe(KEY_LINES);
+      expect(await readFile(join(run.app, ".env.local"), "utf8")).toBe(
+        "OTHER=1\nLEMMA_API_KEY=old\n",
+      );
+      await expect(readFile(join(run.app, ".dev.vars"))).rejects.toThrow();
+      expect(warnings).toContain(
+        "Warning: .env.local also sets LEMMA_API_KEY. The app's dev server loads it ahead of .env, so the app would keep those values. Remove LEMMA_API_KEY from .env.local.",
+      );
+    });
+
+    it("creates .dev.vars when the app has no .env file", async () => {
       const { run, beforeApproval, warnings } = await workerRun({});
-      expect(beforeApproval).toEqual(
-        expect.arrayContaining([
-          DEV_VARS_NOTE,
-          "Once setup creates .dev.vars, .env.local stops reaching the Worker: copy the variables the Worker reads from there to .dev.vars, leaving out the Lemma variables setup writes.",
-        ]),
+      expect(beforeApproval).toContain(
+        ".dev.vars: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .dev.vars, and the app has no .env file for it to keep reading, so setup creates .dev.vars.",
       );
       expect(await readFile(join(run.app, ".dev.vars"), "utf8")).toBe(
         KEY_LINES,
@@ -308,6 +321,17 @@ describe("start", () => {
         new Set([
           "Warning: git does not ignore .dev.vars. Add .dev.vars to .gitignore before you commit, so the key stays out of the repository.",
         ]),
+      );
+    });
+
+    it("warns about a named environment's .env file that sets a Lemma variable", async () => {
+      const { warnings } = await workerRun({
+        "wrangler.toml": '[env.staging]\nname = "support-staging"\n',
+        ".env": "OTHER=1\n",
+        ".env.staging": "LEMMA_PROJECT_ID=old\n",
+      });
+      expect(warnings).toContain(
+        "Warning: .env.staging also sets LEMMA_PROJECT_ID. With `--env staging`, wrangler loads it ahead of .env, so the app would keep those values. Remove LEMMA_PROJECT_ID from .env.staging.",
       );
     });
   });

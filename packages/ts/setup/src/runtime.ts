@@ -1,6 +1,7 @@
 import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 
+import { parseEnvAssignments, type AppEnv } from "./env-file.js";
 import { readFileFollowingSymlinks } from "./files.js";
 import { listed } from "./shared.js";
 import { readWranglerConfig, type WranglerConfig } from "./wrangler-config.js";
@@ -14,7 +15,8 @@ type SecretCommand = "wrangler secret put" | "wrangler pages secret put";
  * who lets the environment win, and when.
  */
 export type OverridingSource =
-  | { kind: "file"; file: string }
+  /** `environment`: the `--env` name the file applies to, if only one. */
+  | { kind: "file"; file: string; environment?: string }
   | { kind: "environment"; keeps: string };
 
 /**
@@ -59,16 +61,60 @@ const DEV_SERVER =
   "the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin)";
 
 /**
+ * Suffixes of `.env.<suffix>` and `.dev.vars.<suffix>` files that hold
+ * examples or backups.
+ */
+const NOT_ENVIRONMENTS = new Set(["example", "sample", "template", "bak"]);
+
+/**
+ * Whether the app has a `.env` file wrangler would read: `.env`,
+ * `.env.local`, or one for an environment, never an example or a backup.
+ */
+function hasDotEnvFile(names: ReadonlySet<string>): boolean {
+  return [...names].some(
+    (name) =>
+      name === ".env" ||
+      (name.startsWith(".env.") &&
+        !NOT_ENVIRONMENTS.has(name.split(".").at(-1) ?? "")),
+  );
+}
+
+/**
+ * A wrangler setting as wrangler reads it at startup: a non-empty value in
+ * the shell, or else the app's `.env.local`, or else its `.env`.
+ */
+type WranglerSetting = (name: string) => string | undefined;
+
+async function wranglerSettings(
+  appDir: string,
+  names: ReadonlySet<string>,
+  env: NodeJS.ProcessEnv,
+): Promise<WranglerSetting> {
+  const files = await Promise.all(
+    [".env.local", ".env"]
+      .filter((name) => names.has(name))
+      .map(async (name) =>
+        parseEnvAssignments(
+          (await readFileFollowingSymlinks(join(appDir, name))) ?? "",
+        ),
+      ),
+  );
+  return (name) =>
+    env[name] ||
+    files.map((assignments) => assignments.get(name)?.at(-1)).find(Boolean);
+}
+
+/**
  * The shell's environment, when wrangler lets it win over `.env`: with
  * secrets declared, or `CLOUDFLARE_INCLUDE_PROCESS_ENV` true.
  */
 function shellSource(
   config: WranglerConfig,
-  env: NodeJS.ProcessEnv,
+  setting: WranglerSetting,
 ): OverridingSource[] {
   const keeps = config.declaresSecrets
     ? "With secrets declared in the Wrangler config, wrangler keeps what the environment sets over .env"
-    : env.CLOUDFLARE_INCLUDE_PROCESS_ENV?.toLowerCase() === "true"
+    : setting("CLOUDFLARE_INCLUDE_PROCESS_ENV")?.toLowerCase() === "true"
       ? "With CLOUDFLARE_INCLUDE_PROCESS_ENV=true, wrangler keeps what the environment sets over .env"
       : null;
   return keeps === null ? [] : [{ kind: "environment", keeps }];
@@ -76,42 +122,60 @@ function shellSource(
 
 /**
  * A Worker's local file, what wins over it, and the notes that say which
- * file setup uses. The dev server reads `.dev.vars` when it exists, and
- * `.env` and `.env.local` otherwise. With `.dev.vars` nothing wins over it:
- * wrangler reads no `.env` file and never the shell. Setup creates
- * `.dev.vars` only when there's no `.env`, since that would stop `.env`
- * reaching the Worker.
+ * file setup uses. The dev server reads `.dev.vars` when it exists, and the
+ * `.env` files otherwise, unless `CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV` is
+ * false. With `.dev.vars` nothing wins over it: wrangler reads no `.env`
+ * file and never the shell. Setup creates `.dev.vars` only when there's no
+ * `.env` file to keep reaching the Worker.
  */
 function workerLocalFile(input: {
   names: ReadonlySet<string>;
   config: WranglerConfig;
-  env: NodeJS.ProcessEnv;
+  setting: WranglerSetting;
 }): Pick<Runtime, "envFile" | "overriding" | "notes"> {
-  const { names, config, env } = input;
-  const devVars = `.dev.vars: ${DEV_SERVER} reads .dev.vars and ignores .env files once .dev.vars exists, so setup uses .dev.vars in place of .env.`;
+  const { names, config, setting } = input;
   if (names.has(".dev.vars")) {
-    return { envFile: ".dev.vars", overriding: [], notes: [devVars] };
-  }
-  if (!names.has(".env")) {
     return {
       envFile: ".dev.vars",
       overriding: [],
-      notes: names.has(".env.local")
-        ? [
-            devVars,
-            "Once setup creates .dev.vars, .env.local stops reaching the Worker: copy the variables the Worker reads from there to .dev.vars, leaving out the Lemma variables setup writes.",
-          ]
-        : [devVars],
+      notes: [
+        `.dev.vars: ${DEV_SERVER} reads .dev.vars and ignores .env files once .dev.vars exists, so setup uses .dev.vars in place of .env.`,
+      ],
+    };
+  }
+  if (
+    setting("CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV")?.toLowerCase() === "false"
+  ) {
+    return {
+      envFile: ".dev.vars",
+      overriding: [],
+      notes: [
+        `.dev.vars: with CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV=false, ${DEV_SERVER} reads no .env file, so setup uses .dev.vars.`,
+      ],
+    };
+  }
+  if (!hasDotEnvFile(names)) {
+    return {
+      envFile: ".dev.vars",
+      overriding: [],
+      notes: [
+        `.dev.vars: ${DEV_SERVER} reads .dev.vars, and the app has no .env file for it to keep reading, so setup creates .dev.vars.`,
+      ],
     };
   }
   return {
     envFile: ".env",
     overriding: [
       { kind: "file", file: ".env.local" },
-      ...shellSource(config, env),
+      ...shellSource(config, setting),
+      ...config.environments.flatMap((environment) =>
+        [`.env.${environment}.local`, `.env.${environment}`].map(
+          (file): OverridingSource => ({ kind: "file", file, environment }),
+        ),
+      ),
     ],
     notes: [
-      `.env: ${DEV_SERVER} reads .env while there's no .dev.vars, so setup uses .env, and the app's other variables there keep reaching the Worker.`,
+      `.env: ${DEV_SERVER} reads .env files while there's no .dev.vars, so setup uses .env, which keeps the app's .env files reaching the Worker.`,
     ],
   };
 }
@@ -131,9 +195,6 @@ const OWN_DEV_SERVER = ["next.config", "svelte.config", "nuxt.config"].flatMap(
   (stem) =>
     ["js", "cjs", "mjs", "ts", "cts", "mts"].map((ext) => `${stem}.${ext}`),
 );
-
-/** Suffixes of `.dev.vars.<suffix>` files that hold examples or backups. */
-const NOT_ENVIRONMENTS = new Set(["example", "sample", "template", "bak"]);
 
 /**
  * The `.dev.vars.<environment>` files in `names`, by environment. An
@@ -164,7 +225,7 @@ function workerWarnings(input: {
   const notes: string[] = [];
   if (config.declaresSecrets) {
     notes.push(
-      `Warning: the Wrangler config declares secrets, so wrangler loads from ${envFile} only the keys \`secrets.required\` lists. Add ${listed(variables)} to it.`,
+      `Warning: the Wrangler config declares secrets, so wrangler loads ${listed(variables)} from ${envFile} only when \`secrets.required\` lists them. Add them to it.`,
     );
   }
   for (const { name, environment } of devVarsEnvironments(names)) {
@@ -176,22 +237,36 @@ function workerWarnings(input: {
 }
 
 /**
- * The warning, when the Wrangler config sets any of `variables` under
- * `vars`: wrangler refuses a secret whose name a deployed var uses, and
- * deploying a var deletes the secret of the same name.
+ * The warnings when the Wrangler config sets a Lemma variable under `vars`.
+ * One setup writes: wrangler refuses a secret whose name a deployed var
+ * uses, and deploying a var deletes the secret of the same name. One setup
+ * removes, `LEMMA_BASE_URL` on a production setup: the Worker would send
+ * its traces to another API.
  */
-function plainVarsWarning(input: {
+function plainVarsWarnings(input: {
   configName: string;
   config: WranglerConfig;
   secretCommand: SecretCommand;
-  variables: readonly string[];
+  appEnv: AppEnv;
 }): string[] {
-  const { configName, config, secretCommand, variables } = input;
-  const found = variables.filter((name) => config.varNames.has(name));
-  if (found.length === 0) return [];
-  const them = found.length === 1 ? "it" : "them";
+  const { configName, config, secretCommand, appEnv } = input;
+  const written = appEnv.variables.filter((name) => config.varNames.has(name));
+  const removed = Object.keys(appEnv.apiValues).filter(
+    (name) => appEnv.apiValues[name] === null && config.varNames.has(name),
+  );
+  const them = (names: readonly string[]) =>
+    names.length === 1 ? "it" : "them";
   return [
-    `Warning: ${configName} sets ${listed(found)} under \`vars\`. Remove ${them}, and redeploy if your deployment has ${them}, before you run \`npx ${secretCommand}\`: wrangler refuses a secret whose name a var uses, and deploying the var deletes the secret.`,
+    ...(written.length === 0
+      ? []
+      : [
+          `Warning: ${configName} sets ${listed(written)} under \`vars\`. Remove ${them(written)}, and redeploy if your deployment has ${them(written)}, before you run \`npx ${secretCommand}\`: wrangler refuses a secret whose name a var uses, and deploying the var deletes the secret.`,
+        ]),
+    ...(removed.length === 0
+      ? []
+      : [
+          `Warning: ${configName} sets ${listed(removed)} under \`vars\`, so the Worker would send its traces to that API, not Lemma's production API. Remove ${them(removed)}.`,
+        ]),
   ];
 }
 
@@ -204,10 +279,11 @@ function plainVarsWarning(input: {
  */
 export async function detectRuntime(input: {
   appDir: string;
-  variables: readonly string[];
+  appEnv: AppEnv;
   env: NodeJS.ProcessEnv;
 }): Promise<Runtime> {
-  const { appDir, variables, env } = input;
+  const { appDir, appEnv, env } = input;
+  const { variables } = appEnv;
   const names = new Set(await readdir(appDir).catch(() => [] as string[]));
   const configName = WRANGLER_CONFIGS.find((name) => names.has(name));
   if (configName === undefined) return DOTENV;
@@ -218,11 +294,11 @@ export async function detectRuntime(input: {
   const secretCommand: SecretCommand = config.pages
     ? "wrangler pages secret put"
     : "wrangler secret put";
-  const varsWarning = plainVarsWarning({
+  const varsWarning = plainVarsWarnings({
     configName,
     config,
     secretCommand,
-    variables,
+    appEnv,
   });
   if (OWN_DEV_SERVER.some((name) => names.has(name))) {
     return { ...DOTENV, secretCommand, notes: varsWarning };
@@ -230,7 +306,7 @@ export async function detectRuntime(input: {
   const { envFile, overriding, notes } = workerLocalFile({
     names,
     config,
-    env,
+    setting: await wranglerSettings(appDir, names, env),
   });
   return {
     envFile,

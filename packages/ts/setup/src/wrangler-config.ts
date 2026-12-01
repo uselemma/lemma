@@ -12,12 +12,15 @@ export type WranglerConfig = {
   pages: boolean;
   /**
    * `secrets` is declared at the top level or in an environment: wrangler
-   * then loads only the keys `secrets.required` lists, and lets the shell's
-   * environment win over `.env`.
+   * then drops a local-file key that `secrets.required` doesn't list (and,
+   * from 4.107.1, that `vars` doesn't set), and lets the shell's environment
+   * win over `.env`.
    */
   declaresSecrets: boolean;
   /** The names set under `vars`, at the top level or in an environment. */
   varNames: ReadonlySet<string>;
+  /** The named environments, which `--env <name>` selects. */
+  environments: readonly string[];
 };
 
 /** The end of the JSON string starting at `start`, past its closing quote. */
@@ -86,12 +89,15 @@ export function readWranglerConfig(
 ): WranglerConfig {
   const config = text === null ? null : parseConfig(name, text);
   if (!isRecord(config)) {
-    return { pages: false, declaresSecrets: false, varNames: new Set() };
+    return {
+      pages: false,
+      declaresSecrets: false,
+      varNames: new Set(),
+      environments: [],
+    };
   }
-  const tables = [
-    config,
-    ...(isRecord(config.env) ? Object.values(config.env) : []),
-  ].filter(isRecord);
+  const named = isRecord(config.env) ? config.env : {};
+  const tables = [config, ...Object.values(named)].filter(isRecord);
   return {
     pages: "pages_build_output_dir" in config,
     declaresSecrets: tables.some((table) => "secrets" in table),
@@ -100,5 +106,6 @@ export function readWranglerConfig(
         isRecord(table.vars) ? Object.keys(table.vars) : [],
       ),
     ),
+    environments: Object.keys(named).filter((name) => isRecord(named[name])),
   };
 }
