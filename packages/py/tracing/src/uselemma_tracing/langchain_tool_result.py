@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .tool_result import TOOL_ERROR_FALLBACK, content_text, tool_result_error
+from .tool_result import content_text, tool_result_error
 
 try:
     from langchain_core.messages import ToolMessage
@@ -18,6 +18,9 @@ except ImportError:  # pragma: no cover - langchain is an optional extra
 
     class ToolMessage:
         """Stand-in that no tool result is an instance of."""
+
+
+TOOL_ERROR_FALLBACK = "Tool returned an error result"
 
 
 def tool_end_error(output: Any) -> str | None:
