@@ -10,8 +10,8 @@ type SecretCommand = "wrangler secret put" | "wrangler pages secret put";
 
 /**
  * A source the dev server takes a variable from ahead of the env file: a
- * file in the app directory, or the environment it runs in, which `keeps`
- * says who lets win and when.
+ * file in the app directory, or the environment it runs in. `keeps` names
+ * who lets the environment win, and when.
  */
 export type OverridingSource =
   | { kind: "file"; file: string }
@@ -19,7 +19,8 @@ export type OverridingSource =
 
 /**
  * How the app loads the variables setup writes, locally and once deployed,
- * decided from the files in the app directory.
+ * decided from the files in the app directory and the environment setup
+ * runs in.
  */
 export type Runtime = {
   /** The file the local dev server loads; setup writes it. */
@@ -54,25 +55,63 @@ const DOTENV: Runtime = {
   notes: [],
 };
 
+const DEV_SERVER =
+  "the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin)";
+
 /**
- * What wins over a Worker's env file. With `.dev.vars`, nothing: wrangler
- * then reads no `.env` file and never the shell. With `.env`, wrangler
- * merges `.env.local` over it, and lets a value in the shell win when the
- * config declares secrets or `CLOUDFLARE_INCLUDE_PROCESS_ENV` is true.
+ * The shell's environment, when wrangler lets it win over `.env`: with
+ * secrets declared, or `CLOUDFLARE_INCLUDE_PROCESS_ENV` true.
  */
-function workerOverriding(
-  envFile: Runtime["envFile"],
+function shellSource(
   config: WranglerConfig,
   env: NodeJS.ProcessEnv,
 ): OverridingSource[] {
-  if (envFile === ".dev.vars") return [];
-  const local: OverridingSource = { kind: "file", file: ".env.local" };
   const keeps = config.declaresSecrets
     ? "With secrets declared in the Wrangler config, wrangler keeps what the environment sets over .env"
     : env.CLOUDFLARE_INCLUDE_PROCESS_ENV?.toLowerCase() === "true"
       ? "With CLOUDFLARE_INCLUDE_PROCESS_ENV=true, wrangler keeps what the environment sets over .env"
       : null;
-  return keeps === null ? [local] : [local, { kind: "environment", keeps }];
+  return keeps === null ? [] : [{ kind: "environment", keeps }];
+}
+
+/**
+ * A Worker's local file, what wins over it, and the note that says so. The
+ * dev server reads `.dev.vars` when it exists, and `.env` and `.env.local`
+ * otherwise. Setup creates `.dev.vars` only when there's no `.env`, since
+ * that would stop `.env` reaching the Worker.
+ */
+function workerLocalFile(input: {
+  names: ReadonlySet<string>;
+  config: WranglerConfig;
+  env: NodeJS.ProcessEnv;
+}): Pick<Runtime, "envFile" | "overriding" | "notes"> {
+  const { names, config, env } = input;
+  const devVars = `.dev.vars: ${DEV_SERVER} reads .dev.vars and ignores .env files once .dev.vars exists, so setup uses .dev.vars in place of .env.`;
+  if (names.has(".dev.vars")) {
+    return { envFile: ".dev.vars", overriding: [], notes: [devVars] };
+  }
+  if (!names.has(".env")) {
+    return {
+      envFile: ".dev.vars",
+      overriding: [],
+      notes: names.has(".env.local")
+        ? [
+            devVars,
+            "Once setup creates .dev.vars, .env.local stops reaching the Worker: copy the variables the Worker reads from there to .dev.vars, leaving out the Lemma variables setup writes.",
+          ]
+        : [devVars],
+    };
+  }
+  return {
+    envFile: ".env",
+    overriding: [
+      { kind: "file", file: ".env.local" },
+      ...shellSource(config, env),
+    ],
+    notes: [
+      `.env: ${DEV_SERVER} reads .env while there's no .dev.vars, so setup uses .env, and the app's other variables there keep reaching the Worker.`,
+    ],
+  };
 }
 
 /** In wrangler's own lookup order, so the file read is the one it uses. */
@@ -110,40 +149,17 @@ function devVarsEnvironments(names: ReadonlySet<string>) {
 }
 
 /**
- * The local file a Worker's dev server reads: `.dev.vars` when it exists,
- * `.env` while there's no `.dev.vars`. Setup creates `.dev.vars` only when
- * there's no `.env` either, since that would stop `.env` reaching the Worker.
+ * The warnings about what keeps the `variables` setup writes to `envFile`
+ * from a Worker: an undeclared secret, and an environment's own file.
  */
-function workerEnvFile(names: ReadonlySet<string>): Runtime["envFile"] {
-  return names.has(".dev.vars") || !names.has(".env") ? ".dev.vars" : ".env";
-}
-
-/**
- * What setup says, before approval, about a Worker's local files and the
- * `variables` it writes to `envFile`.
- */
-function workerNotes(input: {
+function workerWarnings(input: {
   names: ReadonlySet<string>;
   config: WranglerConfig;
   envFile: Runtime["envFile"];
   variables: readonly string[];
-}) {
+}): string[] {
   const { names, config, envFile, variables } = input;
-  const notes = [
-    envFile === ".env"
-      ? ".env: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .env while there's no .dev.vars, so setup writes .env and the app's other variables there keep reaching the Worker."
-      : ".dev.vars: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .dev.vars and ignores .env files once .dev.vars exists, so setup uses .dev.vars in place of .env.",
-  ];
-  // Setup creates `.dev.vars` only when there's no `.env` beside it.
-  if (
-    envFile === ".dev.vars" &&
-    !names.has(".dev.vars") &&
-    names.has(".env.local")
-  ) {
-    notes.push(
-      "Once setup creates .dev.vars, .env.local stops reaching the Worker: copy the variables the Worker reads from there to .dev.vars, leaving out the Lemma variables setup writes.",
-    );
-  }
+  const notes: string[] = [];
   if (config.declaresSecrets) {
     notes.push(
       `Warning: the Wrangler config declares secrets, so wrangler loads from ${envFile} only the keys \`secrets.required\` lists. Add ${listed(variables)} to it.`,
@@ -209,13 +225,13 @@ export async function detectRuntime(input: {
   if (OWN_DEV_SERVER.some((name) => names.has(name))) {
     return { ...DOTENV, secretCommand, notes: varsWarning };
   }
-  const envFile = workerEnvFile(names);
+  const local = workerLocalFile({ names, config, env });
   return {
-    envFile,
-    overriding: workerOverriding(envFile, config, env),
+    ...local,
     secretCommand,
     notes: [
-      ...workerNotes({ names, config, envFile, variables }),
+      ...local.notes,
+      ...workerWarnings({ names, config, envFile: local.envFile, variables }),
       ...varsWarning,
     ],
   };

@@ -11,7 +11,7 @@ const VARIABLES = ["LEMMA_API_KEY", "LEMMA_PROJECT_ID"];
 const WORKER_NOTE =
   ".dev.vars: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .dev.vars and ignores .env files once .dev.vars exists, so setup uses .dev.vars in place of .env.";
 const ENV_NOTE =
-  ".env: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .env while there's no .dev.vars, so setup writes .env and the app's other variables there keep reaching the Worker.";
+  ".env: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .env while there's no .dev.vars, so setup uses .env, and the app's other variables there keep reaching the Worker.";
 const SECRETS_NOTE =
   "Warning: the Wrangler config declares secrets, so wrangler loads from .dev.vars only the keys `secrets.required` lists. Add LEMMA_API_KEY and LEMMA_PROJECT_ID to it.";
 

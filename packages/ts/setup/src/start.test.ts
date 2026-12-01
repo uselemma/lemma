@@ -238,7 +238,7 @@ describe("start", () => {
         ".env": "OTHER=1\n",
       });
       expect(beforeApproval).toContain(
-        ".env: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .env while there's no .dev.vars, so setup writes .env and the app's other variables there keep reaching the Worker.",
+        ".env: the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin) reads .env while there's no .dev.vars, so setup uses .env, and the app's other variables there keep reaching the Worker.",
       );
       expect(await readFile(join(run.app, ".env"), "utf8")).toBe(
         `OTHER=1\n${KEY_LINES}`,
