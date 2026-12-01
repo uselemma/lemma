@@ -34,7 +34,7 @@ export function plannedRemoteNote(
 ): string | null {
   return remote === null
     ? null
-    : `${remote.name} (${remote.variable}): setup runs in a remote environment, so a new key it saves after approval exists only there and goes away with it. Setup then says how to get a key for your deployment.`;
+    : `${remote.name} (${remote.variable}): setup runs in a remote environment, so a new key it saves after approval exists only there and goes away with it. Setup then says how to get a key for your own machine and your deployment.`;
 }
 
 /**

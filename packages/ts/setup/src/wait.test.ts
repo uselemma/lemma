@@ -231,7 +231,7 @@ describe("wait", () => {
     });
     await run.start();
     const note =
-      "GitHub Codespaces (CODESPACES): setup runs in a remote environment, so a new key it saves after approval exists only there and goes away with it. Setup then says how to get a key for your deployment.";
+      "GitHub Codespaces (CODESPACES): setup runs in a remote environment, so a new key it saves after approval exists only there and goes away with it. Setup then says how to get a key for your own machine and your deployment.";
     expect(run.lines).toContain(note);
     run.lines.length = 0;
     await expect(run.wait()).resolves.toEqual({ status: "approved" });

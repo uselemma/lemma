@@ -48,15 +48,16 @@ export function appEnvFor(apiUrl: LemmaApiUrl): AppEnv {
   };
 }
 
-/**
- * The values the app needs beside its ingest key, as `NAME=value`: the
- * project, and each API value the setup sets.
- */
+/** What the app needs beside its ingest key: the project and API values. */
+function besideKey(projectId: string, appEnv: AppEnv): EnvValues {
+  return { [PROJECT_ID_VARIABLE]: projectId, ...appEnv.apiValues };
+}
+
+/** The values `besideKey` sets, as `NAME=value`. */
 export function valuesBesideKey(projectId: string, appEnv: AppEnv): string[] {
-  return setEntries({
-    [PROJECT_ID_VARIABLE]: projectId,
-    ...appEnv.apiValues,
-  }).map(([name, value]) => `${name}=${value}`);
+  return setEntries(besideKey(projectId, appEnv)).map(
+    ([name, value]) => `${name}=${value}`,
+  );
 }
 
 /** The variables `values` sets, as opposed to removes. */
@@ -90,8 +91,7 @@ function newKeyValues(input: {
 }): EnvValues {
   return {
     [API_KEY_VARIABLE]: input.apiKey,
-    [PROJECT_ID_VARIABLE]: input.projectId,
-    ...input.appEnv.apiValues,
+    ...besideKey(input.projectId, input.appEnv),
   };
 }
 
