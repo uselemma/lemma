@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable
+from datetime import datetime
 from typing import Any
 
 from .serialize import dumps_json
@@ -84,3 +86,22 @@ def _stringify(error: dict[str, Any]) -> str:
         # An int too long to print as text; every other value encodes.
         pass
     return str(error).strip() or GENERIC_ERROR_NAME
+
+
+def fail_open_generations(
+    handles: Iterable[Any],
+    run_error: str | None,
+    ended_at: datetime,
+) -> None:
+    """Close model calls still open when their failed run's trace is sent.
+
+    ``handles`` are span handles. A call that never returned gets the run's
+    error. Calls that already completed are left as they are, and so is every
+    call when the run reported no error: a trace sent while its run is still
+    in progress (a flush, a shutdown, the idle TTL) says nothing about how its
+    open calls will end.
+    """
+    if not run_error:
+        return
+    for handle in handles:
+        handle.fail_unfinished(run_error, ended_at)

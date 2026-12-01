@@ -4,6 +4,7 @@ import functools
 import importlib
 import inspect
 import json
+import sys
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -211,6 +212,26 @@ def _error_payload(error: Any) -> Any:
     if data is not None:
         payload["data"] = data
     return payload
+
+
+def _interrupted_generation_error(data: dict[str, Any], raw_output: Any) -> str | None:
+    """Why a model call ended with no result, when the SDK reported no error.
+
+    Last resort: call only after the span's own ``error`` came back empty. The
+    Agents SDK ends a model call interrupted by cancellation, a timeout, or a
+    closed stream with no result and no error, and passes no exception to the
+    processor. It does call ``on_span_end`` from the span's ``__exit__``, so
+    while that runs the exception unwinding the span is the active one.
+
+    Returns ``None`` when the call recorded an output or usage (it returned),
+    or when no exception is active (the span ended normally, or the SDK
+    stopped ending spans from ``__exit__``); the span is then recorded exactly
+    as the SDK reported it.
+    """
+    if raw_output is not None or data.get("usage") is not None:
+        return None
+    interrupted = sys.exc_info()[1]
+    return None if interrupted is None else describe_error(interrupted)
 
 
 def _span_input(data: dict[str, Any]) -> Any:
@@ -588,6 +609,8 @@ class LemmaOpenAIAgentsProcessor:
         # Keep the failure even when the SDK reports an error with no message.
         error = _get(span, "error")
         hard_error = describe_error(_error_payload(error)) if error is not None else None
+        if hard_error is None and _is_generation_type(span_type):
+            hard_error = _interrupted_generation_error(data, raw_output)
 
         soft_error = (
             tool_result_error(raw_output) if span_type == "function" else None

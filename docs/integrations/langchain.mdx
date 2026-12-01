@@ -121,6 +121,8 @@ In Python, Lemma records a tool call from LangGraph’s `ToolNode` or LangChain�
 - A soft error, such as `{"error": "…"}` or `{"isError": true}`, in its content or artifact
 - `status="error"`, which `handle_tool_error` or `handle_validation_error` sets
 
+When a run fails while a model call is still open, as when it is cancelled or times out, that generation is closed as failed: it gets an end time, status `ERROR`, and the root error, and keeps its model and input. LangChain reports such a failure on the chain and not on the model call.
+
 Promote identity from configurable metadata/tag keys (`threadIdKey` / `thread_id_key`, `userIdKey` / `user_id_key`). Defaults also check `conversation_id`, `session_id`, and `resourceId`.
 
 Prompts, tool inputs, outputs, model output text, and error messages are always recorded. Redact secrets and sensitive user data before they reach the chain.

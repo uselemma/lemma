@@ -19,7 +19,7 @@ from .langchain_eviction import (
 from .langchain_span_filter import StoredRun, end_run_handle, store_run
 from .langchain_tool_result import tool_end_error
 from .payload import BeforeSend, lookup_id
-from .error_message import describe_error
+from .error_message import describe_error, fail_open_generations
 from .langsmith_parent import resolve_traceable_ghost
 from .model import pick_generation_model_identity, pick_model_identity
 from .reply_text import read_content_reply
@@ -661,6 +661,8 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
     — root input and any completed child spans — rather than silently
     dropped. A cancelled run is not marked as an error. ``flush()`` /
     ``shutdown()`` still finalize every remaining open trace immediately.
+    A model call still open when its failed run's trace is sent is closed
+    with the run's error.
     """
 
     name = "lemma"
@@ -931,12 +933,28 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
 
     def _finalize(self, owning_trace_id: str, stored: _StoredTrace) -> None:
         self._traces.pop(owning_trace_id, None)
-        self._forget_trace_runs(owning_trace_id)
         if stored.ended:
+            self._forget_trace_runs(owning_trace_id)
             return
         stored.ended = True
 
         ended_at = stored.latest_end or _now()
+        # LangChain reports a cancelled run on the chain but reports no end or
+        # error for the model call in flight. A filtered run holds its parent's
+        # handle, not its own.
+        fail_open_generations(
+            (
+                run.handle
+                for run in list(self._runs.values())
+                if run.owning_trace_id == owning_trace_id
+                and run.kind == "llm"
+                and not run.skipped
+                and run.handle is not None
+            ),
+            stored.root_error,
+            ended_at,
+        )
+        self._forget_trace_runs(owning_trace_id)
         started_at = stored.earliest_start or stored.opened_at or ended_at
         duration = _duration_ms(started_at, ended_at)
         if duration is not None:

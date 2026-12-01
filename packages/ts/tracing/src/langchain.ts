@@ -6,7 +6,7 @@ import {
   startBackgroundTrace,
   type TraceHandle,
 } from "./client";
-import { describeError } from "./error-message";
+import { describeError, failOpenGenerations } from "./error-message";
 import { ensureLangChainAsyncContext } from "./langchain-context";
 import { IdleTraceSweeper, type IdleTraceOptions } from "./langchain-eviction";
 import { scheduleMacrotask } from "./schedule";
@@ -925,10 +925,22 @@ export class LemmaLangChainCallbackHandler {
   private async finalizeTrace(owningTraceId: string, stored: StoredTrace) {
     // A caller can reuse a root runId (config.runId) before this trace's
     // delayed send runs; the newer trace then owns the key and its runs.
-    if (this.traces.get(owningTraceId) === stored) {
-      this.traces.delete(owningTraceId);
-      this.forgetTraceRuns(owningTraceId);
+    const ownsRuns = this.traces.get(owningTraceId) === stored;
+    if (ownsRuns) this.traces.delete(owningTraceId);
+    if (!stored.ended && ownsRuns) {
+      // LangChain can report a failed run on the chain while a model call
+      // still in flight has reported nothing.
+      failOpenGenerations(
+        [...this.runs.values()]
+          .filter(
+            (run) => run.owningTraceId === owningTraceId && run.kind === "llm",
+          )
+          .map((run) => run.handle),
+        stored.rootError,
+        stored.latestEnd ?? new Date(),
+      );
     }
+    if (ownsRuns) this.forgetTraceRuns(owningTraceId);
     if (stored.ended) return;
     stored.ended = true;
 

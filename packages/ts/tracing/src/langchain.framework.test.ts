@@ -10,7 +10,11 @@ import { BaseChatModel } from "@langchain/core/language_models/chat_models";
 import type { BaseMessage } from "@langchain/core/messages";
 import type { ChatResult } from "@langchain/core/outputs";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
-import { RunnableLambda, type RunnableConfig } from "@langchain/core/runnables";
+import {
+  RunnableLambda,
+  RunnableMap,
+  type RunnableConfig,
+} from "@langchain/core/runnables";
 import { END, MessagesAnnotation, START, StateGraph } from "@langchain/langgraph";
 import { createAgent } from "langchain";
 import { describe, expect, it, vi } from "vitest";
@@ -394,5 +398,45 @@ describe("langGraph through real LangGraph", () => {
     expect(
       trace.spans.some((span: { type: string }) => span.type === "generation"),
     ).toBe(true);
+  });
+
+  it("a run that fails with a model call in flight closes that call as failed", async () => {
+    const fetchMock = ingestFetchMock();
+    const h = handler(fetchMock);
+    const modelStarted = gate();
+    /** A model call that never returns. */
+    class StalledChatModel extends ScriptedChatModel {
+      async _generate(): Promise<ChatResult> {
+        modelStarted.open();
+        return new Promise<ChatResult>(() => {});
+      }
+    }
+    // One branch fails while the other branch's model call is still running.
+    const chain = RunnableMap.from({
+      answer: new StalledChatModel([]),
+      lookup: RunnableLambda.from(async () => {
+        await modelStarted.opened;
+        throw new Error("lookup failed");
+      }),
+    });
+
+    await expect(chain.invoke("hi", { callbacks: [h] })).rejects.toThrow(
+      "lookup failed",
+    );
+    await h.flush();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const trace = jsonBody(fetchMock.mock.calls[0]).trace;
+    expect(trace).toMatchObject({ status: "ERROR", error: "lookup failed" });
+    const generation = trace.spans.find(
+      (span: { type: string }) => span.type === "generation",
+    );
+    expect(generation).toMatchObject({
+      status: "ERROR",
+      error: "lookup failed",
+      input: [{ role: "user", content: "hi" }],
+    });
+    expect(generation.ended_at).toEqual(expect.any(String));
+    expect(generation).not.toHaveProperty("output");
   });
 });

@@ -117,3 +117,21 @@ function safeText(value: unknown): string {
 }
 
 const GENERIC_ERROR_NAME = "Error";
+
+/**
+ * Close model calls still open when their failed run's trace is sent. A call
+ * that never returned gets the run's error. Calls that already completed are
+ * left as they are, and so is every call when the run reported no error: a
+ * trace sent while its run is still in progress (a shutdown, the idle TTL)
+ * says nothing about how its open calls will end.
+ */
+export function failOpenGenerations(
+  handles: Iterable<
+    { failUnfinished(error: string, endedAt: Date): void } | undefined
+  >,
+  runError: string | undefined,
+  endedAt: Date,
+) {
+  if (!runError) return;
+  for (const handle of handles) handle?.failUnfinished(runError, endedAt);
+}

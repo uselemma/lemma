@@ -362,6 +362,22 @@ class SpanHandle:
             self.payload.update(span)
         self.trace._debug_span("span ended", self.payload)
 
+    def fail_unfinished(self, error: str, ended_at: datetime) -> None:
+        """Close this span as failed if it is still open.
+
+        A no-op once ended, so a completed span is never rewritten. The end is
+        never before the start.
+        """
+        if self.ended:
+            return
+        closed_at = max(ended_at, self.started_at)
+        self.end(
+            status="ERROR",
+            error=error,
+            ended_at=closed_at,
+            duration_ms=_duration_ms(self.started_at, closed_at),
+        )
+
     def fill_container_io(self, input_value: Any, output: Any, own_output: bool) -> None:
         """Fill input or output after end() when a child model call finishes later.
 

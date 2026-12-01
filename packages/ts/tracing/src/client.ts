@@ -586,6 +586,20 @@ export class SpanHandle {
   }
 
   /**
+   * Close this span as failed if it is still open. A no-op once ended, so a
+   * completed span is never rewritten. The end is never before the start.
+   */
+  failUnfinished(error: string, endedAt: Date) {
+    if (this.ended) return;
+    const startedMs = timestampMs(this.payload.started_at);
+    const closedAt =
+      startedMs != null && startedMs > endedAt.getTime()
+        ? new Date(startedMs)
+        : endedAt;
+    this.end({ status: "ERROR", error, endedAt: closedAt });
+  }
+
+  /**
    * Fill input or output after end() when a child model call finishes later.
    * Input is written only while this span still has none. Output is replaced
    * when the span did not carry its own output.
@@ -710,6 +724,8 @@ export class NoopSpanHandle {
   readonly id = "";
 
   end() {}
+
+  failUnfinished(_error: string, _endedAt: Date) {}
 
   ensureEndedAt(_endedAt: Date | string) {}
 
