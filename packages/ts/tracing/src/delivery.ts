@@ -32,8 +32,8 @@ export const INGEST_RETRY_MAX_DELAY_MS = 2_000;
 
 /**
  * What `ingest()` throws when Lemma rejects a trace with a non-2xx status.
- * A network error or timeout is thrown as it is, and is always worth
- * retrying.
+ * Any other failure, such as a network error or a timeout, is thrown
+ * unchanged.
  */
 export class IngestError extends Error {
   /** The HTTP status ingest answered with. */
@@ -56,7 +56,7 @@ export class IngestError extends Error {
 
 export function ingestFailureHint(
   status: number,
-  body = "",
+  body: string,
 ): string | undefined {
   switch (status) {
     case 400:
@@ -80,8 +80,8 @@ function responseDetail(body: string): string | undefined {
   try {
     const parsed: unknown = JSON.parse(body);
     const detail =
-      parsed !== null && typeof parsed === "object"
-        ? (parsed as { detail?: unknown }).detail
+      typeof parsed === "object" && parsed !== null && "detail" in parsed
+        ? parsed.detail
         : undefined;
     return typeof detail === "string" && detail ? detail : undefined;
   } catch {
@@ -205,11 +205,12 @@ async function sendOnce(
         ...pickResponseHeaders(response.headers),
         ...(hint ? { hint } : {}),
       });
+      const error = new IngestError(response.status, body);
       return {
         ok: false,
-        error: new IngestError(response.status, body),
+        error,
         reason: `ingest returned ${response.status}${hint ? ` (${hint})` : ""}`,
-        retryable: isRetryableIngestStatus(response.status),
+        retryable: error.retryable,
         retryAfterMs: parseRetryAfterMs(response.headers.get("retry-after")),
       };
     });

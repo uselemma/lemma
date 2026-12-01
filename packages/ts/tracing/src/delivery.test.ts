@@ -20,11 +20,11 @@ function respond(status: number, body = "", headers?: Record<string, string>) {
 
 describe("delivery", () => {
   it("maps ingest failure status codes to hints", () => {
-    expect(ingestFailureHint(401)).toContain("LEMMA_API_KEY");
-    expect(ingestFailureHint(403)).toContain("project_id");
-    expect(ingestFailureHint(429)).toContain("rate limit");
-    expect(ingestFailureHint(404)).toContain("baseUrl");
-    expect(ingestFailureHint(503)).toBeUndefined();
+    expect(ingestFailureHint(401, "")).toContain("LEMMA_API_KEY");
+    expect(ingestFailureHint(403, "")).toContain("project_id");
+    expect(ingestFailureHint(429, "")).toContain("rate limit");
+    expect(ingestFailureHint(404, "")).toContain("baseUrl");
+    expect(ingestFailureHint(503, "")).toBeUndefined();
   });
 
   it("retries timeouts, rate limits and server errors only", () => {

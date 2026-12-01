@@ -156,7 +156,7 @@ If the sandbox dies before a complete journal, apply whatever records arrived. E
   </Tab>
 </Tabs>
 
-`turn.end()` is **strict**: a 4xx/5xx from Lemma throws so you can retry the same payload. In TypeScript, the error is an `IngestError`, whose `retryable` says whether a retry can succeed. Automatic `lemma.trace()` delivery retries transient failures, then fails open with a warning.
+`turn.end()` is **strict**: a 4xx/5xx from Lemma throws so you can retry the same payload. In TypeScript, the error is an `IngestError`; retry only when its `retryable` is `true`. Automatic `lemma.trace()` delivery retries transient failures, then fails open with a warning.
 
 ## Helpers for each role
 

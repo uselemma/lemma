@@ -1103,7 +1103,10 @@ export class Lemma {
       ingestWarnings.push(
         `expected status ${EXPECTED_INGEST_SUCCESS_STATUS}, got ${response.status}`,
       );
-      const hint = ingestFailureHint(response.status);
+      const hint = ingestFailureHint(
+        response.status,
+        await response.text().catch(() => ""),
+      );
       if (hint) hints.push(hint);
     }
     if (!responseHeaders["cf-ray"]) {
