@@ -58,6 +58,22 @@ export async function callGraph(userMessage: string) {
 }
 ```
 
+### Cloudflare Workers and edge runtimes
+
+Workers and edge bundlers load LangGraph’s browser build, which doesn’t set up the AsyncLocalStorage LangChain uses to pass callbacks to calls inside a node. `langGraph()` sets it up when the runtime provides `AsyncLocalStorage`, so a node that calls `model.invoke(state.messages)` without `config` still records its generation. On Cloudflare Workers, enable the `nodejs_compat` compatibility flag in `wrangler.toml`:
+
+```toml
+compatibility_flags = ["nodejs_compat"]
+```
+
+Where `AsyncLocalStorage` isn’t available, pass the node’s `config` to each model or tool call, or the call is missing from the trace:
+
+```typescript
+.addNode("agent", async (state, config) => ({
+  messages: [await model.invoke(state.messages, config)],
+}))
+```
+
 ## Python
 
 Install the optional extra:
