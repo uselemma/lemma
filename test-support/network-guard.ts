@@ -10,7 +10,7 @@ export const TEST_LEMMA_BASE_URL = "http://127.0.0.1:9";
 
 const ADVICE =
   "Tests may only reach localhost: stub fetch, or give the client a local baseUrl.";
-const testOrigin = new URL(TEST_LEMMA_BASE_URL).origin;
+const testBase = new URL(TEST_LEMMA_BASE_URL);
 const blocked: string[] = [];
 
 /**
@@ -72,19 +72,25 @@ function fetchBlockedMessage(url: URL | undefined): string | undefined {
   if (!url || (url.protocol !== "http:" && url.protocol !== "https:")) {
     return undefined;
   }
-  if (url.origin === testOrigin) {
+  if (isTestBase(url.hostname, url.port)) {
     return `Blocked a request to the test base URL ${url.href} in test "${currentTest()}": a Lemma client sent it with neither a stubbed fetch nor a baseUrl of its own.`;
   }
   if (isLocalHost(url.hostname)) return undefined;
   return `Blocked a network request to ${url.href} in test "${currentTest()}". ${ADVICE}`;
 }
 
+type ConnectTarget = { host: string; port: unknown };
+
+function isTestBase(host: string, port: unknown): boolean {
+  return host === testBase.hostname && String(port) === testBase.port;
+}
+
 function connectBlockedMessage(
-  target: { host: string; port: unknown } | undefined,
+  target: ConnectTarget | undefined,
 ): string | undefined {
   if (!target) return undefined;
   const address = `${target.host}:${String(target.port)}`;
-  if (`http://${address}` === testOrigin) {
+  if (isTestBase(target.host, target.port)) {
     return `Blocked a connection to the test base URL ${TEST_LEMMA_BASE_URL} in test "${currentTest()}": a client sent it with neither a stubbed transport nor a baseUrl of its own.`;
   }
   if (isLocalHost(target.host)) return undefined;
@@ -101,9 +107,7 @@ function requestUrl(input: Parameters<typeof fetch>[0]): URL | undefined {
 }
 
 /** The host and port of a TCP connect; undefined for a Unix socket path. */
-function connectTarget(
-  args: unknown[],
-): { host: string; port: unknown } | undefined {
+function connectTarget(args: unknown[]): ConnectTarget | undefined {
   // net.connect() passes its normalized arguments as one array.
   const first = Array.isArray(args[0]) ? args[0][0] : args[0];
   if (first !== null && typeof first === "object") {
@@ -112,7 +116,8 @@ function connectTarget(
     if (options.path) return undefined;
     return { host: hostOrDefault(options.host), port: options.port };
   }
-  if (typeof first === "string" && !/^\d+$/.test(first)) return undefined;
+  // Node's own rule: a string that isn't a non-negative number is a path.
+  if (typeof first === "string" && !(Number(first) >= 0)) return undefined;
   return { host: hostOrDefault(args[1]), port: first };
 }
 
