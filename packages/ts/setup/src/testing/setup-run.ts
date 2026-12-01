@@ -8,6 +8,7 @@ import type { SetupEnvironment } from "../context.js";
 import { SetupError } from "../errors.js";
 import { cursorConfigPath } from "../mcp/paths.js";
 import { setupPaths } from "../setup-paths.js";
+import { shellWord } from "../shell.js";
 import { runStart, type StartOptions } from "../start.js";
 import { runWait, type WaitOptions } from "../wait.js";
 import { approved, MockApi, type MockApiOptions } from "./mock-api.js";
@@ -183,6 +184,11 @@ export async function rejection(
   );
   expect(error).toBeInstanceOf(SetupError);
   return error as SetupError;
+}
+
+/** The advice for an env file git tracks in `directory`. */
+export function untrackAdvice(directory: string, file = ".env"): string {
+  return `Add ${file} to .gitignore and run \`(cd ${shellWord(directory)} && git rm --cached ${file})\` so git stops tracking it, before the new key goes into it.`;
 }
 
 /** The line setup adds when an env file git tracks already holds a key. */
