@@ -8,7 +8,6 @@ import {
 import { describeError } from "./error-message";
 import { ensureLangChainAsyncContext } from "./langchain-context";
 import { IdleTraceSweeper, type IdleTraceOptions } from "./langchain-eviction";
-import { RunRegistry } from "./langchain-runs";
 import { scheduleMacrotask } from "./schedule";
 import { toolResultError } from "./tool-result";
 import { pickGenerationModelIdentity, pickModelIdentity } from "./model";
@@ -709,7 +708,7 @@ export class LemmaLangChainCallbackHandler {
    */
   readonly awaitHandlers = true;
   private lemma: Lemma | undefined;
-  private readonly runs = new RunRegistry<StoredRun>();
+  private readonly runs = new Map<RunId, StoredRun>();
   private readonly traces = new Map<string, StoredTrace>();
   private readonly pending = new Set<Promise<void>>();
   private readonly idleTraces: IdleTraceSweeper;
@@ -918,6 +917,12 @@ export class LemmaLangChainCallbackHandler {
     };
   }
 
+  private forgetTraceRuns(owningTraceId: string) {
+    for (const [runId, run] of this.runs) {
+      if (run.owningTraceId === owningTraceId) this.runs.delete(runId);
+    }
+  }
+
   private endStoredRun(
     run: StoredRun,
     options: Omit<SpanOptions, "id" | "name" | "type" | "startedAt">,
@@ -934,7 +939,7 @@ export class LemmaLangChainCallbackHandler {
     // delayed send runs; the newer trace then owns the key and its runs.
     if (this.traces.get(owningTraceId) === stored) {
       this.traces.delete(owningTraceId);
-      this.runs.forgetTrace(owningTraceId);
+      this.forgetTraceRuns(owningTraceId);
     }
     if (stored.ended) return;
     stored.ended = true;
@@ -1272,31 +1277,16 @@ export class LemmaLangChainCallbackHandler {
       }
     }
 
-    if (awaitingTools) {
-      // Keep the run stub so tool/follow-up generation callbacks can nest
-      // under this generation (whether or not this run owns the root trace).
-      this.runs.markAwaitingTools(runId);
+    if (awaitingTools && !run.ownsTrace) {
+      // Real LangChain never starts a run under an LLM run; hand-driven
+      // callback sequences that do still nest under this generation until
+      // the trace's root ends. An owned LLM doesn't wait: its trace finishes
+      // on this end callback.
       return;
     }
 
     this.runs.delete(runId);
-
-    if (run.ownsTrace) {
-      this.maybeFinalizeOwner(run);
-      return;
-    }
-
-    // Final answer generation under a deferred owned LLM — close that root.
-    this.finalizeDeferredOwner(run.owningTraceId);
-  }
-
-  private finalizeDeferredOwner(owningTraceId: string, rootError?: string) {
-    const deferred = this.runs.toolLoopOwner(owningTraceId);
-    if (!deferred) return;
-    const stored = this.storedTrace(deferred.owningTraceId);
-    if (stored && rootError) this.noteRootError(stored, rootError);
-    this.runs.delete(deferred.rootRunId);
-    this.maybeFinalizeOwner(deferred);
+    this.maybeFinalizeOwner(run);
   }
 
   handleLLMError(error: unknown, runId: RunId) {
@@ -1319,11 +1309,7 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    if (run.ownsTrace) {
-      this.maybeFinalizeOwner(run);
-      return;
-    }
-    this.finalizeDeferredOwner(run.owningTraceId, message);
+    this.maybeFinalizeOwner(run);
   }
 
   handleToolStart(
@@ -1431,11 +1417,7 @@ export class LemmaLangChainCallbackHandler {
     }
 
     this.runs.delete(runId);
-    if (run.ownsTrace) {
-      this.maybeFinalizeOwner(run);
-      return;
-    }
-    this.finalizeDeferredOwner(run.owningTraceId, message);
+    this.maybeFinalizeOwner(run);
   }
 
   handleRetrieverStart(
@@ -1533,15 +1515,9 @@ export class LemmaLangChainCallbackHandler {
   /**
    * Await delivery of every trace whose root run already ended. One handler
    * serves every concurrent run, so a trace whose root is still running stays
-   * open, as does an owned LLM's trace while a run nested under it is still
-   * running; `shutdown()` sends those.
+   * open; `shutdown()` sends those.
    */
   async flush(): Promise<void> {
-    // An owned LLM that ended with tool_calls has ended its root run; its
-    // trace stays open only while runs nested under it are still running.
-    for (const traceId of Array.from(this.traces.keys())) {
-      if (!this.runs.isRunning(traceId)) this.finalizeDeferredOwner(traceId);
-    }
     await Promise.all(this.pending);
   }
 

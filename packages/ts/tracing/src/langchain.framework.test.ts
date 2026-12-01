@@ -4,8 +4,11 @@
  */
 import { BaseCallbackHandler } from "@langchain/core/callbacks/base";
 import { awaitAllCallbacks } from "@langchain/core/callbacks/promises";
-import { HumanMessage } from "@langchain/core/messages";
+import { AIMessage, HumanMessage } from "@langchain/core/messages";
 import { tool } from "@langchain/core/tools";
+import { BaseChatModel } from "@langchain/core/language_models/chat_models";
+import type { BaseMessage } from "@langchain/core/messages";
+import type { ChatResult } from "@langchain/core/outputs";
 import { FakeListChatModel } from "@langchain/core/utils/testing";
 import { RunnableLambda, type RunnableConfig } from "@langchain/core/runnables";
 import { END, MessagesAnnotation, START, StateGraph } from "@langchain/langgraph";
@@ -21,6 +24,28 @@ import {
   settlesWithin,
 } from "../test-helpers";
 import { langChain, langGraph } from "./langchain";
+
+/** Replies with each scripted message in turn; tool binding is a no-op. */
+class ScriptedChatModel extends BaseChatModel {
+  private turn = 0;
+
+  constructor(private readonly replies: AIMessage[]) {
+    super({});
+  }
+
+  _llmType() {
+    return "scripted";
+  }
+
+  async _generate(_messages: BaseMessage[]): Promise<ChatResult> {
+    const message = this.replies[this.turn++];
+    return { generations: [{ text: String(message.content), message }] };
+  }
+
+  bindTools() {
+    return this;
+  }
+}
 
 function handler(
   fetchMock: ReturnType<typeof ingestFetchMock>,
@@ -82,6 +107,53 @@ describe("langChain through real LangChain", () => {
       thread_id: "thread-1",
       user_id: "user-1",
     });
+  });
+
+  it("records a createAgent tool loop as one trace with tools under the agent's tool node", async () => {
+    const fetchMock = ingestFetchMock();
+    const h = handler(fetchMock, { agentName: "support-agent" });
+    const ping = tool(async () => "pong", {
+      name: "ping",
+      description: "Return pong",
+      schema: z.object({}),
+    });
+    const agent = createAgent({
+      model: new ScriptedChatModel([
+        new AIMessage({
+          content: "",
+          tool_calls: [{ id: "call-1", name: "ping", args: {} }],
+        }),
+        new AIMessage("pong received"),
+      ]),
+      tools: [ping],
+    });
+
+    await agent.invoke(
+      { messages: [new HumanMessage("ping")] },
+      { callbacks: [h] },
+    );
+    await h.flush();
+
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const spans: {
+      id: string;
+      name: string;
+      type: string;
+      parent_id?: string;
+    }[] = jsonBody(fetchMock.mock.calls[0]).trace.spans;
+    const byId = new Map(spans.map((span) => [span.id, span]));
+    const shape = spans
+      .filter((span) => span.type !== "span")
+      .map((span) => [
+        span.type,
+        span.name,
+        span.parent_id ? byId.get(span.parent_id)?.name : undefined,
+      ]);
+    expect(shape).toEqual([
+      ["generation", "ScriptedChatModel", "model_request"],
+      ["tool", "DynamicStructuredTool", "tools"],
+      ["generation", "ScriptedChatModel", "model_request"],
+    ]);
   });
 
   it("nests a real tool.invoke under one parent chain root", async () => {
