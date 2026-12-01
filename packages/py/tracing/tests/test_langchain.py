@@ -1,5 +1,10 @@
+import copy
 import json
+import sys
 import threading
+from datetime import timedelta
+
+import pytest
 
 from helpers import PROJECT_ID, make_transport
 from uselemma_tracing import langchain, langgraph
@@ -1472,3 +1477,112 @@ def test_langchain_reads_lemma_base_url_when_no_base_url_is_given(monkeypatch):
     monkeypatch.setenv("LEMMA_BASE_URL", "https://dev.api.example.test")
     handler = langchain(api_key="key", project_id=PROJECT_ID)
     assert handler.lemma.base_url == "https://dev.api.example.test"
+
+
+def test_shared_handler_keeps_traces_whole_under_concurrent_callbacks():
+    calls, errors = [], []
+    handler = langchain(api_key="key", project_id=PROJECT_ID, transport=make_transport(calls))
+
+    def run_turns(worker):
+        for turn in range(50):
+            root, tool = f"root-{worker}-{turn}", f"tool-{worker}-{turn}"
+            try:
+                handler.on_chain_start({"name": "support-agent"}, "hi", run_id=root)
+                handler.on_tool_start(
+                    {"name": "lookup"}, "1843", run_id=tool, parent_run_id=root
+                )
+                handler.on_tool_end("shipped", run_id=tool)
+                handler.on_chain_end({"output": "ok"}, run_id=root)
+            except Exception as error:
+                errors.append(error)
+
+    # A thread switch every microsecond lands inside the handler's dict
+    # iterations, which the default 5 ms interval reaches only rarely.
+    switch_interval = sys.getswitchinterval()
+    sys.setswitchinterval(1e-6)
+    try:
+        workers = [
+            threading.Thread(target=run_turns, args=(n,), daemon=True) for n in range(8)
+        ]
+        for worker in workers:
+            worker.start()
+        for worker in workers:
+            worker.join(timeout=10)
+    finally:
+        sys.setswitchinterval(switch_interval)
+
+    assert not any(worker.is_alive() for worker in workers)
+    assert errors == []
+    assert len(calls) == 8 * 50
+    assert all(
+        [span["name"] for span in call["body"]["trace"]["spans"]] == ["lookup"]
+        for call in calls
+    )
+
+
+def test_deep_copies_of_the_handler_share_its_state():
+    handler = langchain(api_key="key", project_id=PROJECT_ID, transport=make_transport([]))
+
+    assert copy.deepcopy(handler) is handler
+    assert copy.copy(handler) is handler
+
+
+def test_a_callback_that_raises_still_delivers_the_traces_it_finished():
+    calls = []
+
+    def include_span(name):
+        if name == "boom":
+            raise ValueError("boom")
+        return True
+
+    handler = langchain(
+        api_key="key",
+        project_id=PROJECT_ID,
+        transport=make_transport(calls),
+        open_trace_ttl=timedelta(hours=2),
+        eviction_interval=timedelta(0),
+        include_span=include_span,
+    )
+    handler.on_chain_start({"name": "stale"}, "hi", run_id="stale")
+    handler.on_chain_start({"name": "live"}, "hi", run_id="live")
+    _age_idle_trace(handler, "stale", hours=3)
+
+    # The sweep finalizes the stale trace before ``include_span`` raises.
+    with pytest.raises(ValueError, match="boom"):
+        handler.on_chain_start({"name": "boom"}, "hi", run_id="c", parent_run_id="live")
+
+    assert [call["body"]["trace"]["name"] for call in calls] == ["stale"]
+
+
+def test_a_delivery_does_not_block_other_threads_callbacks():
+    sending, release = threading.Event(), threading.Event()
+
+    def transport(_url, _headers, _body):
+        sending.set()
+        release.wait(timeout=5)
+        return 201, "{}"
+
+    handler = langchain(api_key="key", project_id=PROJECT_ID, transport=transport)
+
+    def finish_a_trace():
+        handler.on_chain_start({"name": "first"}, "hi", run_id="first")
+        handler.on_chain_end({"output": "ok"}, run_id="first")
+
+    delivering = threading.Thread(target=finish_a_trace, daemon=True)
+    delivering.start()
+    assert sending.wait(timeout=5)
+    other = threading.Thread(
+        target=handler.on_chain_start,
+        args=({"name": "second"}, "hi"),
+        kwargs={"run_id": "second"},
+        daemon=True,
+    )
+    other.start()
+    other.join(timeout=2)
+    callback_finished_during_delivery = not other.is_alive()
+    release.set()
+    delivering.join(timeout=10)
+    other.join(timeout=10)
+
+    assert callback_finished_during_delivery
+    assert not delivering.is_alive() and not other.is_alive()
