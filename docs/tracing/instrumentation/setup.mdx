@@ -68,7 +68,7 @@ The prompt contains no key: Lemma creates the app’s ingest key when you approv
   <Step title="Let the agent finish">
     After you approve, the setup command saves the ingest key to `.env`, or to `.dev.vars` in a Cloudflare Workers app, and adds the Lemma Model Context Protocol (MCP) server to your coding agent’s MCP config, with no key. When setup doesn’t write the new key to `.env` or `.dev.vars`, for example because git tracks the file, setup saves the key to a private file under `~/.lemma/setup/`, and the agent gives you that file’s path: copy `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` wherever your app loads its environment, then delete the private file.
 
-    The agent may run in a cloud sandbox or remote virtual machine, such as a Claude Code cloud session or Codex cloud. The key that setup saves then stays in that environment. For your deployment and your own machine, create an ingest key for the project under **Developer → API keys** in your organization settings.
+    The agent may run in a cloud sandbox or remote virtual machine, such as a Claude Code cloud session or Codex cloud. A key that setup saves there exists only in that environment. For your deployment and your own machine, create an ingest key for the project under **Developer → API keys** in your organization settings.
 
     When the setup command can’t edit your coding agent’s MCP config, or your coding agent isn’t one that setup configures, it prints the `lemma` server for you to add. For Claude Code, add it the way the message says, either with its command or in `~/.claude.json`; both keep it in the project’s local scope. Never paste it into the committed `.mcp.json`. [Setup command and skill](/reference/setup-command) lists each file and step.
 

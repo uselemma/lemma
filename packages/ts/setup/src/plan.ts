@@ -28,9 +28,8 @@ import { detectRuntime, type Runtime } from "./runtime.js";
 import type { SetupPaths } from "./setup-paths.js";
 
 /**
- * Where each file setup writes goes, what it writes for the app, what else
- * would shadow it, and the remote environment the saved key stays in,
- * decided before the one-time exchange.
+ * Everything setup decides before the one-time exchange, since the approved
+ * key is returned once.
  */
 export type SetupPlan = {
   runtime: Runtime;
@@ -90,10 +89,7 @@ export async function plan(input: {
   };
 }
 
-/**
- * What setup will skip, keep, or save elsewhere, what would shadow the new
- * values, and where the saved key stays, said before approval.
- */
+/** Every line the plan says before approval, in print order. */
 export function plannedNotes(setupPlan: SetupPlan): string[] {
   return [
     plannedRemoteNote(setupPlan.remote),
