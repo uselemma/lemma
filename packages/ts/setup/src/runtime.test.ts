@@ -76,7 +76,7 @@ describe("the app's runtime", () => {
         notes: [CREATE_NOTE],
       });
       expect(deployStep(runtime, [...VARIABLES, "LEMMA_BASE_URL"])).toBe(
-        "To give the deployed Worker these values, run `npx wrangler secret put LEMMA_API_KEY`, `npx wrangler secret put LEMMA_PROJECT_ID`, and `npx wrangler secret put LEMMA_BASE_URL` in this directory, and enter each value when wrangler prompts for it. Each command deploys the change at once; with gradual deployments, use `npx wrangler versions secret put`, then deploy the version with `npx wrangler versions deploy`. For a named Wrangler environment, add `--env <name>` to each.",
+        "To give the deployed Worker these values, run `npx wrangler secret put LEMMA_API_KEY`, `npx wrangler secret put LEMMA_PROJECT_ID`, and `npx wrangler secret put LEMMA_BASE_URL` in this directory, and enter each value when wrangler prompts for it. Each command deploys the change at once; with gradual deployments, use `npx wrangler versions secret put`, then deploy the newest version with `npx wrangler versions deploy`. For a named Wrangler environment, add `--env <name>` to every command.",
       );
     },
   );
@@ -240,57 +240,60 @@ describe("the app's runtime", () => {
     ).resolves.toMatchObject({ envFile: ".dev.vars" });
   });
 
-  it("reads named environments from wrangler.jsonc, and none for .dev.vars or a Pages project", async () => {
-    const jsonc = await runtimeOf(
-      await appWith({
-        "wrangler.jsonc": '{ "env": { "staging": {}, }, }\n',
-        ".env": "OTHER=1\n",
-      }),
-    );
-    expect(jsonc.overriding).toEqual([
-      ENV_LOCAL,
+  it.each([
+    ["wrangler.toml", "[env.staging]\n"],
+    ["wrangler.jsonc", '{ "env": { "staging": {}, }, }\n'],
+  ])(
+    "checks the .env files of each environment %s names for a Worker on .env",
+    async (config, contents) => {
+      const runtime = await runtimeOf(
+        await appWith({ [config]: contents, ".env": "OTHER=1\n" }),
+      );
+      expect(runtime.overriding).toEqual([
+        ENV_LOCAL,
+        {
+          kind: "environment-file",
+          file: ".env.staging.local",
+          environment: "staging",
+        },
+        {
+          kind: "environment-file",
+          file: ".env.staging",
+          environment: "staging",
+        },
+      ]);
+    },
+  );
+
+  it.each([
+    [
+      "a Worker on .dev.vars",
       {
-        kind: "environment-file",
-        file: ".env.staging.local",
-        environment: "staging",
-      },
-      { kind: "environment-file", file: ".env.staging", environment: "staging" },
-    ]);
-    const devVars = await runtimeOf(
-      await appWith({
         "wrangler.toml": "[env.staging]\n",
         ".env": "OTHER=1\n",
         ".dev.vars": "OTHER=1\n",
-      }),
-    );
-    expect(devVars.overriding).toEqual([]);
-    const pages = await runtimeOf(
-      await appWith({
+      },
+      [],
+    ],
+    [
+      "a Pages project, whose dev server takes no --env",
+      {
         "wrangler.toml":
           'pages_build_output_dir = "dist"\n[env.preview]\n[env.production]\n',
         ".env": "OTHER=1\n",
-      }),
-    );
-    expect(pages.overriding).toEqual([ENV_LOCAL]);
-  });
-
-  it("checks each named environment's .env files for a Worker on .env", async () => {
-    const runtime = await runtimeOf(
-      await appWith({
-        "wrangler.toml": '[env.staging]\nname = "support-staging"\n',
-        ".env": "OTHER=1\n",
-      }),
-    );
-    expect(runtime.overriding).toEqual([
-      ENV_LOCAL,
-      {
-        kind: "environment-file",
-        file: ".env.staging.local",
-        environment: "staging",
+        ".dev.vars.preview": "OTHER=1\n",
       },
-      { kind: "environment-file", file: ".env.staging", environment: "staging" },
-    ]);
-  });
+      [ENV_LOCAL],
+    ],
+  ])(
+    "checks no environment's own file for %s",
+    async (_case, files, overriding) => {
+      const runtime = await runtimeOf(await appWith(files));
+      expect(runtime.overriding).toEqual(overriding);
+      expect(runtime.notes.join("\n")).not.toContain("for environment");
+    },
+  );
+
 
   it.each([
     ["wrangler.toml", 'pages_build_output_dir = "dist"\n'],

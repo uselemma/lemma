@@ -80,14 +80,14 @@ In a Cloudflare Workers app, one with `wrangler.json`, `wrangler.jsonc`, or `wra
 
 Not every app with a Wrangler config is a Worker: Next.js (including through OpenNext), SvelteKit, and Nuxt run their dev server in Node and load `.env` themselves, so setup keeps `.env` when one of their config files is beside a Wrangler config. Astro and React Router on Cloudflare run their dev server in the Workers runtime, so setup treats them as Workers.
 
-When setup writes `.dev.vars`, what this page says about `.env` applies to `.dev.vars`, including a tracked file and the key to revoke. Unlike `.env`, a tracked `.dev.vars` can’t hand its values to a gitignored file, since `wrangler dev` reads no `.env` file once `.dev.vars` exists: untrack it. Setup still adds the placeholders to `.env.example`.
+When setup writes `.dev.vars`, what this page says about `.env` applies to `.dev.vars`, including a tracked file and the key to revoke. Unlike `.env`, a tracked `.dev.vars` can’t hand its values to a gitignored file, since `wrangler dev` loads no `.env` file into the Worker once `.dev.vars` exists: untrack it. Setup still adds the placeholders to `.env.example`.
 
 For a Worker, `start` and `wait` check only what wrangler loads ahead of or in place of the file setup writes:
 
 - **`.env.local`**: when setup writes `.env`, as in the list above
-- **The environment**: when setup writes `.env` and the Wrangler config declares `secrets` or `CLOUDFLARE_INCLUDE_PROCESS_ENV` is `true`, in the shell or the app’s `.env` or `.env.local`. Otherwise wrangler doesn’t read it
+- **The environment**: when setup writes `.env` and the Wrangler config declares `secrets`, or `CLOUDFLARE_INCLUDE_PROCESS_ENV=true` is set in the shell or the app’s `.env` or `.env.local`. Otherwise wrangler doesn’t pass it to the Worker
 - **`.env.<environment>` and `.env.<environment>.local`**: when setup writes `.env`, for each environment the Wrangler config names, outside a Pages project. With `--env <environment>` or `CLOUDFLARE_ENV`, wrangler loads them ahead of `.env`
-- **`.dev.vars.<environment>`**: wrangler loads it in place of the file setup writes for that environment, so `start` and `wait` warn whenever one exists and say to add the variables to it too
+- **`.dev.vars.<environment>`**: outside a Pages project, wrangler loads it in place of the file setup writes for that environment, so `start` and `wait` warn whenever one exists and say to add the variables to it too
 
 When a Worker’s Wrangler config declares `secrets`, `start` and `wait` warn to add the variables setup writes to `secrets.required`, since wrangler then loads them from the file only when `secrets.required` lists them.
 

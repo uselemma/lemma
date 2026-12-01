@@ -58,6 +58,11 @@ const DOTENV: Runtime = {
   notes: [],
 };
 
+/** How a Worker's dev server is told to use the environment `name`. */
+export function environmentSelector(name: string): string {
+  return `for environment ${name} (\`--env ${name}\` or \`CLOUDFLARE_ENV=${name}\`)`;
+}
+
 const DEV_SERVER =
   "the Worker's dev server (`wrangler dev`, `wrangler pages dev`, or the Cloudflare Vite plugin)";
 
@@ -139,16 +144,18 @@ function shellSource(
  * A Worker's local file, what wins over it, and the notes that say which
  * file setup uses. The dev server reads `.dev.vars` when it exists, and the
  * `.env` files otherwise, unless `CLOUDFLARE_LOAD_DEV_VARS_FROM_DOT_ENV` is
- * false. With `.dev.vars` nothing wins over it: wrangler reads no `.env`
- * file and never the shell. Setup creates `.dev.vars` only when there's no
- * `.env` file to keep reaching the Worker.
+ * false. With `.dev.vars` nothing wins over it: wrangler loads no `.env`
+ * file into the Worker and never the shell. Setup creates `.dev.vars` only
+ * when there's no `.env` file to keep reaching the Worker. `environments`
+ * are the ones the dev server can select.
  */
 function workerLocalFile(input: {
   names: ReadonlySet<string>;
   config: WranglerConfig;
   switches: WranglerSwitches;
+  environments: readonly string[];
 }): Pick<Runtime, "envFile" | "overriding" | "notes"> {
-  const { names, config, switches } = input;
+  const { names, config, switches, environments } = input;
   if (names.has(".dev.vars")) {
     return {
       envFile: ".dev.vars",
@@ -181,8 +188,7 @@ function workerLocalFile(input: {
     overriding: [
       { kind: "file", file: ".env.local" },
       ...shellSource(config, switches),
-      // `wrangler pages dev` takes no `--env`, so it reads no such file.
-      ...(config.pages ? [] : config.environments).flatMap((environment) =>
+      ...environments.flatMap((environment) =>
         [`.env.${environment}.local`, `.env.${environment}`].map(
           (file): OverridingSource => ({
             kind: "environment-file",
@@ -231,24 +237,27 @@ function devVarsEnvironments(names: ReadonlySet<string>) {
 
 /**
  * The warnings about what keeps the `variables` setup writes to `envFile`
- * from a Worker: an undeclared secret, and an environment's own file.
+ * from a Worker: an undeclared secret, and an environment's own file, when
+ * the dev server can select environments.
  */
 function workerWarnings(input: {
   names: ReadonlySet<string>;
   config: WranglerConfig;
   envFile: Runtime["envFile"];
   variables: readonly string[];
+  selectsEnvironments: boolean;
 }): string[] {
-  const { names, config, envFile, variables } = input;
+  const { names, config, envFile, variables, selectsEnvironments } = input;
   const notes: string[] = [];
   if (config.declaresSecrets) {
     notes.push(
       `Warning: the Wrangler config declares secrets, so wrangler loads ${listed(variables)} from ${envFile} only when \`secrets.required\` lists them. Add them to it.`,
     );
   }
-  for (const { name, environment } of devVarsEnvironments(names)) {
+  const files = selectsEnvironments ? devVarsEnvironments(names) : [];
+  for (const { name, environment } of files) {
     notes.push(
-      `Warning: for environment ${environment} (\`--env ${environment}\` or \`CLOUDFLARE_ENV=${environment}\`), wrangler loads ${name} in place of ${envFile}, so the Worker would not see the new values there. Add ${listed(variables)} to ${name} too.`,
+      `Warning: ${environmentSelector(environment)}, wrangler loads ${name} in place of ${envFile}, so the Worker would not see the new values there. Add ${listed(variables)} to ${name} too.`,
     );
   }
   return notes;
@@ -321,10 +330,14 @@ export async function detectRuntime(input: {
   if (OWN_DEV_SERVER.some((name) => names.has(name))) {
     return { ...DOTENV, secretCommand, notes: varsWarning };
   }
+  // `wrangler pages dev` takes no `--env`, so a Pages project reads no
+  // environment's own file.
+  const selectsEnvironments = !config.pages;
   const { envFile, overriding, notes } = workerLocalFile({
     names,
     config,
     switches: await wranglerSwitches(appDir, names, env),
+    environments: selectsEnvironments ? config.environments : [],
   });
   return {
     envFile,
@@ -332,7 +345,13 @@ export async function detectRuntime(input: {
     secretCommand,
     notes: [
       ...notes,
-      ...workerWarnings({ names, config, envFile, variables }),
+      ...workerWarnings({
+        names,
+        config,
+        envFile,
+        variables,
+        selectsEnvironments,
+      }),
       ...varsWarning,
     ],
   };
@@ -353,5 +372,5 @@ export function deployStep(
   const prompt = `in this directory, and enter each value when wrangler prompts for it`;
   return secretCommand === "wrangler pages secret put"
     ? `To give the Pages project these values, run ${commands} ${prompt}. They reach deployments made after you set them, so redeploy; add \`--env preview\` for preview deployments.`
-    : `To give the deployed Worker these values, run ${commands} ${prompt}. Each command deploys the change at once; with gradual deployments, use \`npx wrangler versions secret put\`, then deploy the version with \`npx wrangler versions deploy\`. For a named Wrangler environment, add \`--env <name>\` to each.`;
+    : `To give the deployed Worker these values, run ${commands} ${prompt}. Each command deploys the change at once; with gradual deployments, use \`npx wrangler versions secret put\`, then deploy the newest version with \`npx wrangler versions deploy\`. For a named Wrangler environment, add \`--env <name>\` to every command.`;
 }
