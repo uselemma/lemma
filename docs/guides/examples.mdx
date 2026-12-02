@@ -39,6 +39,12 @@ Pass the framework adapter (callback, processor, exporter, or telemetry helper).
 | LangChain | [`examples/python/langchain`](https://github.com/uselemma/lemma/tree/main/examples/python/langchain) |
 | LangGraph | [`examples/python/langgraph`](https://github.com/uselemma/lemma/tree/main/examples/python/langgraph) |
 
+### Go
+
+| Stack | Directory |
+| --- | --- |
+| No framework | [`examples/go/direct-sdk`](https://github.com/uselemma/lemma/tree/main/examples/go/direct-sdk) |
+
 Vercel AI SDK and Mastra are TypeScript-only.
 
 ## Run an example
@@ -58,7 +64,13 @@ uv run --project examples/python/direct-sdk python examples/python/direct-sdk/ma
   "How do I instrument a Python agent with Lemma?"
 ```
 
-To chat with an example over several turns, start it without a question, as [Interactive prompt](https://github.com/uselemma/lemma/blob/main/examples/README.md#interactive-prompt) shows. Each turn is its own root trace; turns in the same session share `threadId` / `thread_id`. See [Instrumenting multi-turn agents](/guides/instrumenting-multi-turn-agents).
+Go, with Go 1.21 or later:
+
+```bash
+go -C examples/go/direct-sdk run . "How do I instrument a Go agent with Lemma?"
+```
+
+To chat with an example over several turns, start it without a question, as [Interactive prompt](https://github.com/uselemma/lemma/blob/main/examples/README.md#interactive-prompt) shows. Each turn is its own root trace; turns in the same session share `threadId` / `thread_id` / `ThreadID`. See [Instrumenting multi-turn agents](/guides/instrumenting-multi-turn-agents).
 
 ## What a ready trace looks like
 

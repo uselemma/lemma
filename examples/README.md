@@ -56,13 +56,25 @@ uv run --project examples/python/direct-sdk python examples/python/direct-sdk/ma
   "How do I instrument a Python agent with Lemma?"
 ```
 
+## Go
+
+| Folder | When to use | Lemma wiring |
+| --- | --- | --- |
+| [`go/direct-sdk`](go/direct-sdk) | A Go service | `client.StartTrace()` + `StartTool` / `StartGeneration` |
+
+```bash
+go -C examples/go/direct-sdk run . "How do I instrument a Go agent with Lemma?"
+```
+
+The Go example needs Go 1.21 or later and no `pnpm install` or `uv sync`.
+
 ## Agent contract
 
 Every example is `lemma-docs-agent`:
 
 - Tools: `list_docs` (fetches `https://docs.uselemma.ai/llms.txt`) and `read_doc` (fetches a `.md` docs page)
 - Model: `gpt-4o-mini` via `OPENAI_API_KEY`
-- One root trace per user turn, shared `threadId` / `thread_id` for the REPL session
+- One root trace per user turn, shared `threadId` / `thread_id` / `ThreadID` for the REPL session
 
 ```text
 lemma-docs-agent
