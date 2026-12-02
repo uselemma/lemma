@@ -61,7 +61,7 @@ those words first, every time.
    print, echo, or write a key or token into any file, tracked or not, and
    never ask the user to paste one into this conversation. A placeholder line
    such as `LEMMA_MCP_API_KEY=` in an env example is fine. If Lemma refuses
-   the connection, see [When Lemma refuses the connection](#when-lemma-refuses-the-connection).
+   a call or the connection, follow [When Lemma refuses a call](../lemma-mcp/references/refusals.md).
 6. **Never write the agent understanding, and never call
    `regenerate_project_artifacts`.** Lemma writes the understanding itself.
    Regenerating starts Lemma's own learning run, which costs real time and
@@ -125,7 +125,7 @@ its traces to a different project from the one the user wants described.
 
 If a Lemma tool returns a `401` or an error with a `code` such as
 `api_key_scope_denied`, or the `lemma` server won't connect, stop: upload
-nothing, and follow [When Lemma refuses a call](https://github.com/uselemma/lemma/blob/main/skills/lemma-mcp/references/refusals.md). For this skill,
+nothing, and follow [When Lemma refuses a call](../lemma-mcp/references/refusals.md). For this skill,
 uploading or deleting an artifact needs an **Admin** key when the server sends
 a key. Run you again once the user says it's fixed.
 
