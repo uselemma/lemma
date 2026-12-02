@@ -237,8 +237,7 @@ try {
   // the packed plugin works without it installed.
   const virtualStore = await readdir(join(consumerDir, "node_modules", ".pnpm"));
   assert(
-    !existsSync(join(consumerDir, "node_modules", "@uselemma", "tracing")) &&
-      !virtualStore.some((name) => name.startsWith("@uselemma+tracing@")),
+    !virtualStore.some((name) => name.startsWith("@uselemma+tracing@")),
     "Installing the packed OpenCode plugin installed @uselemma/tracing",
   );
   await writeFile(

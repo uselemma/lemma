@@ -29,10 +29,7 @@ describe("Hermes package layout", () => {
 
   it("bundles @uselemma/tracing instead of installing it", async () => {
     await expect(
-      unbundledDependency(pluginRoot, "@uselemma/tracing", [
-        "hermes-plugin/lemma/runtime/flush.mjs",
-        "scripts/setup.mjs",
-      ]),
+      unbundledDependency(pluginRoot, "@uselemma/tracing"),
     ).resolves.toEqual({ manifestFields: [], importingFiles: [] });
   });
 

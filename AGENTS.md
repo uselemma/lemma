@@ -25,4 +25,4 @@ Version fields:
 
 A merge that leaves published package versions unchanged does not publish to npm or PyPI. Skill version bumps are for traceability only. Do not land shippable SDK, plugin, or skill changes without a SemVer bump.
 
-`@uselemma/opencode`, `@uselemma/hermes` and `@uselemma/openclaw` bundle `@uselemma/tracing` and list it only in `devDependencies`, so they install whether or not npm has the tracing version they were built from. `@uselemma/pi` loads `@uselemma/tracing` at runtime from its `dependencies`: a Pi release whose range needs a new tracing version doesn't install until that version is on npm.
+`@uselemma/opencode`, `@uselemma/hermes`, and `@uselemma/openclaw` bundle `@uselemma/tracing` and list it only in `devDependencies`, so they install whether or not npm has the tracing version they were built from. `@uselemma/pi` loads `@uselemma/tracing` at runtime from its `dependencies`: a Pi release whose range needs a new tracing version doesn't install until that version is on npm. Each plugin's layout test checks which of the two it is.

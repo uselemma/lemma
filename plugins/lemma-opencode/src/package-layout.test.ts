@@ -39,7 +39,6 @@ describe("OpenCode package layout", () => {
       unbundledDependency(
         fileURLToPath(new URL("..", import.meta.url)),
         "@uselemma/tracing",
-        ["runtime/lemma.mjs", "scripts/setup.mjs"],
       ),
     ).resolves.toEqual({ manifestFields: [], importingFiles: [] });
   });
