@@ -6,6 +6,8 @@ on:
       - ".github/workflows/setup-command.yml"
       - "test-support/**"
       - "packages/ts/setup/**"
+      - "skills/lemma-setup/SKILL.md"
+      - "docs/reference/setup-command.mdx"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
   push:
@@ -15,6 +17,8 @@ on:
       - ".github/workflows/setup-command.yml"
       - "test-support/**"
       - "packages/ts/setup/**"
+      - "skills/lemma-setup/SKILL.md"
+      - "docs/reference/setup-command.mdx"
       - "pnpm-lock.yaml"
       - "pnpm-workspace.yaml"
 
