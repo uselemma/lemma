@@ -123,26 +123,11 @@ its traces to a different project from the one the user wants described.
 
 ## When Lemma refuses the connection
 
-A refusal is the user's to fix, never a thing to work around. Stop: upload
-nothing, offer nothing, tell the user what happened and how to fix it, and
-don't retry until they say it's fixed. Don't ask them to paste a key to you,
-and don't read it back out of a file or the environment to check it. A refused
-tool call comes back as an error with a `detail` and a `code`; read both.
-
-- **`401`**: the `lemma` server isn't signed in, its sign-in ended, or the key
-  it sends is missing, expired, or revoked. Without a key in its config, the
-  user signs in again with their harness's sign-in for that server, such as
-  `claude mcp login lemma` or `/mcp` in Claude Code, or `codex mcp login
-  lemma`. With a key, they replace it wherever the server gets it, its
-  `Authorization` header or `LEMMA_MCP_API_KEY` when the header refers to that
-  variable, with a new **Admin** key from **Developer → API keys**.
-- **`api_key_scope_denied`**: the server sends a key whose scope doesn't allow
-  the call; uploading or deleting an artifact needs an **Admin** key. A key
-  with the default **Ingest** scope can't connect at all.
-
-Then run you again. The full list of refusals, including role refusals for
-signed-in users, is in `lemma-mcp`'s
-[When Lemma refuses a call](../lemma-mcp/references/refusals.md).
+If a Lemma tool returns a `401` or an error with a `code` such as
+`api_key_scope_denied`, or the `lemma` server won't connect, stop: upload
+nothing, and follow [When Lemma refuses a call](https://github.com/uselemma/lemma/blob/main/skills/lemma-mcp/references/refusals.md). For this skill,
+uploading or deleting an artifact needs an **Admin** key when the server sends
+a key. Run you again once the user says it's fixed.
 
 ## When this is not the right skill
 

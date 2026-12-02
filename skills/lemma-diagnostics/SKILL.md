@@ -8,7 +8,7 @@ description: >-
   high-quality traces guide. Do not use for first-time setup or missing
   delivery — that is lemma-tracing.
 metadata:
-  version: 1.0.2
+  version: 1.0.3
 ---
 
 # Lemma Diagnostics
@@ -92,4 +92,5 @@ Unrecognized harnesses get an honest gap report and a manual-SDK plan.
 
 If a code change is required, stop and point at `lemma-tracing`. If MCP is
 disconnected or credentials are missing, say so and do not invent a
-dashboard result.
+dashboard result. If a Lemma tool refuses the call, follow
+[When Lemma refuses a call](https://github.com/uselemma/lemma/blob/main/skills/lemma-mcp/references/refusals.md).

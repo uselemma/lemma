@@ -12,7 +12,7 @@ description: >-
   issues (that is lemma-mcp) or for fixing missing telemetry (that is
   lemma-tracing and lemma-diagnostics).
 metadata:
-  version: 1.0.2
+  version: 1.0.3
 ---
 
 # Lemma Analytics
@@ -80,7 +80,9 @@ When the docs and the catalog disagree, trust the catalog.
 
 Prefer the Lemma MCP. Lemma setup connects it to your coding agent as the
 `lemma` server, and the analytics tools above are among its tools: call the
-tool with `project_id` plus its arguments.
+tool with `project_id` plus its arguments. If a Lemma tool refuses the call
+or the server won't connect, follow
+[When Lemma refuses a call](https://github.com/uselemma/lemma/blob/main/skills/lemma-mcp/references/refusals.md).
 
 Without the MCP, use REST against `https://api.uselemma.ai` with
 `Authorization: Bearer $LEMMA_READ_API_KEY`, an organization API key with read
