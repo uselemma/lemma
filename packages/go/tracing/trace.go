@@ -276,16 +276,23 @@ func (t *Trace) End(end TraceEnd) (err error) {
 			err = fmt.Errorf("lemma: dropped trace %s: %v", t.id, recovered)
 		}
 	}()
-	// The caller's code (MarshalJSON, Error) and the clock run before the
-	// lock, as everywhere else in this package. Only the first End uses them.
-	endedAt := end.EndedAt
-	if endedAt.IsZero() {
-		endedAt = t.client.now()
-	}
-	attempt, body, send := t.beginEnd(snapshot(end.Output), failureMessage(end.Error), endedAt)
-	if !send {
+	attempt, action, body := t.beginEnd()
+	if action == actionAwait {
 		<-attempt.done
 		return attempt.err
+	}
+	if action == actionSeal {
+		// Only the End that claimed the seal runs the caller's code
+		// (MarshalJSON, Error) and reads the clock, and it does so outside
+		// the lock, as everywhere else in this package.
+		endedAt := end.EndedAt
+		if endedAt.IsZero() {
+			endedAt = t.client.now()
+		}
+		if body, err = t.seal(snapshot(end.Output), failureMessage(end.Error), endedAt); err != nil {
+			t.finishAttempt(attempt, eventUnbuildable, err)
+			return err
+		}
 	}
 	err = t.deliverRecovered(body)
 	event := eventSent
@@ -296,32 +303,28 @@ func (t *Trace) End(end TraceEnd) (err error) {
 	return err
 }
 
-// beginEnd applies an End to the delivery state. A first End seals the trace
-// and builds its request in the same step, so no child can be added after
-// the trace stops accepting them. It returns the attempt End concerns, and
-// either the request to send or send=false to await that attempt.
-func (t *Trace) beginEnd(output rawJSON, failure string, endedAt time.Time) (attempt *sendAttempt, body []byte, send bool) {
+// beginEnd applies an End to the delivery state. Leaving unsent closes the
+// trace to new children at once, even before the seal runs. For a seal or a
+// resend it starts a new attempt; a resend gets the stored request.
+func (t *Trace) beginEnd() (*sendAttempt, endAction, []byte) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	step := deliveryTransition(t.delivery, eventEnd)
 	t.delivery = step.next
-	switch step.action {
-	case actionSeal:
+	if step.action == actionSeal || step.action == actionResend {
 		t.attempt = &sendAttempt{done: make(chan struct{})}
-		built, err := t.sealLocked(output, failure, endedAt)
-		if err != nil {
-			t.delivery = deliveryTransition(t.delivery, eventUnbuildable).next
-			t.attempt.err = err
-			close(t.attempt.done)
-			return t.attempt, nil, false
-		}
-		t.body = built
-		return t.attempt, t.body, true
-	case actionResend:
-		t.attempt = &sendAttempt{done: make(chan struct{})}
-		return t.attempt, t.body, true
 	}
-	return t.attempt, nil, false
+	return t.attempt, step.action, t.body
+}
+
+// seal applies the first End's values, closes children still open, and
+// builds and stores the request every send of this trace uses.
+func (t *Trace) seal(output rawJSON, failure string, endedAt time.Time) ([]byte, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	body, err := t.sealLocked(output, failure, endedAt)
+	t.body = body
+	return body, err
 }
 
 // finishAttempt records how a send ended and releases its waiters.

@@ -124,6 +124,27 @@ func TestEndRunsCallerCodeOutsideTheTraceLock(t *testing.T) {
 	}
 }
 
+// countsMarshals counts how often End serializes it.
+type countsMarshals struct{ calls *atomic.Int32 }
+
+func (v countsMarshals) MarshalJSON() ([]byte, error) {
+	v.calls.Add(1)
+	return []byte(`"answer"`), nil
+}
+
+func TestOnlyTheFirstEndRunsCallerCode(t *testing.T) {
+	fake := newIngest(t, http.StatusServiceUnavailable, http.StatusServiceUnavailable, http.StatusServiceUnavailable)
+	client, _ := newTestClient(t, fake)
+	_, trace := client.StartTrace(context.Background(), TraceOptions{Name: "agent"})
+	var calls atomic.Int32
+	for i := 0; i < 3; i++ { // a failed send, its resend, then an End on a delivered trace
+		_ = trace.End(TraceEnd{Output: countsMarshals{&calls}})
+	}
+	if got := calls.Load(); got != 1 {
+		t.Errorf("the output was serialized %d times; only the first End may run caller code", got)
+	}
+}
+
 func TestDeliveryTransitions(t *testing.T) {
 	legal := []struct {
 		state  deliveryState
