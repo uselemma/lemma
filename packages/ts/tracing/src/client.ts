@@ -588,6 +588,8 @@ export class SpanHandle {
   /**
    * Close this span as failed if it is still open. A no-op once ended, so a
    * completed span is never rewritten. The end is never before the start.
+   *
+   * @internal
    */
   failUnfinished(error: string, endedAt: Date) {
     if (this.ended) return;
@@ -725,6 +727,7 @@ export class NoopSpanHandle {
 
   end() {}
 
+  /** @internal */
   failUnfinished(_error: string, _endedAt: Date) {}
 
   ensureEndedAt(_endedAt: Date | string) {}
@@ -789,7 +792,11 @@ export class TraceContext {
     this.changed();
   }
 
-  /** Whether the root output was set through options or `output()`. */
+  /**
+   * Whether the root output was set through options or `output()`.
+   *
+   * @internal
+   */
   get hasOutput(): boolean {
     return this.rootOutput !== undefined;
   }
