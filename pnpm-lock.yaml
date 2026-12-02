@@ -317,14 +317,13 @@ importers:
         version: 3.2.4(@types/debug@4.1.13)(@types/node@22.19.11)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0)
 
   plugins/lemma-hermes:
-    dependencies:
-      '@uselemma/tracing':
-        specifier: workspace:^
-        version: link:../../packages/ts/tracing
     devDependencies:
       '@types/node':
         specifier: ^22.18.8
         version: 22.19.11
+      '@uselemma/tracing':
+        specifier: workspace:^
+        version: link:../../packages/ts/tracing
       esbuild:
         specifier: ^0.25.11
         version: 0.25.12
@@ -336,14 +335,13 @@ importers:
         version: 3.2.4(@types/debug@4.1.13)(@types/node@22.19.11)(jiti@2.7.0)(tsx@4.23.12)(yaml@2.9.0)
 
   plugins/lemma-openclaw:
-    dependencies:
-      '@uselemma/tracing':
-        specifier: workspace:^
-        version: link:../../packages/ts/tracing
     devDependencies:
       '@types/node':
         specifier: ^22.18.8
         version: 22.19.11
+      '@uselemma/tracing':
+        specifier: workspace:^
+        version: link:../../packages/ts/tracing
       esbuild:
         specifier: ^0.25.11
         version: 0.25.12
@@ -359,9 +357,6 @@ importers:
       '@opencode-ai/plugin':
         specifier: 1.18.19
         version: 1.18.19
-      '@uselemma/tracing':
-        specifier: workspace:^
-        version: link:../../packages/ts/tracing
     devDependencies:
       '@opencode-ai/sdk':
         specifier: 1.18.19
@@ -369,6 +364,9 @@ importers:
       '@types/node':
         specifier: ^22.18.8
         version: 22.19.11
+      '@uselemma/tracing':
+        specifier: workspace:^
+        version: link:../../packages/ts/tracing
       esbuild:
         specifier: ^0.25.11
         version: 0.25.12

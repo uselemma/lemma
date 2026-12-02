@@ -1,6 +1,9 @@
 import { access, readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
+
+import { unbundledDependency } from "../../../test-support/bundled-dependency.js";
 
 describe("OpenCode package layout", () => {
   it("ships self-contained plugin and setup bundles", async () => {
@@ -29,6 +32,16 @@ describe("OpenCode package layout", () => {
       access(new URL("../build.mjs", import.meta.url)),
       access(new URL("../README.md", import.meta.url)),
     ]);
+  });
+
+  it("bundles @uselemma/tracing instead of installing it", async () => {
+    await expect(
+      unbundledDependency(
+        fileURLToPath(new URL("..", import.meta.url)),
+        "@uselemma/tracing",
+        ["runtime/lemma.mjs", "scripts/setup.mjs"],
+      ),
+    ).resolves.toEqual({ manifestFields: [], importingFiles: [] });
   });
 
   it("loads the self-contained ESM plugin bundle", async () => {
