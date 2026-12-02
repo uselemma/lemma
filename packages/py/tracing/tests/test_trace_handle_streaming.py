@@ -4,7 +4,9 @@ trace can't be used for one."""
 from __future__ import annotations
 
 import asyncio
+import importlib.util
 import logging
+from pathlib import Path
 
 import pytest
 
@@ -12,8 +14,12 @@ from uselemma_tracing import Lemma, TraceHandle
 
 from helpers import PROJECT_ID, make_transport
 
+EXAMPLE = Path(__file__).resolve().parents[1] / "examples" / "streaming_trace_handle.py"
+_spec = importlib.util.spec_from_file_location("streaming_trace_handle", EXAMPLE)
+example = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(example)
+
 CHUNKS = ["Hel", "lo"]
-logger = logging.getLogger(__name__)
 
 
 def lemma_with(calls) -> Lemma:
@@ -28,32 +34,11 @@ async def model_stream(*, fail: bool = False):
         raise RuntimeError("provider failed")
 
 
-async def stream_answer(lemma: Lemma, user_message: str, *, fail: bool = False):
-    """The pattern the docs and the lemma-tracing skill show."""
-    trace = TraceHandle(
-        lemma,
-        name="support-agent",
-        input=user_message,
-        thread_id="thread-1",
-        user_id="user-1",
+def stream_answer(lemma: Lemma, user_message: str, *, fail: bool = False):
+    """The documented pattern, from examples/streaming_trace_handle.py."""
+    return example.stream_answer(
+        lemma, model_stream(fail=fail), user_message, "thread-1", "user-1"
     )
-    generation = trace.start_generation(name="answer", input=user_message)
-    parts = []
-    try:
-        async for chunk in model_stream(fail=fail):
-            parts.append(chunk)
-            yield chunk
-    except Exception as exc:
-        trace.fail(exc)
-        raise
-    finally:
-        answer = "".join(parts)
-        generation.end(output=answer)
-        trace.output(answer)
-        try:
-            await asyncio.to_thread(trace.end)
-        except Exception:
-            logger.warning("Lemma trace not sent", exc_info=True)
 
 
 def sent(calls):
@@ -115,7 +100,7 @@ async def test_a_failed_send_does_not_break_the_stream(caplog):
 
     lemma = Lemma(api_key="key", project_id=PROJECT_ID, transport=unavailable)
 
-    with caplog.at_level(logging.WARNING, logger=__name__):
+    with caplog.at_level(logging.WARNING, logger=example.logger.name):
         received = "".join([chunk async for chunk in stream_answer(lemma, "hi")])
 
     assert received == "Hello"

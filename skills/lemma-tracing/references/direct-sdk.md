@@ -200,6 +200,8 @@ async def stream_answer(user_message: str, thread_id: str, user_id: str):
             logger.warning("Lemma trace not sent", exc_info=True)
 ```
 
+The SDK's tests run the same pattern from [`examples/streaming_trace_handle.py`](https://github.com/uselemma/lemma/blob/main/packages/py/tracing/examples/streaming_trace_handle.py).
+
 - End the trace in `finally`, so a stream that fails or that the client stops reading is still sent, with what was streamed so far as its output. When the server cancels the request instead, as some frameworks do on a client disconnect, the send is best effort.
 - Unlike a callback trace, `trace.end()` sends once with no retry and raises when the send fails. Catch and log it: a Lemma outage must not break the user's stream.
 - The send runs before the response closes, so while Lemma is slow it can hold the end of the response for up to the 10-second send timeout.
