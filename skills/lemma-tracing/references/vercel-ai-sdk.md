@@ -10,7 +10,7 @@ Use this reference when the app uses Vercel AI SDK v7 or v6.
 4. Provide a stable agent name through the AI SDK `functionId` or `vercelAI({ agentName })`.
 5. Pass `threadId` and `userId` so Lemma promotes them onto the root trace: the call's `runtimeContext`, with both keys set to `true` in `telemetry.includeRuntimeContext`, on v7; `experimental_telemetry.metadata` on v6. AI SDK v7 has no `telemetry.metadata`. The `threadId` / `userId` in `vercelAI({ metadata })` apply to calls that don't set their own.
 6. Call `flush()` after the operation (especially streaming / serverless). On AI SDK v6, call `fail(error)` when the call throws; AI SDK v7 reports failures to the integration itself. On AI SDK v7, pass `lemmaTelemetry.withAbortSignal(signal)` in place of `lemmaTelemetry` for a call that takes an `abortSignal`, so stops are recorded as stops.
-7. Only pass an explicit trace handle for advanced externally coordinated work.
+7. If one user turn makes more than one AI SDK call, keep the turn in one trace: wrap it in callback-form `lemma.trace(...)` and pass `vercelAI({ trace })` on every call. See [One Turn, Several AI SDK Calls](#one-turn-several-ai-sdk-calls).
 8. Verify with debug mode and a real AI SDK call.
 
 Do not use Langfuse as the integration layer for Lemma work. If the app already has Langfuse, keep it only if the customer still needs Langfuse data, and add Lemma SDK tracing alongside it. Langfuse instrumentation alone is not sufficient for Lemma because it usually does not produce the Lemma trace contract.
@@ -149,7 +149,42 @@ If the app uses AI SDK v6 streaming syntax, keep its existing stream handling bu
 
 A run the caller stops through `abortSignal` (Stop button, disconnect) is sent as a normal trace with the output of its last finished step and `cancelled: true` in the trace metadata, not as `ERROR`. On AI SDK v7, also pass the call's signal to the integration with `integrations: [lemmaTelemetry.withAbortSignal(request.signal)]`, in place of `lemmaTelemetry`, because AI SDK v7 doesn't give telemetry the signal. Without it, `streamText` still reports the stop through `onAbort`, with any reason, but `generateText` reports only the thrown error to `onError`, which counts as a stop only when it is an `AbortError` (abort without a reason) or `ResponseAborted`. A v7 `generateText` aborted with another reason is then sent as `ERROR`, and a stream whose body fails after such a stop is left open until `shutdown()`. An integration registered with `registerTelemetry()` or set on a shared `ToolLoopAgent` can't take each call's signal. On AI SDK v6 the integration listens to the call's `abortSignal` itself. `fail()` with an `AbortError` or `ResponseAborted` is treated as a stop too. A `TimeoutError` (the AI SDK `timeout` option, or a signal aborted with one) is a failure and is sent as `ERROR`.
 
-For advanced externally coordinated work, you may pass a trace handle to `vercelAI({ trace })`. In that case, do not also wrap the run in callback-form `lemma.trace(...)`.
+## One Turn, Several AI SDK Calls
+
+When one user turn makes more than one AI SDK call, such as a call that plans and a call that answers, a plain `vercelAI()` sends each call as its own trace. To keep the turn in one trace, wrap it in callback-form `lemma.trace(...)` and pass the callback's `trace` to a new `vercelAI({ trace })` on every call:
+
+```typescript
+const answer = await lemma.trace(
+  { name: "support-agent", input: userMessage, threadId, userId },
+  async (trace) => {
+    const plan = await generateText({
+      model,
+      prompt: userMessage,
+      telemetry: {
+        functionId: "support-agent",
+        integrations: [vercelAI({ trace })],
+      },
+    });
+    const reply = await generateText({
+      model,
+      prompt: plan.text,
+      telemetry: {
+        functionId: "support-agent",
+        integrations: [vercelAI({ trace })],
+      },
+    });
+    return reply.text;
+  },
+);
+```
+
+- The callback owns the trace. Its return value is the root output, and the trace is sent when the callback ends. Each AI SDK call adds its generations and tool calls to that trace.
+- Create a new `vercelAI({ trace })` for each call. This also holds when the calls run in parallel, on AI SDK v7 and v6.
+- On AI SDK v6, pass the integration in `experimental_telemetry` instead of `telemetry`.
+- Inside the callback, a plain `vercelAI()` without `trace` starts a separate trace and leaves the callback's trace empty.
+- Don't pass a bare trace handle (`lemma.trace("name")`, with no callback) to `vercelAI({ trace })` for several calls. The integration ends the handle when the first AI SDK operation ends, and the later calls are dropped.
+
+Keep a plain `vercelAI()` for a turn that makes one AI SDK call. Don't wrap that call in `lemma.trace(...)`.
 
 ## What Gets Recorded
 

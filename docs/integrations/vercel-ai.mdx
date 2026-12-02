@@ -184,9 +184,40 @@ vercelAI({
 })
 ```
 
-For advanced cases, you can still attach to an existing trace by passing `vercelAI({ trace })` or by calling AI SDK inside a `lemma.trace()` callback. If you use the callback form of `lemma.trace()`, the callback owns trace closure. If you pass a trace handle to `vercelAI({ trace })`, the integration closes it automatically at the end of the AI SDK operation. An integration created with `trace` records every call into that one trace, so use it for one call at a time.
-
 Prompts, tool inputs, tool outputs, model output, and error messages are always recorded. Redact secrets and sensitive user data before they reach the AI SDK call.
+
+## One turn with several AI SDK calls
+
+When one user turn makes more than one AI SDK call, such as a call that plans and a call that answers, each `vercelAI()` call is its own trace. To keep the turn in one trace, wrap it in the callback form of `lemma.trace()` and pass the callback’s `trace` to a new `vercelAI({ trace })` on every call:
+
+```typescript
+const answer = await lemma.trace(
+  { name: "support-agent", input: userMessage, threadId, userId },
+  async (trace) => {
+    const plan = await generateText({
+      model,
+      prompt: userMessage,
+      telemetry: {
+        functionId: "support-agent",
+        integrations: [vercelAI({ trace })],
+      },
+    });
+    const reply = await generateText({
+      model,
+      prompt: plan.text,
+      telemetry: {
+        functionId: "support-agent",
+        integrations: [vercelAI({ trace })],
+      },
+    });
+    return reply.text;
+  },
+);
+```
+
+The callback owns the trace: its return value is the root output, and Lemma sends the trace when the callback ends. Create a new `vercelAI({ trace })` for each call, including calls that run in parallel. On AI SDK v6, pass it in `experimental_telemetry`.
+
+Inside the callback, a plain `vercelAI()` without `trace` starts a separate trace and leaves the callback’s trace empty. A trace handle you pass to `vercelAI({ trace })` without the callback is closed when the AI SDK operation ends, so use it for one call only.
 
 ## Fail, flush, shut down, and pass a call’s signal
 

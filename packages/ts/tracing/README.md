@@ -350,7 +350,34 @@ AI SDK v7 reports failed calls (`onError`) and stopped streams (`onAbort`) to th
 
 On AI SDK v7 one integration can serve every request, since each call's events carry its call ID and its own `runtimeContext`. AI SDK v6 sends no call ID, so create one integration per concurrent v6 call.
 
-For advanced cases, you can still attach to an existing trace by passing `vercelAI({ trace })` or by calling AI SDK inside a `lemma.trace()` callback. When you pass a trace handle, the integration ends it from the AI SDK terminal callback: `onEnd` in AI SDK v7 and `onFinish` in AI SDK v6. When you use the callback form of `lemma.trace()`, the callback owns trace closure.
+When one user turn makes more than one AI SDK call, each `vercelAI()` call is its own trace. To keep the turn in one trace, wrap it in the callback form of `lemma.trace()` and pass the callback's `trace` to a new `vercelAI({ trace })` on every call, including calls that run in parallel:
+
+```typescript
+const answer = await lemma.trace(
+  { name: "support-agent", input: userMessage, threadId, userId },
+  async (trace) => {
+    const plan = await generateText({
+      model,
+      prompt: userMessage,
+      telemetry: {
+        functionId: "support-agent",
+        integrations: [vercelAI({ trace })],
+      },
+    });
+    const reply = await generateText({
+      model,
+      prompt: plan.text,
+      telemetry: {
+        functionId: "support-agent",
+        integrations: [vercelAI({ trace })],
+      },
+    });
+    return reply.text;
+  },
+);
+```
+
+The callback owns trace closure: its return value is the root output. Inside the callback, a plain `vercelAI()` without `trace` starts a separate trace and leaves the callback's trace empty. A trace handle you pass to `vercelAI({ trace })` without the callback is ended from the AI SDK terminal callback (`onEnd` in AI SDK v7, `onFinish` in AI SDK v6), so use it for one call only.
 
 ## OpenAI Agents SDK
 

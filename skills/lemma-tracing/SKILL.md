@@ -7,7 +7,7 @@ description: >-
   Agents SDK, LangChain, LangGraph, Langfuse side-by-side installs, or
   debugging Lemma trace delivery and trace shape.
 metadata:
-  version: 1.1.4
+  version: 1.1.5
 ---
 
 # Lemma Tracing
@@ -46,7 +46,7 @@ When you assemble a trace yourself and deliver it with `ingest()` (queues, worke
 | --- | --- |
 | New or manually instrumented TypeScript app | Use `@uselemma/tracing` directly. See [references/direct-sdk.md](references/direct-sdk.md). |
 | New or manually instrumented Python app | Use `uselemma-tracing` directly. See [references/direct-sdk.md](references/direct-sdk.md). |
-| Vercel AI SDK v7 or v6 | Use `vercelAI()` in AI SDK telemetry and let it create/finalize the Lemma trace. Do not wrap normal AI SDK runs in `lemma.trace(...)`. See [references/vercel-ai-sdk.md](references/vercel-ai-sdk.md). |
+| Vercel AI SDK v7 or v6 | Use `vercelAI()` in AI SDK telemetry and let it create/finalize the Lemma trace. Do not wrap a turn that makes one AI SDK call in `lemma.trace(...)`. When one turn makes several AI SDK calls, wrap the turn in callback-form `lemma.trace(...)` and pass `vercelAI({ trace })` on every call. See [references/vercel-ai-sdk.md](references/vercel-ai-sdk.md). |
 | OpenAI Agents SDK | Use the built-in Lemma OpenAI Agents integration. Do not wrap normal agent runs in `lemma.trace(...)`; the processor/instrumentor creates the Lemma trace from Agents SDK events. |
 | LangChain | Use the built-in Lemma LangChain callback handler. |
 | LangGraph | Use the built-in Lemma LangGraph callback handler; it follows LangChain callback semantics with LangGraph defaults. |
@@ -113,7 +113,7 @@ Ask one focused clarification question only when the agent boundary or finalizat
 - In TypeScript, use trace handles when the run is coordinated across callbacks, streaming, or helpers; do not set final duration until `trace.end(...)`.
 - In Python, use callback traces as the root boundary and use `start_span`, `start_tool`, and `start_generation` on the active trace context for work in progress.
 - In Python async code on a serverless runtime that freezes the process once the handler returns, such as AWS Lambda, put any timeout inside the `async_trace` callback (`await asyncio.wait_for(run_agent(...), timeout=...)`), never around the `lemma.async_trace(...)` call. A cancelled `async_trace` uploads its trace in the background, which the frozen process can lose; a timeout inside the callback raises `TimeoutError`, which `async_trace` records and uploads before it re-raises. That upload can add up to 34 seconds while Lemma is unreachable, so leave that headroom under the runtime's own timeout.
-- For Vercel AI SDK and OpenAI Agents SDK, do not wrap normal runs in `lemma.trace(...)`; use the integration so it creates and closes the trace from framework lifecycle events.
+- For Vercel AI SDK and OpenAI Agents SDK, do not wrap normal runs in `lemma.trace(...)`; use the integration so it creates and closes the trace from framework lifecycle events. The exception is a Vercel AI SDK turn that makes several AI SDK calls: wrap the turn in callback-form `lemma.trace(...)` and pass `vercelAI({ trace })` on every call, as in [references/vercel-ai-sdk.md](references/vercel-ai-sdk.md).
 - The TypeScript LangChain and LangGraph handlers set up LangChain's `AsyncLocalStorage` so calls that don't receive `config`, such as a model call inside a graph node, stay traced. That needs Node 20.16+ or 22.3+, an edge runtime, or Cloudflare Workers with `nodejs_compat` and a compatibility date of 2024-09-23 or later (`nodejs_als` alone isn't enough). Elsewhere, pass the enclosing runnable's `config` to those calls.
 - In TypeScript, the LangChain handler's `flush()` and the OpenAI Agents processor's `forceFlush()` send only traces that already ended, so await them after each run: after `await result.completed` for a streamed run, and after `withTrace()` returns when you wrap runs in it. Call `shutdown()` before the process exits to also send traces still open.
 - Record completed work with `recordSpan`, `recordTool`, and `recordGeneration`.
