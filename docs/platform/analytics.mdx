@@ -31,14 +31,23 @@ Headline stats for the window include trace count, errors, p50 and p95 end-to-en
 
 Below the headline stats, you can add, remove, and reorder widgets. Lemma only offers a widget once its required telemetry is present:
 
-- **Agent scorecard**: volume, latency, error rate, tools, tokens, and cost per agent
+- **Agent scorecard**: volume, latency, run error rate, tools, and cost per agent
 - **Trace latency over time**: p50 and p95 latency plotted across the window
-- **Model comparison**: generation volume, latency, error rate, tokens, and cost by model
+- **Model comparison**: traces, tokens, and estimated cost by model
 - **Cost by model**: stacked estimated cost over time
 - **Tool call volume**: stacked calls by tool
-- **Tool comparison**: calls, latency, error rate, and share of traces by tool
-- **Error rate**: root-span error rate over time
-- **Tool error concentration**: tools ranked by failing proportion, linking into Traces
+- **Tool comparison**: calls, tool error rate, and latency by tool
+- **Error rate**: the run error rate over time, with counts of failed and finished runs, and of the cancelled runs and traces with no root span it leaves out
+- **Failing tools over time**: stacked failed tool calls by tool
+- **Error concentration**: failed spans ranked by span name, linking into Traces
+
+Errors and error rates leave out [cancelled runs](/reference/analytics-query#cancelled-runs), the runs their callers stopped, since a stop isn’t an agent failure:
+
+- **Run error rate**: failed runs over finished runs, the runs with a root status that weren’t cancelled
+- **Tool error rate**: failed calls over calls in runs that weren’t cancelled
+- **Error counts**: the headline errors and **Error concentration** count failed spans, and **Failing tools over time** counts failed tool calls
+
+Trace and tool call counts, latency, tokens, and cost include every run. [Error rates in preset views](/reference/analytics-query#error-rates-in-preset-views) gives the formulas.
 
 <Note>
   Cost figures are estimated model cost calculated from recorded usage, not a billed invoice. Lemma doesn’t claim you were charged a specific amount on this page.
