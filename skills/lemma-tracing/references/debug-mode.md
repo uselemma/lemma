@@ -84,7 +84,7 @@ If the smoke trace succeeds but the real agent does not, credentials and network
 | No Lemma logs | Debug mode is not enabled in this process, or the traced path is not running | Confirm env/config in the running server, job worker, or route handler; add a temporary app log next to `lemma.trace(...)` |
 | `trace started`, but no `sending trace` | The callback did not finish, threw before send, or an open handle was not ended | Await `lemma.trace(...)` (`lemma.async_trace(...)` in Python async code); call and await `trace.end(...)`; inspect thrown errors and finalization callbacks |
 | `trace handle created`, but no `sending trace` | A TypeScript handle exists but never reaches terminal finalization | End it from the final callback, stream terminal event, queue completion, or `finally` block |
-| `sending trace`, then `trace ingest failed` | The SDK reached Lemma, but ingest rejected the request | Check status, response body, API key, project ID, `baseUrl`, and network policy |
+| `sending trace`, then `trace ingest failed` | The SDK reached Lemma, but ingest rejected the request | Match the status and body to the list in [Debug Missing Traces](#debug-missing-traces) |
 | `trace sent`, but dashboard is wrong | Delivery worked; the payload shape is wrong or incomplete | Compare child count, parent IDs, and contract fields, then fix recording calls |
 
 ## Debug Missing Traces
