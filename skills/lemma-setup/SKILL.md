@@ -9,7 +9,7 @@ description: >-
   connect Lemma. Do not use to fix traces already in Lemma
   (lemma-diagnostics) or to triage issues (lemma-mcp).
 metadata:
-  version: 1.1.0
+  version: 1.2.0
 ---
 
 # Lemma Setup
@@ -81,7 +81,7 @@ Run both commands from the app's root, the directory whose `.env` the app loads.
 First, start the approval:
 
 ```bash
-npx --yes @uselemma/setup@0.1.0 start \
+npx --yes @uselemma/setup@0.2.0 start \
   --harness claude-code \
   --project-name 'Support bot' \
   --agent-name support-bot \
@@ -107,7 +107,7 @@ When you found a Lemma API in step 1, add `--api-url` with that URL, for example
 Tell the user that once they approve, Lemma opens in their browser again to sign you in to the Lemma MCP server: they choose the organization and choose **Allow**. Skip this when `start` said setup prints the `lemma` server for the user to add, or leaves the one there as it is. Then wait for the approval, with a timeout of 10 minutes, or your harness's longest if that's shorter (600000 ms in Claude Code):
 
 ```bash
-npx --yes @uselemma/setup@0.1.0 wait --sign-in
+npx --yes @uselemma/setup@0.2.0 wait --sign-in
 ```
 
 Each `wait` checks for up to 90 seconds. While it exits with 5, the approval is still pending: run `wait --sign-in` again. The code expires 10 minutes after `start`.

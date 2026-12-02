@@ -1,6 +1,6 @@
 {
   "name": "@uselemma/openclaw",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "description": "Lemma SDK tracing for OpenClaw agent sessions",
   "license": "MIT",
   "repository": {

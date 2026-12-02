@@ -10,6 +10,7 @@ import { join } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { SETUP_COMMAND } from "./context.js";
 import { EXIT_CODES } from "./errors.js";
 import type { PendingSetup } from "./pending.js";
 import { setupPaths } from "./setup-paths.js";
@@ -70,7 +71,7 @@ describe("start", () => {
       existingIngestProjectId: null,
     });
     if (posix) expect((await stat(run.pendingPath)).mode & 0o777).toBe(0o600);
-    expect(printed(run)).toContain("npx --yes @uselemma/setup@0.1.0 wait");
+    expect(printed(run)).toContain(`${SETUP_COMMAND} wait`);
     expect(printed(run)).not.toContain(DEVICE_CODE);
   });
 

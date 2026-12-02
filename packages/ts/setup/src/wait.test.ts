@@ -11,6 +11,7 @@ import { dirname, join } from "node:path";
 import { describe, expect, it } from "vitest";
 
 import type { InteractiveResult } from "./command.js";
+import { SETUP_COMMAND } from "./context.js";
 import { EXIT_CODES } from "./errors.js";
 import { cursorConfigPath } from "./mcp/paths.js";
 import type { PendingSetup } from "./pending.js";
@@ -320,7 +321,7 @@ describe("wait", () => {
     const polled = run.api.requests.length - first;
     expect(polled).toBe(WAIT_BUDGET_SECONDS / 5);
     expect(printed(run)).toContain(
-      "Approval is still pending. Run `npx --yes @uselemma/setup@0.1.0 wait` again.",
+      `Approval is still pending. Run \`${SETUP_COMMAND} wait\` again.`,
     );
     const saved = JSON.parse(
       await readFile(run.pendingPath, "utf8"),
@@ -331,7 +332,7 @@ describe("wait", () => {
       status: "pending",
     });
     expect(printed(run)).toContain(
-      "Approval is still pending. Run `npx --yes @uselemma/setup@0.1.0 wait --sign-in` again.",
+      `Approval is still pending. Run \`${SETUP_COMMAND} wait --sign-in\` again.`,
     );
     await expect(run.wait()).resolves.toEqual({ status: "approved" });
     await expect(stat(run.pendingPath)).rejects.toThrow();
