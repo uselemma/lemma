@@ -45,6 +45,7 @@ report comes from a call you made in this conversation.
    cause; don't invent values.
 6. Never show raw JSON unless the user asks for it. Render a table or a
    sentence, sentence case, terse, no em-dashes.
+7. If Lemma refuses a call or the `lemma` server won't connect, stop and follow [When Lemma refuses a call](../lemma-mcp/references/refusals.md).
 
 ## Choose the call
 
@@ -80,9 +81,7 @@ When the docs and the catalog disagree, trust the catalog.
 
 Prefer the Lemma MCP. Lemma setup connects it to your coding agent as the
 `lemma` server, and the analytics tools above are among its tools: call the
-tool with `project_id` plus its arguments. If a Lemma tool refuses the call
-or the server won't connect, follow
-[When Lemma refuses a call](../lemma-mcp/references/refusals.md).
+tool with `project_id` plus its arguments.
 
 Without the MCP, use REST against `https://api.uselemma.ai` with
 `Authorization: Bearer $LEMMA_READ_API_KEY`, an organization API key with read

@@ -19,8 +19,8 @@ read both.
     `/mcp` in Claude Code, or `codex mcp login lemma`.
   - A key: ask the user to replace it wherever the server gets it, its
     `Authorization` header or `LEMMA_MCP_API_KEY` when the header refers to
-    that variable, with a new **Admin** key from **Developer → API keys** in
-    their organization settings.
+    that variable, with a new key from **Developer → API keys** in their
+    organization settings: **Read** for reads, **Admin** for any change.
 - **`organization_role_required`**: the user is signed in, but their
   organization role doesn't allow the operation. The `detail` names the role
   it needs. Tell the user someone with that role in their organization can do
