@@ -120,14 +120,20 @@ A Python callback trace is sent when the callback returns. When the callback ret
 ```python
 import asyncio
 import logging
+from collections.abc import AsyncIterator
 
 from uselemma_tracing import Lemma, TraceHandle
 
-lemma = Lemma()
 logger = logging.getLogger(__name__)
 
 
-async def stream_answer(user_message: str, thread_id: str, user_id: str):
+async def stream_answer(
+    lemma: Lemma,
+    model_stream: AsyncIterator[str],
+    user_message: str,
+    thread_id: str,
+    user_id: str,
+) -> AsyncIterator[str]:
     trace = TraceHandle(
         lemma,
         name="support-agent",
@@ -138,7 +144,7 @@ async def stream_answer(user_message: str, thread_id: str, user_id: str):
     generation = trace.start_generation(name="answer", input=user_message)
     parts = []
     try:
-        async for chunk in model_stream(user_message):
+        async for chunk in model_stream:
             parts.append(chunk)
             yield chunk
     except Exception as exc:
@@ -155,7 +161,7 @@ async def stream_answer(user_message: str, thread_id: str, user_id: str):
             logger.warning("Lemma trace not sent", exc_info=True)
 ```
 
-The SDK's tests run the same pattern from [`examples/streaming_trace_handle.py`](https://github.com/uselemma/lemma/blob/main/packages/py/tracing/examples/streaming_trace_handle.py).
+This is [`examples/streaming_trace_handle.py`](https://github.com/uselemma/lemma/blob/main/packages/py/tracing/examples/streaming_trace_handle.py) from the Python SDK, which its tests run. Pass the model's async stream as `model_stream`, and return the generator as the response, for example with FastAPI's `StreamingResponse`.
 
 End the trace in `finally`, so a stream that fails or that the client stops reading is still sent, with what was streamed so far as its output. When the server cancels the request instead, as some frameworks do on a client disconnect, the send is best effort. Unlike a callback trace, `trace.end()` sends once with no retry and raises when the send fails, so catch and log it to keep a Lemma outage from breaking the stream. It sends synchronously, so in async code run it with `asyncio.to_thread`; in a sync generator, call it directly. The send runs before the response closes, so while Lemma is slow it can hold the end of the response for up to the 10-second send timeout.
 

@@ -168,3 +168,22 @@ def test_trace_sends_before_a_returned_generator_is_read():
     [trace] = sent(calls)
     assert trace["output"].startswith("<generator object")
     assert trace["spans"] == []
+
+
+def test_docs_show_the_tested_example_verbatim():
+    docs = (
+        Path(__file__).resolve().parents[4]
+        / "docs"
+        / "tracing"
+        / "instrumentation"
+        / "traces.mdx"
+    ).read_text()
+    section = docs[docs.index("### Streaming in Python") :]
+    start = section.index("```python\n") + len("```python\n")
+    shown = section[start : section.index("```\n", start)]
+
+    source = EXAMPLE.read_text()
+    code = source.split('"""\n\n', 1)[1]
+    code = code.replace("from __future__ import annotations\n\n", "", 1)
+
+    assert shown.strip() == code.strip()
