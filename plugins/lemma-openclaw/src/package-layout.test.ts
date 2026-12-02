@@ -3,6 +3,8 @@ import { resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { unbundledDependency } from "../../../test-support/bundled-dependency.js";
+
 const pluginRoot = resolve(".");
 
 describe("OpenClaw package layout", () => {
@@ -24,5 +26,11 @@ describe("OpenClaw package layout", () => {
       bin: { "lemma-openclaw": "./scripts/setup.mjs" },
     });
     expect(manifest).not.toHaveProperty("private", true);
+  });
+
+  it("bundles @uselemma/tracing instead of installing it", async () => {
+    await expect(
+      unbundledDependency(pluginRoot, "@uselemma/tracing"),
+    ).resolves.toEqual({ manifestFields: [], importingFiles: [] });
   });
 });

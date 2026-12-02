@@ -45,12 +45,12 @@
     "prepublishOnly": "pnpm run type-check && pnpm run build"
   },
   "dependencies": {
-    "@opencode-ai/plugin": "1.18.19",
-    "@uselemma/tracing": "workspace:^"
+    "@opencode-ai/plugin": "1.18.19"
   },
   "devDependencies": {
     "@opencode-ai/sdk": "1.18.19",
     "@types/node": "^22.18.8",
+    "@uselemma/tracing": "workspace:^",
     "esbuild": "^0.25.11",
     "typescript": "^5.9.3",
     "vitest": "^3.2.4"

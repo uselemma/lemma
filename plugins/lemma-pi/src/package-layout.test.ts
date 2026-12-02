@@ -4,6 +4,8 @@ import { fileURLToPath } from "node:url";
 
 import { describe, expect, it } from "vitest";
 
+import { unbundledDependency } from "../../../test-support/bundled-dependency.js";
+
 const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 
 describe("Pi package layout", () => {
@@ -20,6 +22,15 @@ describe("Pi package layout", () => {
       },
     });
     expect(manifest).not.toHaveProperty("private", true);
+  });
+
+  it("loads @uselemma/tracing at runtime from its dependencies", async () => {
+    const { manifestFields, importingFiles } = await unbundledDependency(
+      pluginRoot,
+      "@uselemma/tracing",
+    );
+    expect(manifestFields).toEqual(["dependencies"]);
+    expect(importingFiles).toEqual(["dist/index.js", "extensions/lemma.mjs"]);
   });
 
   it("ships no MCP, skill, investigation, or OTLP configuration", async () => {

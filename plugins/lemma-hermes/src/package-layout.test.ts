@@ -3,6 +3,8 @@ import { resolve } from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { unbundledDependency } from "../../../test-support/bundled-dependency.js";
+
 const pluginRoot = resolve(".");
 
 describe("Hermes package layout", () => {
@@ -23,6 +25,12 @@ describe("Hermes package layout", () => {
       bin: { "lemma-hermes": "./scripts/setup.mjs" },
     });
     expect(manifest).not.toHaveProperty("private", true);
+  });
+
+  it("bundles @uselemma/tracing instead of installing it", async () => {
+    await expect(
+      unbundledDependency(pluginRoot, "@uselemma/tracing"),
+    ).resolves.toEqual({ manifestFields: [], importingFiles: [] });
   });
 
   it("pins the Hermes plugin manifest version to package.json", async () => {
