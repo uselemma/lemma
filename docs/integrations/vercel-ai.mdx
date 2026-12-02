@@ -8,7 +8,7 @@ meta:
   audience: "Engineers on AI SDK v7, or v6 6.0.111 or newer"
 ---
 
-Use `vercelAI()` when your app calls `generateText`, `streamText`, or an AI SDK agent. The integration supports AI SDK v7, and AI SDK v6 from 6.0.111. It creates one Lemma trace for each AI SDK run, puts the current user turn on the root, promotes the call’s `threadId` / `userId`, and records model calls and tool executions as child spans. On v6 6.0.108 to 6.0.110 your app runs normally, but the AI SDK never calls the integration, so no trace is sent and nothing is logged; on 6.0.107 and earlier, TypeScript rejects the `integrations` option. Upgrade `ai` to 6.0.111 or newer.
+Use `vercelAI()` when your app calls `generateText`, `streamText`, or an AI SDK agent. The integration supports AI SDK v7, and AI SDK v6 from 6.0.111 (see [Version requirements](#version-requirements)). It creates one Lemma trace for each AI SDK run, puts the current user turn on the root, promotes the call’s `threadId` / `userId`, and records model calls and tool executions as child spans.
 
 On AI SDK v7, create one `vercelAI()` integration and share it across requests: the AI SDK tags every event of a call with its call ID, and the integration keeps a separate trace per call. Each call passes its own `threadId` / `userId` through the AI SDK `runtimeContext`; an AI SDK agent returns it from its `prepareCall`.
 
@@ -72,9 +72,20 @@ try {
 
 AI SDK v7 reports a failed call to the integration through `onError`, so the run is sent with status `ERROR` without a `catch` for Lemma. Flushing in `finally` sends a failed or stopped run before a serverless function exits.
 
+## Version requirements
+
+`vercelAI()` needs AI SDK v7, or AI SDK v6 6.0.111 or newer. Check the version your project resolves, in the lockfile or with your package manager (`npm ls ai`, `pnpm why ai`, `yarn why ai`), not the range in `package.json`.
+
+On an older v6 release, the integration doesn't work:
+
+- **6.0.108 to 6.0.110:** your app runs normally, but the AI SDK never calls the integration, so no trace is sent and nothing is logged, even with `LEMMA_DEBUG=1`.
+- **6.0.107 and earlier:** TypeScript rejects the `integrations` option.
+
+Upgrade within v6, for example with `npm install 'ai@^6.0.111'`.
+
 ## AI SDK v6
 
-AI SDK v6 needs `ai` 6.0.111 or newer. Pass the same helper through `experimental_telemetry.integrations`. Use `experimental_telemetry.functionId` for the agent name. AI SDK v6 doesn’t report errors to telemetry integrations, so call `fail(error)` when the call throws.
+AI SDK v6 needs 6.0.111 or newer (see [Version requirements](#version-requirements)). Pass the same helper through `experimental_telemetry.integrations`. Use `experimental_telemetry.functionId` for the agent name. AI SDK v6 doesn’t report errors to telemetry integrations, so call `fail(error)` when the call throws.
 
 ```typescript
 import { generateText, tool } from "ai";
