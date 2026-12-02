@@ -154,7 +154,7 @@ Deliver **one complete trace** when the execution (agent turn) finishes. This is
 | `thread_id` | Groups multi-turn conversation traces |
 | `user_id` | Per-user slicing |
 | `release` | Optional: the deployed version, such as the commit SHA, from the SDK client (`release` / `LEMMA_RELEASE`). Trimmed; empty, over 200 characters, or values with newlines, tabs, or carriage returns are omitted (unreleased) |
-| `metadata` | Arbitrary JSON attached to the root |
+| `metadata` | Arbitrary JSON attached to the root. `lemma` and keys starting with `lemma.` are [reserved](#reserved-keys) |
 | `spans` | Child work |
 
 **Semantic guidance:** include root `input` and either `output` or `error`. Without them, the dashboard can show timing but not what the user asked or whether the run succeeded.
@@ -176,8 +176,8 @@ Every child is a named object in `trace.spans[]`.
 | `started_at` / `ended_at` / `duration_ms` | Timing |
 | `model` | Generation model name |
 | `usage` | Token counts when the provider supplied them (omit when unknown) |
-| `attributes` | Flattened contract attributes and escape-hatch keys |
-| `metadata` | Arbitrary JSON for the child |
+| `attributes` | Flattened contract attributes and escape-hatch keys. `lemma` and keys starting with `lemma.` are [reserved](#reserved-keys) |
+| `metadata` | Arbitrary JSON for the child. `lemma` and keys starting with `lemma.` are [reserved](#reserved-keys) |
 
 ### Typed children
 
@@ -359,6 +359,7 @@ Clients send first-class JSON fields. Ingest generates display and analysis alia
 | `trace.output` | `output.value`, `ai.agent.output`, and `ai.response.text` for strings |
 | `trace.name` | `gen_ai.agent.name`, `ai.agent.name` |
 | `trace.thread_id` | `lemma.thread_id` |
+| `trace.release` | `lemma.release` |
 | `trace.user_id` | `user.id`, `enduser.id` |
 | `type: "generation"` | `kind: "generation"`, `openinference.span.kind: "llm"` |
 | `type: "tool"` | `kind: "tool"`, `openinference.span.kind: "tool"`, `tool.name` |
@@ -466,14 +467,32 @@ Use native props instead of hand-building flattened attribute names. In Python, 
 
 ## Provenance attributes (Lemma extensions)
 
-Every emitted span includes SDK provenance so Analytics can attribute coverage gaps to an integration or language without provider-specific frontend logic:
+Every emitted child span includes SDK provenance so Analytics can attribute coverage gaps to an integration or language without provider-specific frontend logic:
 
 | Attribute | Values | Set by |
 | --- | --- | --- |
 | `lemma.sdk.language` | `typescript` \| `python` \| `go` | Core client |
-| `lemma.sdk.integration` | `manual` \| `vercel-ai` \| `langchain` \| `openai-agents` \| `mastra` | Core defaults to `manual`; integrations override |
+| `lemma.sdk.integration` | `manual` \| `vercel-ai` \| `langchain` \| `openai-agents` \| `mastra` \| `coding-agent` | Core defaults to `manual`; integrations override |
 
 These are Lemma-specific extensions (not OpenTelemetry GenAI canonical names).
+
+## Reserved keys
+
+Lemma reserves `lemma` and keys that start with `lemma.`, in trace and span `metadata` and in span `attributes`. Ingest copies each `metadata` key onto its span as an attribute, next to the keys below, so Lemma reads a reserved key of yours as its own. For example, your own `lemma.thread_id` on a trace sent without a thread ID puts the trace in that thread. Give your keys another prefix, such as your app’s name.
+
+Lemma reads `lemma.thread_id`, `lemma.release`, and `lemma.tool.*` through nested objects too, so `metadata: { lemma: { thread_id: "t" } }` counts as `lemma.thread_id`. In a span’s raw `attributes`, a string `lemma.sdk.integration` replaces the integration name the SDK records, and a reserved key the SDK doesn’t set itself reaches Lemma as is.
+
+Lemma sets these keys:
+
+| Key | On | Set from |
+| --- | --- | --- |
+| `lemma.thread_id` | Root | `trace.thread_id` |
+| `lemma.release` | Root | `trace.release` |
+| `lemma.cancelled` | Root | The TypeScript `vercelAI()` integration, on a run the caller stopped |
+| `lemma.sdk.language`, `lemma.sdk.integration` | Child spans; `lemma.sdk.integration` also on the root of coding-agent traces | SDK provenance, as described above |
+| `lemma.tool.kind`, `lemma.tool.message` | Tool spans | `userFacingMessage` / `user_facing_message` |
+| `lemma.duration_inferred` | Child spans | Ingest, when it splits a parent’s remaining time among children sent without a duration ([Measure duration](#measure-duration)) |
+| `lemma.harness.*` | Root and spans of coding-agent traces | Coding-agent harness integrations and plugins |
 
 ## Semantic requirements
 

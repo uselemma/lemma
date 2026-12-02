@@ -346,7 +346,7 @@ Use `telemetry.functionId` / `experimental_telemetry.functionId` for the agent n
 
 Prompts, tool inputs, outputs, model output text, and error messages are always recorded.
 
-AI SDK v7 reports failed calls (`onError`) and stopped streams (`onAbort`) to the integration. On AI SDK v6, call `fail(error)` when the call throws, then `flush()` to send the trace. A run the caller stops through `abortSignal` is sent as a normal trace with `lemma.cancelled: true` in its metadata, not as an error (an app's own `cancelled` key is sent unchanged); a `TimeoutError` is sent as an error. On AI SDK v6 the integration listens to that signal. AI SDK v7 doesn't pass it to telemetry, so pass `lemmaTelemetry.withAbortSignal(signal)` in `telemetry.integrations`, in place of `lemmaTelemetry`, to record a stop with any reason other than a `TimeoutError`. Keep calling `flush()` and `shutdown()` on the integration itself.
+AI SDK v7 reports failed calls (`onError`) and stopped streams (`onAbort`) to the integration. On AI SDK v6, call `fail(error)` when the call throws, then `flush()` to send the trace. A run the caller stops through `abortSignal` is sent as a normal trace with `lemma.cancelled: true` in its metadata, not as an error (an app's own `cancelled` key is sent unchanged; `lemma` and keys starting with `lemma.`, in metadata and attributes, are reserved); a `TimeoutError` is sent as an error. On AI SDK v6 the integration listens to that signal. AI SDK v7 doesn't pass it to telemetry, so pass `lemmaTelemetry.withAbortSignal(signal)` in `telemetry.integrations`, in place of `lemmaTelemetry`, to record a stop with any reason other than a `TimeoutError`. Keep calling `flush()` and `shutdown()` on the integration itself.
 
 On AI SDK v7 one integration can serve every request, since each call's events carry its call ID and its own `runtimeContext`. AI SDK v6 sends no call ID, so create one integration per concurrent v6 call.
 
@@ -548,8 +548,13 @@ Use native SDK props for OpenInference-style fields:
   `llmInvocationParameters`, `llmInputMessages`, `llmOutputMessages`,
   `llmTools`, `usage` (token counts when the provider supplies them — omit
   when unknown; never invent zeros), and prompt template fields.
-- provenance: every span includes `lemma.sdk.language` and
+- provenance: every child span includes `lemma.sdk.language` and
   `lemma.sdk.integration` (`manual` by default; framework integrations override)
+- metadata: each `metadata` key becomes an attribute on its span. `lemma`
+  and keys starting with `lemma.`, in metadata and attributes, are reserved
+  for Lemma. Lemma sets keys such as `lemma.thread_id` and `lemma.release`
+  on the root, so give your own keys another prefix. [Reserved keys](https://docs.uselemma.ai/reference/trace-contract#reserved-keys)
+  lists every key Lemma sets
 - tools: `toolName`, `toolDescription`, `toolParameters`, `userFacingMessage`
 - embeddings and rerankers: `embeddingModelName`,
   `embeddingInvocationParameters`, `embeddingEmbeddings`,
