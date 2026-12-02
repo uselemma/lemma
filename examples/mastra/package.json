@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "start": "tsx src/index.ts",
+    "start": "pnpm --silent --filter @uselemma/tracing build && tsx src/index.ts",
     "type-check": "tsc --noEmit"
   },
   "dependencies": {

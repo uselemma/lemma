@@ -14,7 +14,7 @@ cp examples/.env.example examples/.env
 
 Fill in `LEMMA_API_KEY`, `LEMMA_PROJECT_ID`, and `OPENAI_API_KEY`. Optional: `LEMMA_RELEASE`, `LEMMA_USER_ID`, `LEMMA_DEBUG=1`.
 
-Then `pnpm install` and `uv sync` from the repo root.
+Then `pnpm install` and `uv sync` from the repo root. Each TypeScript example's `start` script builds the local `@uselemma/tracing` package before it runs, so you don't need a separate build step. To type-check the examples, run `pnpm type-check` from the repo root, which builds the package first.
 
 ## TypeScript
 
