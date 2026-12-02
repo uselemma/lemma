@@ -1,6 +1,6 @@
 {
   "name": "@uselemma/tracing",
-  "version": "7.15.1",
+  "version": "7.15.2",
   "description": "HTTP tracing SDK for Lemma",
   "license": "MIT",
   "author": "Lemma",

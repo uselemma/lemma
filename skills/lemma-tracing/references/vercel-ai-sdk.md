@@ -9,7 +9,7 @@ Use this reference when the app uses Vercel AI SDK v7 or v6. AI SDK v6 needs 6.0
 - Check the resolved `ai` version, not the `package.json` range: the lockfile, or the project's package manager (`npm ls ai`, `pnpm why ai`, `yarn why ai`, `bun pm ls`). In a monorepo, check the workspace that runs the agent.
 - On v6 6.0.108 to 6.0.110 the app runs normally, but the AI SDK never calls the integration, so no trace is sent and nothing is logged, even in debug mode. On 6.0.107 and earlier, TypeScript rejects `integrations` (TS2353); don't cast around it.
 - On a v6 release below 6.0.111, upgrade `ai` with the project's package manager (for example `npm install 'ai@^6.0.111'`), stay on v6, run the project's type check or tests, and tell the user the old and new versions and why.
-- Releases of `@uselemma/tracing` after 7.15.1 declare `ai` as an optional peer dependency that excludes 6.0.0 to 6.0.110. Next to those releases, pnpm and Yarn 4 warn; npm either raises `ai` within the project's range, which changes the lockfile, or fails with `ERESOLVE`; Yarn 1 and Bun say nothing, so still check the resolved version. Fix a warning or `ERESOLVE` by upgrading `ai` as above, not with `--legacy-peer-deps` or `--force`.
+- From 7.15.2, `@uselemma/tracing` declares `ai` as an optional peer dependency that excludes 6.0.0 to 6.0.110. Next to those releases, pnpm and Yarn 4 warn; npm either raises `ai` within the project's range, which changes the lockfile, or fails with `ERESOLVE`; Yarn 1 and Bun say nothing, so still check the resolved version. Fix a warning or `ERESOLVE` by upgrading `ai` as above, not with `--legacy-peer-deps` or `--force`.
 
 ## Decision Path
 
