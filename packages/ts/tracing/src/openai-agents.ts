@@ -443,9 +443,16 @@ export function openAIAgents(
     const spanStartedAt = startedAt(span);
     noteBounds(trace, spanStartedAt, undefined);
 
+    const parentId =
+      span.parentId &&
+      span.parentId !== span.spanId &&
+      (spans.has(span.parentId) || endedSpans.has(span.parentId))
+        ? span.parentId
+        : null;
+
     const base = {
       id: span.spanId,
-      parentId: span.parentId ?? null,
+      parentId,
       name: spanName(data),
       input,
       metadata: options.metadata,

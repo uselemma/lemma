@@ -98,8 +98,10 @@ export type NormalizeMessagesOptions = {
   defaultRole?: "system" | "developer" | "user" | "assistant";
 };
 
-const DATA_URI_RE = /^\s*data:([^;,]*)(;base64)?,([\s\S]*)$/i;
+const DATA_URI_RE =
+  /^\s*data:([^;,]*)(?:;[^;,=]+=[^;,]*)*(;base64)?,([\s\S]*)$/i;
 const EXTERNAL_URI_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:[^\s]+$/;
+const RFC3986_DISALLOWED_CHARS_RE = /[\s"<>\\^`{|}\u0000-\u001F\u007F]/;
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
@@ -157,19 +159,30 @@ function parseDataUri(uri: string): {
   };
 }
 
+function isRfc3986SafeHref(href: string): boolean {
+  if (!href || /^\s*data:/i.test(href)) return false;
+  if (RFC3986_DISALLOWED_CHARS_RE.test(href)) return false;
+  // Reject unescaped brackets outside an IPv6 authority host.
+  const withoutScheme = href.replace(/^[a-zA-Z][a-zA-Z0-9+.-]*:/, "");
+  const pathPart = withoutScheme.startsWith("//")
+    ? withoutScheme.slice(2).replace(/^[^/?#]*/, "")
+    : withoutScheme;
+  if (/[[\]]/.test(pathPart)) return false;
+  return true;
+}
+
 function sanitizeExternalUrl(value: unknown): string | undefined {
   if (value instanceof URL) {
-    const href = value.href;
-    return /^\s*data:/i.test(href) ? undefined : href;
+    return isRfc3986SafeHref(value.href) ? value.href : undefined;
   }
   if (typeof value !== "string") return undefined;
   const trimmed = value.trim();
   if (!trimmed || /^\s*data:/i.test(trimmed)) return undefined;
   if (!EXTERNAL_URI_RE.test(trimmed)) return undefined;
   try {
-    // Confirm valid RFC 3986 URI syntax for ajv-formats "uri".
-    new URL(trimmed);
-    return trimmed;
+    // Use percent-encoded href and verify RFC 3986 compatibility for ajv-formats "uri".
+    const parsed = new URL(trimmed);
+    return isRfc3986SafeHref(parsed.href) ? parsed.href : undefined;
   } catch {
     return undefined;
   }
@@ -512,11 +525,11 @@ function normalizeToolCallEntry(
   const name = normalizeSingleLineTrimmed(rawName) ?? "unknown_tool";
   const rawId =
     resolveToolCallIdFromSources([record], [
-      "id",
-      "toolCallId",
-      "tool_call_id",
       "call_id",
       "callId",
+      "tool_call_id",
+      "toolCallId",
+      "id",
     ]) ?? `call_${fallbackIndex}`;
   const rawArgs =
     fn?.arguments ?? record.arguments ?? record.args ?? record.input;
@@ -689,7 +702,7 @@ function buildToolResultMessage(
   const name =
     normalizeSingleLineTrimmed(options.name) ??
     knownToolNames.get(toolCallId) ??
-    ctx.toolNamesByCallId?.get(toolCallId) ??
+    normalizeSingleLineTrimmed(ctx.toolNamesByCallId?.get(toolCallId)) ??
     "unknown_tool";
   const unwrapped = unwrapAiSdkToolOutput(options.rawContent);
   const isError =
@@ -947,7 +960,7 @@ export function normalizeMessages(
             callCounter += 1;
             const partCallId = resolveToolCallIdFromSources(
               [p, record, kwargs],
-              OPENAI_TOOL_CALL_ID_KEYS,
+              [...OPENAI_TOOL_CALL_ID_KEYS, "tool_use_id"],
             );
             const partName =
               typeof p.toolName === "string"
@@ -1059,6 +1072,16 @@ export function normalizeMessages(
             if (call) extractedToolCalls.push(call);
             continue;
           }
+          // AI SDK step content arrays include executed tool-result / tool-error
+          // entries beside tool-call parts; do not serialize them as assistant text.
+          if (
+            p &&
+            (p.type === "tool-result" ||
+              p.type === "tool-error" ||
+              p.type === "tool_result")
+          ) {
+            continue;
+          }
           const block = normalizeContentBlock(part);
           if (block) blocks.push(block);
         }
@@ -1162,8 +1185,13 @@ function asPlainJsonObject(
 ): Record<string, unknown> | undefined {
   const record = asRecord(value);
   if (!record) return undefined;
-  // Avoid attaching live schema objects (e.g. Zod) that aren't plain JSON schemas.
-  if ("_def" in record && typeof record.parse === "function") return undefined;
+  // Avoid attaching live schema objects (e.g. Zod v3/v4) that aren't plain JSON schemas.
+  if (
+    ("_def" in record || "_zod" in record) &&
+    typeof record.parse === "function"
+  ) {
+    return undefined;
+  }
   if ("jsonSchema" in record && asRecord(record.jsonSchema)) {
     return record.jsonSchema as Record<string, unknown>;
   }

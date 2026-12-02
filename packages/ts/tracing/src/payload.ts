@@ -99,9 +99,34 @@ export function dedupMarker(parentId: string): DeduplicationSentinel {
 
 function canonicalSort(value: unknown, seen: WeakSet<object>): unknown {
   if (value === null || typeof value !== "object") return value;
+  if (ArrayBuffer.isView(value)) {
+    return `[binary ${value.byteLength} bytes]`;
+  }
+  const tag = Object.prototype.toString.call(value);
+  if (tag === "[object ArrayBuffer]" || tag === "[object SharedArrayBuffer]") {
+    const byteLength = (value as { byteLength?: unknown }).byteLength;
+    if (typeof byteLength === "number" && Number.isFinite(byteLength)) {
+      return `[binary ${byteLength} bytes]`;
+    }
+  }
+  if (typeof Blob !== "undefined" && value instanceof Blob) {
+    return `[binary ${value.size} bytes]`;
+  }
   if (seen.has(value)) return "[Circular]";
   seen.add(value);
   try {
+    const toJSON = (value as { toJSON?: unknown }).toJSON;
+    if (typeof toJSON === "function") {
+      try {
+        const serialized: unknown = toJSON.call(value);
+        if (serialized !== value) return canonicalSort(serialized, seen);
+      } catch {
+        // Fall through to own properties.
+      }
+    }
+    if (value instanceof Error) {
+      return { name: value.name, message: value.message };
+    }
     if (Array.isArray(value)) {
       return value.map((item) => canonicalSort(item, seen));
     }
@@ -247,6 +272,119 @@ function collectRecordTargets(
           }
         }
       }
+      if (Array.isArray(msg.tool_calls)) {
+        for (const call of msg.tool_calls) {
+          if (!call || typeof call !== "object" || Array.isArray(call)) {
+            continue;
+          }
+          const callRec = call as Record<string, unknown>;
+          if (
+            typeof callRec.arguments === "string" &&
+            callRec.arguments.length > TRUNCATION_PREVIEW_CHARS
+          ) {
+            targets.push({
+              container: callRec,
+              key: "arguments",
+              value: callRec.arguments,
+              bytes: encodedByteLength(callRec.arguments),
+              stringOnly: true,
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // Retrieval / reranker document contents
+  for (const docsKey of [
+    "retrieval_documents",
+    "reranker_input_documents",
+    "reranker_output_documents",
+  ] as const) {
+    const docs = record[docsKey];
+    if (!Array.isArray(docs)) continue;
+    for (const doc of docs) {
+      if (!doc || typeof doc !== "object" || Array.isArray(doc)) continue;
+      const docRec = doc as Record<string, unknown>;
+      if (
+        typeof docRec.content === "string" &&
+        docRec.content.length > TRUNCATION_PREVIEW_CHARS
+      ) {
+        targets.push({
+          container: docRec,
+          key: "content",
+          value: docRec.content,
+          bytes: encodedByteLength(docRec.content),
+          stringOnly: true,
+        });
+      }
+    }
+  }
+
+  // Prompt template string
+  if (
+    typeof record.prompt_template === "string" &&
+    record.prompt_template.length > TRUNCATION_PREVIEW_CHARS
+  ) {
+    targets.push({
+      container: record,
+      key: "prompt_template",
+      value: record.prompt_template,
+      bytes: encodedByteLength(record.prompt_template),
+      stringOnly: true,
+    });
+  }
+
+  // Tool definitions (description / parameters)
+  if (Array.isArray(record.tools)) {
+    for (const tool of record.tools) {
+      if (!tool || typeof tool !== "object" || Array.isArray(tool)) continue;
+      const toolRec = tool as Record<string, unknown>;
+      if (
+        typeof toolRec.description === "string" &&
+        toolRec.description.length > TRUNCATION_PREVIEW_CHARS
+      ) {
+        targets.push({
+          container: toolRec,
+          key: "description",
+          value: toolRec.description,
+          bytes: encodedByteLength(toolRec.description),
+          stringOnly: true,
+        });
+      }
+      if (
+        toolRec.parameters &&
+        typeof toolRec.parameters === "object" &&
+        !Array.isArray(toolRec.parameters)
+      ) {
+        targets.push({
+          container: toolRec,
+          key: "parameters",
+          value: toolRec.parameters,
+          bytes: encodedByteLength(toolRec.parameters),
+          stringOnly: false,
+        });
+      }
+    }
+  }
+
+  // Invocation parameters entries
+  if (
+    record.invocation_parameters &&
+    typeof record.invocation_parameters === "object" &&
+    !Array.isArray(record.invocation_parameters)
+  ) {
+    const params = record.invocation_parameters as Record<string, unknown>;
+    for (const [paramKey, paramValue] of Object.entries(params)) {
+      if (STRUCTURAL_PAYLOAD_KEYS.has(paramKey)) continue;
+      if (paramValue === undefined || paramValue === null) continue;
+      targets.push({
+        container: params,
+        key: paramKey,
+        value: paramValue,
+        bytes: encodedByteLength(paramValue),
+        stringOnly: false,
+      });
     }
   }
 }

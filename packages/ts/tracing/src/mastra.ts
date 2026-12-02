@@ -192,13 +192,42 @@ function asOutputMessages(
       raw = [output];
     } else if (
       typeof record.text === "string" ||
+      typeof record.reasoning === "string" ||
+      typeof record.reasoningText === "string" ||
       Array.isArray(record.toolCalls) ||
       Array.isArray(record.tool_calls) ||
       Array.isArray(record.content)
     ) {
       const assistant: Record<string, unknown> = { role: "assistant" };
+      if (typeof record.reasoning === "string" && record.reasoning) {
+        assistant.reasoning = record.reasoning;
+      } else if (
+        typeof record.reasoningText === "string" &&
+        record.reasoningText
+      ) {
+        assistant.reasoningText = record.reasoningText;
+      }
+      let contentHasToolCalls = false;
       if (Array.isArray(record.content)) {
-        assistant.content = record.content;
+        const filtered = record.content.filter((part) => {
+          if (!part || typeof part !== "object" || Array.isArray(part)) {
+            return true;
+          }
+          const type = (part as { type?: unknown }).type;
+          if (
+            type === "tool-call" ||
+            type === "tool_use" ||
+            type === "function_call"
+          ) {
+            contentHasToolCalls = true;
+          }
+          return (
+            type !== "tool-result" &&
+            type !== "tool-error" &&
+            type !== "tool_result"
+          );
+        });
+        assistant.content = filtered;
       } else if (typeof record.text === "string") {
         assistant.content = record.text;
       }
@@ -207,7 +236,7 @@ function asOutputMessages(
         : Array.isArray(record.toolCalls)
           ? record.toolCalls
           : undefined;
-      if (calls && calls.length > 0) {
+      if (!contentHasToolCalls && calls && calls.length > 0) {
         assistant.tool_calls = calls;
       }
       raw = [assistant];

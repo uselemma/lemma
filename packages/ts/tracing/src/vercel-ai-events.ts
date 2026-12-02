@@ -297,21 +297,42 @@ function canonicalAssistantOutputMessages(
   event: OutcomeEvent,
   options?: NormalizeMessagesOptions,
 ): CanonicalMessage[] | undefined {
-  if (Array.isArray(event.content) && event.content.length > 0) {
-    const normalized = normalizeMessages(
-      [{ role: "assistant", content: event.content }],
-      options,
-    );
-    if (normalized.length > 0) return normalized;
-  }
+  const hasContentArray = Array.isArray(event.content) && event.content.length > 0;
+  const contentParts = hasContentArray
+    ? event.content!.filter((part) => {
+        if (!part || typeof part !== "object" || Array.isArray(part)) return true;
+        const type = (part as { type?: unknown }).type;
+        return (
+          type !== "tool-result" &&
+          type !== "tool-error" &&
+          type !== "tool_result"
+        );
+      })
+    : [];
+  const contentHasToolCalls = contentParts.some(
+    (part) =>
+      part &&
+      typeof part === "object" &&
+      !Array.isArray(part) &&
+      ((part as { type?: unknown }).type === "tool-call" ||
+        (part as { type?: unknown }).type === "tool_use" ||
+        (part as { type?: unknown }).type === "function_call"),
+  );
 
   const rawAssistant: Record<string, unknown> = { role: "assistant" };
   let hasData = false;
-  if (typeof event.text === "string" && event.text.length > 0) {
+  if (contentParts.length > 0) {
+    rawAssistant.content = contentParts;
+    hasData = true;
+  } else if (typeof event.text === "string" && event.text.length > 0) {
     rawAssistant.content = event.text;
     hasData = true;
   }
-  if (Array.isArray(event.toolCalls) && event.toolCalls.length > 0) {
+  if (
+    !contentHasToolCalls &&
+    Array.isArray(event.toolCalls) &&
+    event.toolCalls.length > 0
+  ) {
     rawAssistant.tool_calls = event.toolCalls.map((call) => ({
       id: call.toolCallId,
       name: call.toolName,
@@ -325,7 +346,10 @@ function canonicalAssistantOutputMessages(
   }
   if (!hasData) return undefined;
 
-  const normalized = normalizeMessages([rawAssistant], options);
+  const normalized = normalizeMessages([rawAssistant], {
+    ...options,
+    defaultRole: "assistant",
+  });
   return normalized.length > 0 ? normalized : undefined;
 }
 

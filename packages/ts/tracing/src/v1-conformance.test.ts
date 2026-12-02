@@ -1259,4 +1259,261 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
       expect(toolSpans[1].status).not.toBe("ERROR");
     });
   });
+
+  describe("edge-case regressions", () => {
+    it("prefers call_id over item id (fc_...) on OpenAI Responses function_call items", () => {
+      const messages = normalizeMessages([
+        {
+          type: "function_call",
+          id: "fc_item_999",
+          call_id: "call_actual_1",
+          name: "lookup_order",
+          arguments: '{"id":"42"}',
+        },
+        {
+          type: "function_call_output",
+          call_id: "call_actual_1",
+          output: '{"status":"shipped"}',
+        },
+      ]);
+
+      expect(messages).toEqual([
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [
+            {
+              id: "call_actual_1",
+              name: "lookup_order",
+              arguments: '{"id":"42"}',
+            },
+          ],
+        },
+        {
+          role: "tool",
+          tool_call_id: "call_actual_1",
+          name: "lookup_order",
+          content: '{"status":"shipped"}',
+          is_error: false,
+        },
+      ]);
+    });
+
+    it("strips tool-result/tool-error parts from Vercel AI assistant step content and keeps sibling toolCalls", async () => {
+      const fetchMock = ingestFetchMock();
+      const integration = vercelAI({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+
+      integration.onStart?.({
+        callId: "call-strip",
+        functionId: "agent",
+        model: { provider: "openai", modelId: "gpt-4o" },
+        prompt: "Lookup",
+      });
+      integration.onStepStart?.({
+        callId: "call-strip",
+        provider: "openai",
+        modelId: "gpt-4o",
+        stepNumber: 0,
+        messages: [{ role: "user", content: "Lookup" }],
+      } as never);
+      integration.onStepEnd?.({
+        callId: "call-strip",
+        stepNumber: 0,
+        model: { provider: "openai", modelId: "gpt-4o" },
+        content: [
+          { type: "text", text: "Checking..." },
+          {
+            type: "tool-call",
+            toolCallId: "tc_1",
+            toolName: "lookup",
+            input: { id: "1" },
+          },
+          {
+            type: "tool-result",
+            toolCallId: "tc_1",
+            toolName: "lookup",
+            output: { secret: "should-not-leak-as-assistant-text" },
+          },
+        ],
+      } as never);
+      await integration.onEnd?.({ callId: "call-strip", text: "Done" });
+      await integration.flush();
+
+      const payload = ingestBody(fetchMock);
+      assertValidV1TracePayload(payload, "vercel-ai strip tool-result");
+      expect(payload.trace.spans[0].llm_output_messages).toEqual([
+        {
+          role: "assistant",
+          content: "Checking...",
+          tool_calls: [
+            { id: "tc_1", name: "lookup", arguments: '{"id":"1"}' },
+          ],
+        },
+      ]);
+    });
+
+    it("percent-encodes or drops RFC-3986-invalid external image URLs and trims toolNamesByCallId", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemma = new Lemma({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+
+      const normalized = normalizeMessages(
+        [
+          {
+            role: "user",
+            content: [
+              { type: "image", image: "https://example.com/café.png" },
+              { type: "image", image: "https://example.com/bad|pipe.png" },
+              {
+                type: "image",
+                image: "data:image/png;charset=utf-8;base64,iVBORw0KGgo=",
+              },
+            ],
+          },
+          {
+            role: "tool",
+            tool_call_id: "tc_ws",
+            content: "ok",
+          },
+        ],
+        {
+          toolNamesByCallId: new Map([["tc_ws", "  trimmed_tool  "]]),
+        },
+      );
+
+      await lemma.trace({ name: "url-sanitization", input: "img" }, (trace) => {
+        trace.recordGeneration({
+          name: "gen",
+          model: "gpt-4o",
+          llmInputMessages: normalized,
+          llmOutputMessages: [{ role: "assistant", content: "seen" }],
+        });
+        return "seen";
+      });
+
+      const payload = ingestBody(fetchMock);
+      assertValidV1TracePayload(payload, "url and tool name sanitization");
+      expect(normalized[0]).toEqual({
+        role: "user",
+        content: [
+          { type: "image", url: "https://example.com/caf%C3%A9.png" },
+          { type: "image", byte_length: 24 },
+          { type: "image", mime_type: "image/png", byte_length: 8 },
+        ],
+      });
+      expect(normalized[1]).toMatchObject({
+        role: "tool",
+        name: "trimmed_tool",
+      });
+    });
+
+    it("does not mutate caller metadata under maxPayloadBytes or falsely dedup distinct Dates", async () => {
+      const fetchMock = ingestFetchMock();
+      const sharedMeta = { note: "z".repeat(4_000) };
+      const lemma = new Lemma({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+        maxPayloadBytes: 2_000,
+        deduplicateSpanInputs: true,
+      });
+
+      await lemma.trace({ name: "immutability", input: "x" }, (trace) => {
+        const parent = trace.startSpan({
+          id: "p1",
+          name: "parent",
+          input: { at: new Date("2026-01-01T00:00:00.000Z") },
+          metadata: sharedMeta,
+        });
+        parent
+          .startSpan({
+            id: "c1",
+            name: "child",
+            input: { at: new Date("2026-12-31T00:00:00.000Z") },
+            metadata: sharedMeta,
+          })
+          .end({ output: "ok" });
+        parent.end({ output: "ok" });
+        return "ok";
+      });
+
+      expect(typeof sharedMeta.note).toBe("string");
+      expect(sharedMeta.note.length).toBe(4_000);
+      const payload = ingestBody(fetchMock);
+      assertValidV1TracePayload(payload, "immutability and distinct Dates");
+      expect(payload.trace.spans[1].input).toEqual({
+        at: "2026-12-31T00:00:00.000Z",
+      });
+    });
+
+    it("handles serialized LangChain constructor messages and Mastra reasoning without duplicating tool_calls", async () => {
+      const fetchMock = ingestFetchMock();
+      const handler = langChain({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+
+      await handler.handleChatModelStart(
+        { id: ["langchain_openai", "AzureChatOpenAI"], lc: 1, type: "not_implemented" },
+        [
+          [
+            {
+              lc: 1,
+              type: "constructor",
+              id: ["langchain_core", "messages", "AIMessage"],
+              kwargs: {
+                content: "",
+                tool_calls: [{ id: "tc_lc", name: "fetch", args: { q: 1 } }],
+              },
+            } as never,
+            {
+              lc: 1,
+              type: "constructor",
+              id: ["langchain_core", "messages", "ToolMessage"],
+              kwargs: {
+                tool_call_id: "tc_lc",
+                name: "fetch",
+                content: '{"error":"timeout"}',
+              },
+            } as never,
+          ],
+        ],
+        "llm-lc-ctor",
+      );
+      await handler.handleLLMEnd(
+        {
+          generations: [[{ text: "Failed", message: new AIMessage("Failed") }]],
+          llmOutput: { model_name: "gpt-4o" },
+        },
+        "llm-lc-ctor",
+      );
+      await handler.flush();
+
+      const payload = ingestBody(fetchMock);
+      assertValidV1TracePayload(payload, "langchain constructor messages");
+      expect(payload.trace.spans[0].provider).toBe("azure");
+      expect(payload.trace.spans[0].llm_input_messages).toEqual([
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: "tc_lc", name: "fetch", arguments: '{"q":1}' }],
+        },
+        {
+          role: "tool",
+          tool_call_id: "tc_lc",
+          name: "fetch",
+          content: '{"error":"timeout"}',
+          is_error: true,
+        },
+      ]);
+    });
+  });
 });

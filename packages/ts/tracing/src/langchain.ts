@@ -102,34 +102,34 @@ type StoredTrace = {
 };
 
 const KNOWN_PROVIDERS = [
+  "azure_openai",
+  "azure",
   "openai",
   "anthropic",
-  "azure",
-  "azure_openai",
-  "google",
   "google_genai",
   "google_vertexai",
   "vertexai",
-  "bedrock",
+  "google",
   "amazon_bedrock",
+  "bedrock",
   "cohere",
-  "mistral",
   "mistralai",
+  "mistral",
   "groq",
   "fireworks",
   "together",
   "ollama",
-  "huggingface",
   "huggingface_hub",
+  "huggingface",
   "deepseek",
   "xai",
   "perplexity",
 ] as const;
 
 const CLASS_PROVIDER_HINTS: Array<[RegExp, string]> = [
+  [/azure/i, "azure"],
   [/openai/i, "openai"],
   [/anthropic|claude/i, "anthropic"],
-  [/azure/i, "azure"],
   [/vertex/i, "google"],
   [/google|gemini/i, "google"],
   [/bedrock|amazon/i, "bedrock"],
@@ -211,14 +211,24 @@ function messageRole(message: unknown): string | undefined {
   const record = message as Record<string, unknown>;
   if (typeof record.role === "string" && record.role) return record.role;
 
-  const type =
+  const rawType =
     (typeof record.type === "string" && record.type) ||
     (typeof record._type === "string" && record._type) ||
     (typeof (record as { getType?: () => string }).getType === "function"
       ? (record as { getType: () => string }).getType()
       : undefined);
+  // Serialized LangChain messages use `{ lc: 1, type: "constructor", id: [..., "AIMessage"] }`.
+  const type =
+    rawType === "constructor" || rawType === "message" ? undefined : rawType;
 
   if (!type) {
+    const kwargs = asRecord(record.kwargs);
+    if (kwargs && typeof kwargs.role === "string" && kwargs.role) {
+      return kwargs.role;
+    }
+    if (kwargs && typeof kwargs.type === "string" && kwargs.type) {
+      return roleFromClassName(kwargs.type) ?? kwargs.type;
+    }
     const id = record.id;
     if (Array.isArray(id) && id.length > 0) {
       return roleFromClassName(String(id[id.length - 1]));
@@ -637,7 +647,9 @@ function resolveToolCallId(
 
 function providerFromId(id: unknown): string | undefined {
   if (!Array.isArray(id)) return undefined;
-  for (const part of id) {
+  // Walk from most-specific segment (class name, e.g. AzureChatOpenAI) to package name (e.g. langchain_openai).
+  for (let index = id.length - 1; index >= 0; index -= 1) {
+    const part = id[index];
     if (typeof part !== "string") continue;
     const lower = part.toLowerCase().replace(/-/g, "_");
     for (const provider of KNOWN_PROVIDERS) {
@@ -689,8 +701,11 @@ function llmProvider(
       "llmProvider",
     ]) {
       const value = source[key];
-      if (typeof value === "string" && value && value !== "langchain") {
-        return value;
+      if (typeof value === "string") {
+        const trimmed = value.trim();
+        if (trimmed && trimmed !== "langchain") {
+          return trimmed;
+        }
       }
     }
   }
@@ -1545,14 +1560,20 @@ export class LemmaLangChainCallbackHandler {
     if (!run) return;
     const endedAt = new Date();
     const outputRecord = asRecord(output);
+    const outputKwargs = asRecord(outputRecord?.kwargs);
     const resolvedCallId =
       run.toolCallId ??
-      resolveToolCallId(undefined, [
-        outputRecord,
-        asRecord(outputRecord?.kwargs),
-      ]);
+      resolveToolCallId(undefined, [outputRecord, outputKwargs]);
+    const toolContent =
+      outputRecord && "content" in outputRecord
+        ? outputRecord.content
+        : outputKwargs && "content" in outputKwargs
+          ? outputKwargs.content
+          : undefined;
     const softError =
-      toolMessageStatusError(output) ?? toolResultError(output);
+      toolMessageStatusError(output) ??
+      toolResultError(output) ??
+      (toolContent !== undefined ? toolResultError(toolContent) : null);
     const stored = this.storedTrace(run.owningTraceId);
     if (stored && resolvedCallId) {
       if (run.toolName) {

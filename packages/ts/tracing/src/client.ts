@@ -427,11 +427,72 @@ function asPlainObject(value: unknown): Record<string, unknown> | undefined {
   return value as Record<string, unknown>;
 }
 
+const RFC3339_TIMESTAMP_RE =
+  /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i;
+
 function iso(
   value: Date | string | null | undefined,
 ): string | null | undefined {
   if (value == null) return value;
-  return value instanceof Date ? value.toISOString() : value;
+  if (value instanceof Date) {
+    return Number.isNaN(value.getTime()) ? undefined : value.toISOString();
+  }
+  const trimmed = value.trim();
+  if (!trimmed) return undefined;
+  const parsed = new Date(trimmed);
+  if (Number.isNaN(parsed.getTime())) return undefined;
+  return RFC3339_TIMESTAMP_RE.test(trimmed) ? trimmed : parsed.toISOString();
+}
+
+function firstTrimmed(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    const normalized = normalizeSingleLineTrimmed(value);
+    if (normalized !== undefined) return normalized;
+  }
+  return undefined;
+}
+
+function firstNonBlank(...values: unknown[]): string | undefined {
+  for (const value of values) {
+    const normalized = nonBlankString(value);
+    if (normalized !== undefined) return normalized;
+  }
+  return undefined;
+}
+
+function cloneForTransform<T>(value: T, seen = new WeakMap<object, unknown>()): T {
+  if (value === null || typeof value !== "object") return value;
+  if (
+    value instanceof Date ||
+    value instanceof RegExp ||
+    value instanceof URL ||
+    value instanceof Error ||
+    ArrayBuffer.isView(value)
+  ) {
+    return value;
+  }
+  const tag = Object.prototype.toString.call(value);
+  if (tag === "[object ArrayBuffer]" || tag === "[object SharedArrayBuffer]") {
+    return value;
+  }
+  if (typeof Blob !== "undefined" && value instanceof Blob) return value;
+  if (seen.has(value)) return seen.get(value) as T;
+
+  if (Array.isArray(value)) {
+    const copy: unknown[] = [];
+    seen.set(value, copy);
+    for (let i = 0; i < value.length; i += 1) {
+      copy[i] = cloneForTransform(value[i], seen);
+    }
+    return copy as unknown as T;
+  }
+
+  const copy: Record<string, unknown> = {};
+  seen.set(value, copy);
+  for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+    copy[key] = cloneForTransform(entry, seen);
+  }
+  return copy as T;
 }
 
 function timestampMs(value: Date | string | null | undefined): number | null {
@@ -611,13 +672,15 @@ function normalizeSpan(
   const metadata = asPlainObject(options.metadata);
   if (metadata !== undefined) span.metadata = metadata;
 
-  const provider = normalizeSingleLineTrimmed(
-    options.provider ?? options.llmProvider ?? options.llmSystem,
+  const provider = firstTrimmed(
+    options.provider,
+    options.llmProvider,
+    options.llmSystem,
   );
   const usage = toWireTokenUsage(resolveUsage(options));
 
   if (type === "generation") {
-    const model = nonBlankString(options.model ?? options.llmModelName);
+    const model = firstNonBlank(options.model, options.llmModelName);
     if (model !== undefined) span.model = model;
     if (provider !== undefined) span.provider = provider;
 
@@ -827,19 +890,24 @@ export class SpanHandle {
         id: this.id,
         startedAt: this.options.startedAt,
         endedAt: options.endedAt ?? new Date(),
-        // Keep a start-time model when end() omits it or would overwrite
-        // with undefined. Fill in from the response only when unset.
-        model: this.options.model ?? options.model,
-        // Keep a start-time provider when end() omits or blanks it.
-        provider:
-          normalizeSingleLineTrimmed(
-            options.provider ?? options.llmProvider ?? options.llmSystem,
-          ) ??
-          normalizeSingleLineTrimmed(
-            this.options.provider ??
-              this.options.llmProvider ??
-              this.options.llmSystem,
-          ),
+        // Prefer a resolved response model passed to end() over start-time model,
+        // without letting undefined/blank erase start-time model or letting
+        // deprecated llmModelName override an explicit model.
+        model: firstNonBlank(
+          options.model,
+          this.options.model,
+          options.llmModelName,
+          this.options.llmModelName,
+        ),
+        // Prefer end-time provider when non-blank, otherwise keep start-time provider.
+        provider: firstTrimmed(
+          options.provider,
+          options.llmProvider,
+          options.llmSystem,
+          this.options.provider,
+          this.options.llmProvider,
+          this.options.llmSystem,
+        ),
         // Keep a start-time toolCallId when end() omits or blanks it; fill in
         // at end when unset (e.g. OpenAI Agents recovering call_id on span end).
         toolCallId:
@@ -2148,9 +2216,17 @@ export class Lemma {
     | DeliveryFailure
   > {
     try {
-      let payload = this.stampClientDefaults(
+      const rawPayload = this.stampClientDefaults(
         context.toPayload(this.projectId, startedAt, endedAt),
       );
+      const needsTransform =
+        this.deduplicateSpanInputs ||
+        this.beforeSend !== undefined ||
+        this.maxPayloadBytes !== undefined;
+      // Clone container objects before dedup/beforeSend/cap so live TraceContext
+      // spans and caller-owned metadata are never mutated, without double-running
+      // stringifyTraceJson's string cap.
+      let payload = needsTransform ? cloneForTransform(rawPayload) : rawPayload;
       if (this.deduplicateSpanInputs) {
         payload = applySpanContentDedup(payload);
       }
