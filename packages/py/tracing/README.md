@@ -380,10 +380,9 @@ Use native SDK keyword arguments for OpenInference-style fields:
 - provenance: every child span includes `lemma.sdk.language` and
   `lemma.sdk.integration` (`manual` by default; framework integrations override)
 - metadata: each `metadata` key becomes an attribute on its span. `lemma`
-  and keys starting with `lemma.`, in metadata or `attributes` and including
-  a nested `lemma` object, are reserved for Lemma, which sets keys such as
-  `lemma.thread_id` and `lemma.release` on the root, so give your own keys
-  another prefix. [Reserved metadata keys](https://docs.uselemma.ai/reference/trace-contract#reserved-metadata-keys)
+  and keys starting with `lemma.`, in metadata and attributes, are reserved
+  for Lemma. Lemma sets keys such as `lemma.thread_id` and `lemma.release`
+  on the root, so give your own keys another prefix. [Reserved metadata keys](https://docs.uselemma.ai/reference/trace-contract#reserved-metadata-keys)
   lists every key Lemma sets
 - tools: `tool_description`, `tool_parameters`, `user_facing_message`
 - embeddings and rerankers: `embedding_model_name`,

@@ -476,9 +476,9 @@ These are Lemma-specific extensions (not OpenTelemetry GenAI canonical names).
 
 ## Reserved metadata keys
 
-Lemma reserves `lemma` and keys that start with `lemma.`, in metadata and attributes, on the trace and its spans. Ingest copies each `metadata` key onto its span as an attribute, next to the keys below, so Lemma reads a reserved key of yours as its own. For example, your own `lemma.thread_id` on a trace sent without a thread ID puts the trace in that thread. Give your keys another prefix, such as your app’s name.
+Lemma reserves `lemma` and keys that start with `lemma.`, in trace and span `metadata` and in span `attributes`. Ingest copies each `metadata` key onto its span as an attribute, next to the keys below, so Lemma reads a reserved key of yours as its own. For example, your own `lemma.thread_id` on a trace sent without a thread ID puts the trace in that thread. Give your keys another prefix, such as your app’s name.
 
-Lemma reads dotted keys through nested objects too, so `metadata: { lemma: { thread_id: "t" } }` counts as `lemma.thread_id`. A reserved key in a span’s raw `attributes` replaces the value the SDK sets, such as `lemma.sdk.integration`.
+When Lemma reads its own keys, it walks nested objects too, so `metadata: { lemma: { thread_id: "t" } }` counts as `lemma.thread_id`. In a span’s raw `attributes`, a string `lemma.sdk.integration` replaces the integration name the SDK records, and a reserved key the SDK doesn’t set itself reaches Lemma as is.
 
 Lemma sets these keys:
 
