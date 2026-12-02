@@ -1,5 +1,5 @@
 import { readFile, readdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { join, posix, sep } from "node:path";
 
 /** Manifest fields a package manager installs for the package's consumers. */
 const INSTALLED_DEPENDENCY_FIELDS = [
@@ -8,6 +8,12 @@ const INSTALLED_DEPENDENCY_FIELDS = [
   "peerDependencies",
 ] as const;
 
+type DependencyField = (typeof INSTALLED_DEPENDENCY_FIELDS)[number];
+
+type Manifest = { files?: string[] } & Partial<
+  Record<DependencyField, Record<string, string>>
+>;
+
 /** Shipped files that can load a module: scripts and type declarations. */
 const LOADING_FILE = /\.(?:[cm]?js|d\.[cm]?ts)$/;
 
@@ -15,7 +21,10 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/** The scripts and declarations a manifest's `files` field ships. */
+/**
+ * The scripts and declarations a manifest's `files` field ships, as
+ * `/`-separated paths on every platform.
+ */
 async function shippedLoadingFiles(
   packageRoot: string,
   files: readonly string[],
@@ -25,7 +34,7 @@ async function shippedLoadingFiles(
     const path = join(packageRoot, entry);
     const names = (await stat(path)).isDirectory()
       ? (await readdir(path, { recursive: true })).map((name) =>
-          join(entry, name),
+          posix.join(entry, ...name.split(sep)),
         )
       : [entry];
     shipped.push(...names.filter((name) => LOADING_FILE.test(name)));
@@ -48,13 +57,10 @@ export async function unbundledDependency(
 ): Promise<{ manifestFields: string[]; importingFiles: string[] }> {
   const manifest = JSON.parse(
     await readFile(join(packageRoot, "package.json"), "utf8"),
-  ) as Record<string, unknown> & { files?: string[] };
-  const manifestFields = INSTALLED_DEPENDENCY_FIELDS.filter((field) => {
-    const entries = manifest[field];
-    return (
-      typeof entries === "object" && entries !== null && dependency in entries
-    );
-  });
+  ) as Manifest;
+  const manifestFields = INSTALLED_DEPENDENCY_FIELDS.filter(
+    (field) => dependency in (manifest[field] ?? {}),
+  );
 
   // Static imports and re-exports, side-effect imports, dynamic imports,
   // require calls, and esbuild's `__require` shim in ESM bundles. A bundled

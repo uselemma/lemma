@@ -106,7 +106,7 @@ describe("unbundledDependency", () => {
       unbundledDependency(root, "@uselemma/tracing"),
     ).resolves.toEqual({
       manifestFields: [],
-      importingFiles: [join("runtime", "nested", "flush.mjs")],
+      importingFiles: ["runtime/nested/flush.mjs"],
     });
   });
 
