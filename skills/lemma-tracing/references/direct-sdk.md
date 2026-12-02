@@ -54,6 +54,8 @@ LEMMA_API_KEY=...
 LEMMA_PROJECT_ID=...
 ```
 
+The client reads both when it's created and throws `Missing LEMMA_API_KEY` or `Missing LEMMA_PROJECT_ID` if either is missing (an `Error` in TypeScript, a `ValueError` in Python). A module-level client like the ones above runs on import, so a missing variable stops the app from starting. The OpenAI Agents integration and the Python LangChain/LangGraph handler create a client the same way. The TypeScript `langChain()` / `langGraph()` handler creates its client on first use, so the app keeps running and LangChain logs `Error in handler LemmaLangChainCallbackHandler … Missing LEMMA_API_KEY` on every run. `vercelAI()` and the Mastra exporter don't throw either: they log `can't send traces: Missing LEMMA_API_KEY` (or `LEMMA_PROJECT_ID`) once and send nothing.
+
 The SDK sends to `https://api.uselemma.ai/traces/ingest` by default, or to `LEMMA_BASE_URL` when it is set. Set `LEMMA_BASE_URL`, or pass `baseUrl` / `base_url` (which wins over it), only for staging or self-hosted deployments.
 
 ## Callback Trace
