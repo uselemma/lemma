@@ -1,0 +1,210 @@
+{
+  "schema_version": 1,
+  "project_id": "12345678-1234-4234-8234-123456789012",
+  "trace": {
+    "id": "trace-all-span-kinds-01",
+    "name": "docs-rag-agent",
+    "input": "How do I configure trace retention?",
+    "output": "Set retention per project under Settings > Retention. Plans default to 30 days.",
+    "status": "OK",
+    "thread_id": "thread-docs-19",
+    "user_id": "user-42",
+    "release": "0.9.1",
+    "environment": "staging",
+    "tags": ["rag", "docs"],
+    "started_at": "2026-12-02T20:05:00.000Z",
+    "ended_at": "2026-12-02T20:05:01.920Z",
+    "duration_ms": 1920,
+    "spans": [
+      {
+        "id": "guard-input",
+        "parent_id": null,
+        "name": "prompt-injection-check",
+        "type": "guardrail",
+        "input": "How do I configure trace retention?",
+        "output": { "allowed": true, "category": "none" },
+        "guardrail_triggered": false,
+        "started_at": "2026-12-02T20:05:00.010Z",
+        "ended_at": "2026-12-02T20:05:00.055Z",
+        "duration_ms": 45,
+        "status": "OK",
+        "attributes": {
+          "lemma.sdk.language": "typescript",
+          "lemma.sdk.integration": "openai-agents"
+        }
+      },
+      {
+        "id": "step-retrieve",
+        "parent_id": null,
+        "name": "retrieve-and-rank",
+        "type": "span",
+        "input": { "query": "trace retention configuration" },
+        "output": { "selected_doc_ids": ["doc-retention-1"] },
+        "input_mime_type": "application/json",
+        "output_mime_type": "application/json",
+        "started_at": "2026-12-02T20:05:00.060Z",
+        "ended_at": "2026-12-02T20:05:00.510Z",
+        "duration_ms": 450,
+        "status": "OK",
+        "attributes": {
+          "lemma.sdk.language": "typescript",
+          "lemma.sdk.integration": "manual"
+        }
+      },
+      {
+        "id": "embed-1",
+        "parent_id": "step-retrieve",
+        "name": "embed-query",
+        "type": "embedding",
+        "model": "text-embedding-3-small",
+        "provider": "openai",
+        "invocation_parameters": {
+          "dimensions": 1536,
+          "encoding_format": "float"
+        },
+        "input": "trace retention configuration",
+        "usage": {
+          "input_tokens": 18
+        },
+        "started_at": "2026-12-02T20:05:00.065Z",
+        "ended_at": "2026-12-02T20:05:00.185Z",
+        "duration_ms": 120,
+        "status": "OK",
+        "attributes": {
+          "lemma.sdk.language": "typescript",
+          "lemma.sdk.integration": "manual"
+        }
+      },
+      {
+        "id": "retrieval-1",
+        "parent_id": "step-retrieve",
+        "name": "vector-search",
+        "type": "retrieval",
+        "input": { "query": "trace retention configuration", "top_k": 2 },
+        "retrieval_documents": [
+          {
+            "id": "doc-retention-1",
+            "content": "Configure trace retention in Settings > Retention. Default is 30 days.",
+            "score": 0.94,
+            "metadata": {
+              "source": "/platform/traces",
+              "section": "retention"
+            }
+          },
+          {
+            "id": "doc-pricing-2",
+            "content": "Enterprise plans support custom retention windows up to 365 days.",
+            "score": 0.81,
+            "metadata": {
+              "source": "/platform/overview",
+              "section": "plans"
+            }
+          }
+        ],
+        "started_at": "2026-12-02T20:05:00.190Z",
+        "ended_at": "2026-12-02T20:05:00.340Z",
+        "duration_ms": 150,
+        "status": "OK",
+        "attributes": {
+          "lemma.sdk.language": "typescript",
+          "lemma.sdk.integration": "langchain"
+        }
+      },
+      {
+        "id": "rerank-1",
+        "parent_id": "step-retrieve",
+        "name": "rerank-candidates",
+        "type": "reranker",
+        "model": "rerank-v3.5",
+        "provider": "cohere",
+        "input": "trace retention configuration",
+        "reranker_input_documents": [
+          {
+            "id": "doc-retention-1",
+            "content": "Configure trace retention in Settings > Retention. Default is 30 days.",
+            "score": 0.94
+          },
+          {
+            "id": "doc-pricing-2",
+            "content": "Enterprise plans support custom retention windows up to 365 days.",
+            "score": 0.81
+          }
+        ],
+        "reranker_output_documents": [
+          {
+            "id": "doc-retention-1",
+            "content": "Configure trace retention in Settings > Retention. Default is 30 days.",
+            "score": 0.98
+          }
+        ],
+        "started_at": "2026-12-02T20:05:00.345Z",
+        "ended_at": "2026-12-02T20:05:00.505Z",
+        "duration_ms": 160,
+        "status": "OK",
+        "attributes": {
+          "lemma.sdk.language": "typescript",
+          "lemma.sdk.integration": "manual"
+        }
+      },
+      {
+        "id": "gen-answer",
+        "parent_id": null,
+        "name": "synthesize-answer",
+        "type": "generation",
+        "model": "claude-sonnet-4-5",
+        "provider": "anthropic",
+        "llm_input_messages": [
+          {
+            "role": "system",
+            "content": "Answer using only the provided documentation excerpts."
+          },
+          {
+            "role": "user",
+            "content": "How do I configure trace retention?\n\nContext: Configure trace retention in Settings > Retention. Default is 30 days."
+          }
+        ],
+        "llm_output_messages": [
+          {
+            "role": "assistant",
+            "content": "Set retention per project under Settings > Retention. Plans default to 30 days."
+          }
+        ],
+        "usage": {
+          "input_tokens": 185,
+          "output_tokens": 22
+        },
+        "finish_reason": "stop",
+        "time_to_first_token_ms": 240,
+        "started_at": "2026-12-02T20:05:00.520Z",
+        "ended_at": "2026-12-02T20:05:01.790Z",
+        "duration_ms": 1270,
+        "status": "OK",
+        "attributes": {
+          "lemma.sdk.language": "go",
+          "lemma.sdk.integration": "manual"
+        }
+      },
+      {
+        "id": "tool-notify",
+        "parent_id": null,
+        "name": "send_user_reply",
+        "type": "tool",
+        "tool_name": "send_user_reply",
+        "tool_call_id": "call_notify_1",
+        "input": {
+          "text": "Set retention per project under Settings > Retention. Plans default to 30 days."
+        },
+        "output": { "delivered": true },
+        "user_facing_message": "Set retention per project under Settings > Retention. Plans default to 30 days.",
+        "started_at": "2026-12-02T20:05:01.800Z",
+        "ended_at": "2026-12-02T20:05:01.910Z",
+        "duration_ms": 110,
+        "status": "OK",
+        "attributes": {
+          "lemma.sdk.language": "go",
+          "lemma.sdk.integration": "manual"
+        }
+      }
+    ]
+  }
+}

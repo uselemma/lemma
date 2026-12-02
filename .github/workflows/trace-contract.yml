@@ -1,0 +1,44 @@
+name: Trace contract
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/trace-contract.yml"
+      - "contract/**"
+      - "scripts/trace-contract*.mjs"
+      - "docs/reference/trace-contract.mdx"
+      - "package.json"
+      - "pnpm-lock.yaml"
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/trace-contract.yml"
+      - "contract/**"
+      - "scripts/trace-contract*.mjs"
+      - "docs/reference/trace-contract.mdx"
+      - "package.json"
+      - "pnpm-lock.yaml"
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Validate trace contract schema, fixtures, and docs
+        run: pnpm contract:check

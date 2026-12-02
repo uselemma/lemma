@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "project_id": "12345678-1234-4234-8234-123456789012",
+  "trace": {
+    "id": "trace-truncated-and-deduplicated-01",
+    "name": "log-analyzer-agent",
+    "input": "Inspect the attached crash bundle and list the top three root causes.",
+    "output": "Root causes identified from the crash bundle: connection pool exhaustion, retry storm, and missing deadline.",
+    "status": "OK",
+    "environment": "production",
+    "started_at": "2026-12-02T20:20:00.000Z",
+    "ended_at": "2026-12-02T20:20:01.200Z",
+    "duration_ms": 1200,
+    "metadata": {
+      "attachment_placeholder": "[binary 2048 bytes]"
+    },
+    "spans": [
+      {
+        "id": "span-plan",
+        "parent_id": null,
+        "name": "analyze-bundle",
+        "type": "span",
+        "input": {
+          "bundle_id": "bundle-9921",
+          "excerpt": "2026-12-02T19:59:00Z ERROR pool exhausted…[truncated 1024 chars]"
+        },
+        "output": {
+          "__lemma_truncated__": true,
+          "kind": "payload_cap",
+          "original_bytes": 131072,
+          "preview": "Full parsed crash report exceeding configured max_payload_bytes…"
+        },
+        "started_at": "2026-12-02T20:20:00.020Z",
+        "ended_at": "2026-12-02T20:20:00.900Z",
+        "duration_ms": 880,
+        "status": "OK",
+        "attributes": {
+          "lemma.sdk.language": "python",
+          "lemma.sdk.integration": "manual"
+        }
+      },
+      {
+        "id": "span-classify",
+        "parent_id": "span-plan",
+        "name": "classify-stack-traces",
+        "type": "span",
+        "input": {
+          "__lemma_deduplicated__": true,
+          "identical_to": "parent.input",
+          "parent_id": "span-plan"
+        },
+        "output": {
+          "__lemma_truncated__": true,
+          "kind": "payload_cap",
+          "original_bytes": 65536,
+          "item_count": 250
+        },
+        "started_at": "2026-12-02T20:20:00.050Z",
+        "ended_at": "2026-12-02T20:20:00.850Z",
+        "duration_ms": 800,
+        "status": "OK",
+        "attributes": {
+          "lemma.sdk.language": "python",
+          "lemma.sdk.integration": "manual"
+        }
+      }
+    ]
+  }
+}

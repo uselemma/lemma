@@ -1,0 +1,89 @@
+{
+  "schema_version": 1,
+  "project_id": "12345678-1234-4234-8234-123456789012",
+  "trace": {
+    "id": "trace-multimodal-01",
+    "name": "claims-intake-agent",
+    "input": "Summarize the attached receipt photo, invoice PDF, and customer voicemail.",
+    "output": "Receipt shows $84.20 for order #1843, matching invoice-1843.pdf. The voicemail asks for an expedited refund.",
+    "status": "OK",
+    "environment": "production",
+    "started_at": "2026-12-02T20:10:00.000Z",
+    "ended_at": "2026-12-02T20:10:03.100Z",
+    "duration_ms": 3100,
+    "spans": [
+      {
+        "id": "gen-multimodal-1",
+        "name": "analyze-claim-attachments",
+        "type": "generation",
+        "model": "gpt-4o",
+        "provider": "openai",
+        "llm_input_messages": [
+          {
+            "role": "system",
+            "content": "Extract totals from receipts and invoices and summarize voicemails."
+          },
+          {
+            "role": "user",
+            "content": [
+              {
+                "type": "text",
+                "text": "Summarize the attached receipt photo, invoice PDF, and customer voicemail."
+              },
+              {
+                "type": "image",
+                "mime_type": "image/png",
+                "url": "https://storage.example.com/claims/receipt-1843.png",
+                "byte_length": 48210
+              },
+              {
+                "type": "file",
+                "mime_type": "application/pdf",
+                "filename": "invoice-1843.pdf",
+                "byte_length": 120400
+              },
+              {
+                "type": "audio",
+                "mime_type": "audio/mpeg",
+                "filename": "voicemail-1843.mp3",
+                "byte_length": 314572
+              }
+            ]
+          }
+        ],
+        "llm_output_messages": [
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "reasoning",
+                "text": "Receipt image and PDF invoice both report $84.20 for order #1843; voicemail requests expedited refund."
+              },
+              {
+                "type": "text",
+                "text": "Receipt shows $84.20 for order #1843, matching invoice-1843.pdf. The voicemail asks for an expedited refund."
+              }
+            ]
+          }
+        ],
+        "usage": {
+          "input_tokens": 940,
+          "output_tokens": 95,
+          "audio_input_tokens": 310,
+          "audio_output_tokens": 0,
+          "reasoning_output_tokens": 42
+        },
+        "finish_reason": "stop",
+        "time_to_first_token_ms": 420,
+        "started_at": "2026-12-02T20:10:00.050Z",
+        "ended_at": "2026-12-02T20:10:03.050Z",
+        "duration_ms": 3000,
+        "status": "OK",
+        "attributes": {
+          "lemma.sdk.language": "typescript",
+          "lemma.sdk.integration": "vercel-ai"
+        }
+      }
+    ]
+  }
+}
