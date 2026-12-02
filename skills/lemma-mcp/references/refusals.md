@@ -27,7 +27,7 @@ read both.
   it.
 - **`api_key_scope_denied`**: the server sends a key whose scope doesn't allow
   the operation. Reads need a **Read** or **Admin** key and changes need
-  **Admin**. Ask the user to replace it with an Admin key; see
+  **Admin**. Ask the user to replace it with a key whose scope covers the call, **Read** for a read and **Admin** for a change; see
   [Connect a machine with an API key](https://docs.uselemma.ai/connections/mcp#connect-a-machine-with-an-api-key).
 - **No `lemma` server, or it won't connect**: say so and stop. Don't answer
   from memory as if Lemma had replied. A key with the default **Ingest** scope
