@@ -7,7 +7,7 @@ Add `LemmaMastraExporter` to Mastra observability, then run the agent.
 ```bash
 cp examples/.env.example examples/.env
 pnpm install
-pnpm --filter @lemma/example-mastra start "How do I instrument Mastra?"
+pnpm example mastra "How do I instrument Mastra?"
 ```
 
 Standalone install:

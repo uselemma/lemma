@@ -14,7 +14,7 @@ cp examples/.env.example examples/.env
 
 Fill in `LEMMA_API_KEY`, `LEMMA_PROJECT_ID`, and `OPENAI_API_KEY`. Optional: `LEMMA_RELEASE`, `LEMMA_USER_ID`, `LEMMA_DEBUG=1`.
 
-Then `pnpm install` and `uv sync` from the repo root.
+Then `pnpm install` and `uv sync` from the repo root. Run a TypeScript example with `pnpm example <name>`, where `<name>` is its folder: it builds the local `@uselemma/tracing` package first (cached after the first run), then asks the example your question. For an interactive prompt, see [Interactive prompt](#interactive-prompt). To type-check the examples, run `pnpm type-check` from the repo root, which builds the package first.
 
 ## TypeScript
 
@@ -28,8 +28,16 @@ Then `pnpm install` and `uv sync` from the repo root.
 | [`mastra`](mastra) | Mastra | `LemmaMastraExporter` |
 
 ```bash
-pnpm --filter @lemma/example-direct-sdk start "How do I instrument a Vercel AI agent?"
-pnpm --filter @lemma/example-direct-sdk start   # REPL
+pnpm example direct-sdk "How do I instrument a Vercel AI agent?"
+```
+
+### Interactive prompt
+
+Start an example without a question to chat with it over several turns. Turbo doesn't pass typed input to a task, so build what the example depends on with Turbo (cached after the first run), then start it directly:
+
+```bash
+pnpm turbo run build --filter=@lemma/example-direct-sdk^...
+pnpm --filter @lemma/example-direct-sdk start
 ```
 
 Adapters own the root — pass the handler, processor, exporter, or telemetry helper. Use `lemma.trace()` only in the no-framework folders.

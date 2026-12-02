@@ -7,7 +7,7 @@ Callback handler on `graph.invoke()`. Same pattern as LangChain.
 ```bash
 cp examples/.env.example examples/.env
 pnpm install
-pnpm --filter @lemma/example-langgraph start "How do I instrument LangGraph?"
+pnpm example langgraph "How do I instrument LangGraph?"
 ```
 
 Standalone install:

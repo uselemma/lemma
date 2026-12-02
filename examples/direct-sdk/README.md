@@ -9,14 +9,10 @@ From the repo root:
 ```bash
 cp examples/.env.example examples/.env   # then fill in keys
 pnpm install
-pnpm --filter @lemma/example-direct-sdk start "How do I instrument a Vercel AI agent?"
+pnpm example direct-sdk "How do I instrument a Vercel AI agent?"
 ```
 
-REPL:
-
-```bash
-pnpm --filter @lemma/example-direct-sdk start
-```
+For a REPL, see [Interactive prompt](../README.md#interactive-prompt).
 
 In a standalone app you would install the published package instead of the workspace link:
 
