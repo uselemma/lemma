@@ -5,9 +5,12 @@
 //
 //   pnpm example <name> <question>
 //
-// <name> is a folder under examples/, such as direct-sdk or vercel-ai. Turbo
-// doesn't pass typed input to a task, so the interactive prompt runs without
-// Turbo: `pnpm build`, then `pnpm --filter @lemma/example-<name> start`.
+// <name> is a folder under examples/, such as direct-sdk or vercel-ai.
+//
+// A question is required. Turbo doesn't pass typed input to a task in its
+// stream UI, and an interactive task needs its full-screen UI, so an example's
+// interactive prompt can't run through `turbo run start`. examples/README.md
+// ("Interactive prompt") documents that path once.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -45,7 +48,7 @@ const run = (command, args) =>
 if (question.length === 0) {
   console.error(
     `Pass a question: pnpm example ${name} "How do I instrument it?"\n` +
-      `For the interactive prompt: pnpm build, then pnpm --filter ${pkg} start`,
+      `For the interactive prompt, see examples/README.md ("Interactive prompt").`,
   );
   process.exit(1);
 }

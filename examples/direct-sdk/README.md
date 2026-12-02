@@ -12,12 +12,7 @@ pnpm install
 pnpm example direct-sdk "How do I instrument a Vercel AI agent?"
 ```
 
-REPL (Turbo doesn't pass typed input through, so build once and start the example directly):
-
-```bash
-pnpm build
-pnpm --filter @lemma/example-direct-sdk start
-```
+For a REPL, see [Interactive prompt](../README.md#interactive-prompt).
 
 In a standalone app you would install the published package instead of the workspace link:
 

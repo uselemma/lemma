@@ -45,7 +45,7 @@ Vercel AI SDK and Mastra are TypeScript-only.
 
 Copy [`examples/.env.example`](https://github.com/uselemma/lemma/blob/main/examples/.env.example) to `examples/.env` and set `LEMMA_API_KEY`, `LEMMA_PROJECT_ID`, and `OPENAI_API_KEY`.
 
-TypeScript, from the repo root after `pnpm install`. `pnpm example <name>` builds the local `@uselemma/tracing` package first, so a fresh clone runs as is. For an interactive prompt, run `pnpm build` once, then `pnpm --filter @lemma/example-direct-sdk start`:
+TypeScript, from the repo root after `pnpm install`. `pnpm example <name>` builds the local `@uselemma/tracing` package first, so a fresh clone runs as is.:
 
 ```bash
 pnpm example direct-sdk "How do I instrument a Vercel AI agent?"
@@ -58,7 +58,7 @@ uv run --project examples/python/direct-sdk python examples/python/direct-sdk/ma
   "How do I instrument a Python agent with Lemma?"
 ```
 
-Omit the question argument to open a REPL. Each turn is its own root trace; turns in the same session share `threadId` / `thread_id`. See [Instrumenting multi-turn agents](/guides/instrumenting-multi-turn-agents).
+To chat with an example over several turns, start it without a question, as [Interactive prompt](https://github.com/uselemma/lemma/blob/main/examples/README.md#interactive-prompt) shows. Each turn is its own root trace; turns in the same session share `threadId` / `thread_id`. See [Instrumenting multi-turn agents](/guides/instrumenting-multi-turn-agents).
 
 ## What a ready trace looks like
 
