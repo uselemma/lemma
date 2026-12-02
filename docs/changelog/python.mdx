@@ -9,6 +9,15 @@ meta:
   audience: "Engineers using the Python tracing SDK"
 ---
 
+<Update label="7.15.2" description="December 2, 2026" tags={["Bug fixes", "[Debug]"]} rss={{ title: "debug_smoke_test() passes on a working setup" }}>
+
+  ## Debug
+
+  - **Smoke test (behavior change):** `debug_smoke_test()` no longer requests the retired ingest-status route after it sends its trace, so `ok` is now `True` whenever ingest returns 201. A passing run now always adds one hint, which names the trace ID and says to confirm the trace on your project’s Traces page. The ingest-status hints, such as `ingest-status check failed after ingest (status/network)`, are gone, and the `ingestStatus` key, now deprecated, never holds a status. Before, a working setup reported `ok` as `False`. See [Run a smoke test](/tracing/troubleshooting/debug-mode#run-a-smoke-test).
+  - **Verify flag (behavior change):** With debug mode on, `LEMMA_DEBUG_VERIFY` no longer makes a request after each send. The SDK logs one `[LEMMA:verify]` line per process saying the check was removed. A `trace sent` line with status 201 means ingest accepted the trace. Before, the `[LEMMA:verify]` line reported a failed check even when the trace was sent. See [Debug mode](/tracing/troubleshooting/debug-mode).
+
+</Update>
+
 <Update label="7.15.1" description="December 1, 2026" tags={["Bug fixes", "[LangChain]", "[OpenAI Agents]", "[LangGraph]", "[Generations]"]} rss={{ title: "Interrupted model calls are recorded as failed" }}>
 
   ## LangChain
