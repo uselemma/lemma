@@ -2,6 +2,7 @@ package lemma
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -73,18 +74,31 @@ func (f *ingest) sent() []request {
 	return append([]request(nil), f.requests...)
 }
 
-// payload decodes the only request the fake received.
+// payload decodes the only request the fake received, gunzipping first when
+// Content-Encoding: gzip is set.
 func (f *ingest) payload(t *testing.T) decodedPayload {
 	t.Helper()
 	requests := f.sent()
 	if len(requests) != 1 {
 		t.Fatalf("got %d requests, want 1", len(requests))
 	}
+	raw := requests[0].body
+	if requests[0].header.Get("Content-Encoding") == "gzip" {
+		gr, err := gzip.NewReader(bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("gzip reader: %v", err)
+		}
+		defer gr.Close()
+		raw, err = io.ReadAll(gr)
+		if err != nil {
+			t.Fatalf("gunzip: %v", err)
+		}
+	}
 	var payload decodedPayload
-	decoder := json.NewDecoder(bytes.NewReader(requests[0].body))
+	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&payload); err != nil {
-		t.Fatalf("decode payload: %v\n%s", err, requests[0].body)
+		t.Fatalf("decode payload: %v\n%s", err, raw)
 	}
 	return payload
 }

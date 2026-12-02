@@ -1,6 +1,6 @@
 # Lemma tracing for Go
 
-Go client for [Lemma](https://docs.uselemma.ai). It builds one trace per agent run and sends it to Lemma once, when the run ends. Standard library only, Go 1.21 or later.
+Go client for [Lemma](https://docs.uselemma.ai). It builds one trace per agent run and sends it to Lemma once, when the run ends, using the canonical `schema_version: 1` trace wire contract. Standard library only, Go 1.21 or later.
 
 ## Install
 
@@ -21,7 +21,7 @@ LEMMA_API_KEY=sk_your_api_key_here
 LEMMA_PROJECT_ID=12345678-1234-1234-1234-123456789012
 ```
 
-`LEMMA_BASE_URL` overrides the API (default `https://api.uselemma.ai`). `LEMMA_RELEASE` stamps the deployed version, such as the commit SHA, on every trace.
+`LEMMA_BASE_URL` overrides the API (default `https://api.uselemma.ai`). `LEMMA_RELEASE` stamps the deployed version, such as the commit SHA, on every trace. `LEMMA_ENVIRONMENT` stamps the deployment environment (for example `production`, `staging`, or `dev`).
 
 ## Minimal example
 
@@ -35,9 +35,11 @@ if err != nil {
 
 func handle(ctx context.Context, conversationID, question string) string {
 	ctx, trace := client.StartTrace(ctx, lemma.TraceOptions{
-		Name:     "support-agent",
-		ThreadID: conversationID,
-		Input:    question,
+		Name:        "support-agent",
+		ThreadID:    conversationID,
+		Environment: "production",
+		Tags:        []string{"support"},
+		Input:       question,
 	})
 	answer := runAgent(ctx, question)
 	trace.End(lemma.TraceEnd{Output: answer})
@@ -53,13 +55,13 @@ Wrap each model call and each tool call in a live handle. The handle records the
 
 ```go
 func runAgent(ctx context.Context, question string) string {
-	messages := []Message{{Role: "user", Content: question}}
+	messages := []lemma.LLMMessage{{Role: lemma.RoleUser, Content: question}}
 	for {
 		_, generation := lemma.StartGeneration(ctx, lemma.SpanOptions{
-			Name:        "chat",
-			Model:       "gpt-4o",
-			LLMProvider: "openai",
-			Input:       messages, // every message this call sends
+			Name:             "chat",
+			Model:            "gpt-4o",
+			Provider:         "openai",
+			LLMInputMessages: messages,
 		})
 		reply, err := callModel(ctx, messages)
 		if err != nil {
@@ -68,48 +70,71 @@ func runAgent(ctx context.Context, question string) string {
 			return ""
 		}
 		generation.End(lemma.SpanEnd{
-			Output: reply.Message,
+			LLMOutputMessages: []lemma.LLMMessage{reply.Message},
+			FinishReason:      reply.FinishReason,
 			Usage: &lemma.Usage{
 				InputTokens:  lemma.Tokens(reply.Usage.PromptTokens),
 				OutputTokens: lemma.Tokens(reply.Usage.CompletionTokens),
 			},
 		})
 		messages = append(messages, reply.Message)
-		if len(reply.ToolCalls) == 0 {
+		if len(reply.Message.ToolCalls) == 0 {
 			return reply.Message.Content
 		}
 
-		for _, call := range reply.ToolCalls {
+		for _, call := range reply.Message.ToolCalls {
 			_, tool := lemma.StartTool(ctx, lemma.SpanOptions{
-				Name:  call.Name,
-				Input: call.Arguments,
+				Name:       call.Name,
+				ToolName:   call.Name,
+				ToolCallID: call.ID,
+				Input:      call.Arguments,
 			})
 			result, err := runTool(ctx, call)
 			if err != nil {
 				tool.End(lemma.SpanEnd{Error: err})
-				result = "tool failed: " + err.Error()
+				messages = append(messages, lemma.LLMMessage{
+					Role:       lemma.RoleTool,
+					ToolCallID: call.ID,
+					Name:       call.Name,
+					Content:    err.Error(),
+					IsError:    true,
+				})
 			} else {
 				tool.End(lemma.SpanEnd{Output: result})
+				messages = append(messages, lemma.LLMMessage{
+					Role:       lemma.RoleTool,
+					ToolCallID: call.ID,
+					Name:       call.Name,
+					Content:    result,
+					IsError:    false,
+				})
 			}
-			messages = append(messages, toolMessage(call, result))
 		}
 	}
 }
 ```
 
-`Message`, `callModel`, `runTool`, and `toolMessage` are yours. Inputs and outputs can be any value `encoding/json` serializes: your provider's message structs work as they are.
+Use `ContentBlocks` on `LLMMessage` with `TextBlock`, `ReasoningBlock`, `ImageBlock`, `FileBlock`, and `AudioBlock` for structured reasoning and metadata-only multimodal content.
 
-For a generation, pass the full ordered message list as `Input`. The client also writes it as per-message attributes, so `LLMInputMessages` is needed only when the two differ.
+### Span kinds & nesting
 
-### Nesting
+Seven closed span kinds are supported via context, `*Trace`, and `*Span` helpers:
 
-A child started from a context nests under that context's current span. To group work under a step, start a span and pass its context down:
+- `StartGeneration` / `RecordGeneration` (`generation`)
+- `StartTool` / `RecordTool` (`tool`)
+- `StartRetrieval` / `RecordRetrieval` (`retrieval`)
+- `StartEmbedding` / `RecordEmbedding` (`embedding`)
+- `StartReranker` / `RecordReranker` (`reranker`)
+- `StartGuardrail` / `RecordGuardrail` (`guardrail`)
+- `StartSpan` / `RecordSpan` (`span`, or any valid `SpanOptions.Type`)
+
+A child started from a context nests under that context's current span:
 
 ```go
 stepCtx, step := lemma.StartSpan(ctx, lemma.SpanOptions{Name: "retrieve-context", Input: query})
-_, tool := lemma.StartTool(stepCtx, lemma.SpanOptions{Name: "search_docs", Input: query})
+_, retrieval := lemma.StartRetrieval(stepCtx, lemma.SpanOptions{Name: "vector-search", Input: query})
 docs := searchDocs(query)
-tool.End(lemma.SpanEnd{Output: docs})
+retrieval.End(lemma.SpanEnd{RetrievalDocuments: docs})
 step.End(lemma.SpanEnd{Output: len(docs)})
 ```
 
@@ -134,13 +159,13 @@ Set it later with `trace.SetThreadID(id)` when the ID is known only after the ru
 
 Record a failure on the handle where it happened, and keep the input that led to it:
 
-- **A child failed**: `span.End(lemma.SpanEnd{Error: err})`. Lemma stores status `ERROR` and the message. Don't invent an output
-- **The run failed**: `trace.Fail(err)`, or `trace.End(lemma.TraceEnd{Error: err})`. The trace is still sent
+- **A child failed**: `span.End(lemma.SpanEnd{Error: err})`. Lemma stores status `ERROR`, records the message, and omits `output`
+- **The run failed**: `trace.Fail(err)`, or `trace.End(lemma.TraceEnd{Error: err})`. The trace is still sent, with `output` omitted
 - **The agent recovered**: end the failed child with its error and leave the trace alone
 
 A child still open when the trace ends is sent as failed, with the error `span was still open when the trace ended` and the trace's end time. Ending a span twice does nothing: the first call wins. Only a trace's first `End` applies its arguments.
 
-## Delivery
+## Delivery, redaction, payload caps, and gzip
 
 `trace.End` sends the complete trace in one `POST /traces/ingest` and returns the delivery error. You can ignore it: a failed send never panics and never changes your result.
 
@@ -148,15 +173,18 @@ A child still open when the trace ends is sent as failed, with the error `span w
 - **Retries**: a network error, a timeout, a 408, a 429, or a 5xx is retried twice, waiting at most 2 seconds between tries
 - **Bounded**: each request times out after 4 seconds, and `End` returns within about 10 seconds when Lemma is unreachable, the same budget as an awaited `trace.end()` in the TypeScript client
 - **Typed rejection**: when Lemma answers with a non-2xx status, the returned error wraps an `*IngestError` with `Status`, `Retryable` and `Body`; find it with `errors.As`
+- **Redaction & dropping**: set `Config.BeforeSend` to redact or mutate the canonical payload map before sending, or return `nil` to drop the trace silently
+- **Payload capping & deduplication**: set `Config.MaxPayloadBytes` to replace the largest non-structural content fields with `__lemma_truncated__` sentinels (preserving IDs, timings, roles, `tool_call_id`, `is_error`, and `schema_version`), and `Config.DeduplicateSpanInputs` to replace child inputs identical to their parent's input with `__lemma_deduplicated__` sentinels
+- **Compression**: set `Config.Gzip` to `true` to compress request bodies with `Content-Encoding: gzip`
 - **Blocking**: `End` waits for delivery. To keep that wait out of a request path, call `End` after you write the response, or in a goroutine that your shutdown waits for. This client has no background queue and no `Flush`
 
 Pass your own `*http.Client` in `Config.HTTPClient` for a proxy or custom transport.
 
 ### Long strings and binary data
 
-The client cuts every string longer than 65,536 characters (Unicode code points, as the Python client counts them) and ends it with `…[truncated N chars]`, as the TypeScript and Python clients do. Lemma drops a whole trace when any one span is over 5 MiB, and the cap makes it far less likely that one huge value pushes a span past that. The cap applies to every serialized value and attribute, error messages, the prompt template and the tool description; names, IDs and model names are sent as given. A string that holds JSON text, such as a serialized attribute, is no longer valid JSON once cut. A `[]byte` passed as a value, or inside a `map[string]any` or `[]any`, is sent as `[binary N bytes]`; a `[]byte` field of a struct is still sent as base64. Every value is serialized when you pass it, so later changes to a message slice don't alter a span that already captured it.
+The client cuts every string longer than 65,536 characters (Unicode code points, as the Python client counts them) and ends it with `…[truncated N chars]`, as the TypeScript and Python clients do. A `[]byte` passed as a value, or inside a `map[string]any` or `[]any`, is sent as `[binary N bytes]`; a `[]byte` field of a struct is still sent as base64. Every value is serialized when you pass it, so later changes to a message slice don't alter a span that already captured it.
 
-A value `encoding/json` can't serialize, such as a channel, a reference cycle, or anything that contains `NaN` or an infinity, is sent as the string `[unserializable: <type>]`, and the rest of the trace is kept. Unlike the other clients, this one doesn't turn a nested `NaN` into `null`: replace it before you trace the value. Redact secrets before you trace them.
+A value `encoding/json` can't serialize, such as a channel, a reference cycle, or anything that contains `NaN` or an infinity, is sent as the string `[unserializable: <type>]`, and the rest of the trace is kept.
 
 ## Record work that already happened
 
@@ -164,37 +192,31 @@ Use a live handle whenever the work happens in your process. When you only learn
 
 ```go
 trace.RecordTool(lemma.SpanOptions{
-	Name:      "web_search",
-	Input:     call.Arguments,
-	Output:    call.Result,
-	StartedAt: call.StartedAt,
-	Duration:  call.Elapsed,
+	Name:       "web_search",
+	ToolCallID: call.ID,
+	Input:      call.Arguments,
+	Output:     call.Result,
+	StartedAt:  call.StartedAt,
+	Duration:   call.Elapsed,
 })
 ```
 
-`RecordSpan`, `RecordGeneration`, and `RecordTool` take `StartedAt` with `EndedAt` or `Duration`. `Duration` alone is counted back from the call. With no timing, the span is stamped at the call and its duration is left for Lemma to infer, which is the least accurate option.
-
-## What not to do
-
-- **Don't stamp spans when you send**: creating every span at the end of the run gives them all the same start time. Start the handle before the work and end it after
-- **Don't reorder**: the client sends spans in start order. Don't collect calls and record them in another order with made-up times
-- **Don't send one trace per model call**: one agent run is one trace, and its model and tool calls are children
-- **Don't trim generation input**: send every message the model received. Lemma can't diagnose a call whose prompt is missing
-- **Don't invent token counts**: set only the `Usage` fields the provider returned. A nil field means "not reported", and `lemma.Tokens(0)` means zero
+`RecordSpan`, `RecordGeneration`, `RecordTool`, `RecordRetrieval`, `RecordEmbedding`, `RecordReranker`, and `RecordGuardrail` take `StartedAt` with `EndedAt` or `Duration`. `Duration` alone is counted back from the call. With no timing, the span is stamped at the call and its duration is left for Lemma to infer, which is the least accurate option.
 
 ## Reference
 
 | API | Use |
 | --- | --- |
-| `NewClient(Config)` | Create the client. Returns an error when the key or project ID is missing |
+| `NewClient(Config)` | Create the client (supports `BeforeSend`, `MaxPayloadBytes`, `DeduplicateSpanInputs`, `Gzip`, `Environment`, `Release`) |
 | `client.StartTrace(ctx, TraceOptions)` | Start one trace for one agent run |
 | `trace.End(TraceEnd)` | Finish and send the trace |
-| `trace.Fail(err)`, `SetInput`, `SetOutput`, `SetThreadID`, `SetUserID` | Update the trace before it ends |
-| `StartSpan`, `StartGeneration`, `StartTool` | Live handles, from a context, a trace, or a parent span |
-| `span.End(SpanEnd)` | Record the end time, output or error, model, and usage |
-| `RecordSpan`, `RecordGeneration`, `RecordTool` | Work that already happened, from a trace or a parent span |
+| `trace.Fail(err)`, `SetInput`, `SetOutput`, `SetThreadID`, `SetUserID`, `SetEnvironment`, `SetTags` | Update the trace before it ends |
+| `StartSpan`, `StartGeneration`, `StartTool`, `StartRetrieval`, `StartEmbedding`, `StartReranker`, `StartGuardrail` | Live handles, from a context, a trace, or a parent span |
+| `span.End(SpanEnd)` | Record the end time, output or error, messages, usage, finish reason, TTFT, documents, or guardrail flag |
+| `RecordSpan`, `RecordGeneration`, `RecordTool`, `RecordRetrieval`, `RecordEmbedding`, `RecordReranker`, `RecordGuardrail` | Work that already happened, from a trace or a parent span |
+| `LLMMessage`, `LLMToolCall`, `ContentBlock`, `LLMToolDefinition`, `Document`, `FinishReason`, `SpanType`, `Status` | Canonical v1 trace contract types |
 | `TraceFromContext`, `SpanFromContext`, `ContextWithTrace`, `ContextWithSpan` | Read or set the current trace and span |
-| `Usage`, `Tokens(n)` | Token usage in the trace contract's shape |
+| `Usage`, `Tokens(n)`, `Bool(v)`, `Float64(v)` | Pointer-typed optional fields preserving explicit zeros and booleans |
 
 The wire format is the [trace contract](https://docs.uselemma.ai/reference/trace-contract). `testdata/sample-trace.json` is the request body for a complete agent run.
 

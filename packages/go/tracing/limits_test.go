@@ -9,16 +9,15 @@ import (
 )
 
 // The sharpest failure first: ingest drops a whole trace when one span is
-// over 5 MiB and still answers 201, so an uncapped prompt loses the trace
-// without an error.
+// over 5 MiB and still answers 413, so an uncapped prompt loses the trace.
 func TestHugeGenerationInputIsCappedBelowTheSpanLimit(t *testing.T) {
 	fake := newIngest(t)
 	client, _ := newTestClient(t, fake)
 	_, trace := client.StartTrace(context.Background(), TraceOptions{Name: "agent", Input: "summarize"})
 	document := strings.Repeat("a", 6<<20)
 	trace.StartGeneration(SpanOptions{
-		Name:  "summarize",
-		Input: []map[string]any{{"role": "user", "content": document}},
+		Name:             "summarize",
+		LLMInputMessages: []LLMMessage{{Role: RoleUser, Content: document}},
 	}).End(SpanEnd{Output: "done"})
 	if err := trace.End(TraceEnd{}); err != nil {
 		t.Fatal(err)
@@ -28,38 +27,45 @@ func TestHugeGenerationInputIsCappedBelowTheSpanLimit(t *testing.T) {
 	if len(body) > 1<<20 {
 		t.Fatalf("body is %d bytes; the cap should keep it far below ingest's 5 MiB span limit", len(body))
 	}
+	validator := loadTraceContractValidator(t)
+	validator.assertValidPayload(t, body)
+
 	span := fake.payload(t).span(t, "summarize")
 	want := strings.Repeat("a", traceStringMaxLength) + "…[truncated 6225920 chars]"
-	content := span.Input.([]any)[0].(map[string]any)["content"]
+	content := span.LLMInputMessages[0]["content"]
 	if content != want {
-		t.Errorf("input content was not capped as expected (got %d bytes)", len(content.(string)))
-	}
-	// The flattened message attribute carries the same capped text.
-	if got := span.Attributes["llm.input_messages.0.message.content"]; got != want {
-		t.Errorf("flattened content was not capped")
+		t.Errorf("message content was not capped as expected (got %d bytes)", len(content.(string)))
 	}
 }
 
-func TestErrorsAndJSONAttributesAreCapped(t *testing.T) {
+func TestErrorsAndLongFieldsAreCapped(t *testing.T) {
 	fake := newIngest(t)
 	client, _ := newTestClient(t, fake)
 	_, trace := client.StartTrace(context.Background(), TraceOptions{Name: "agent"})
 	long := strings.Repeat("z", traceStringMaxLength+3)
-	tools := make([]any, 0, 10000)
-	for i := 0; i < 10000; i++ { // about 70 KB of JSON text
-		tools = append(tools, "tool")
-	}
-	trace.StartGeneration(SpanOptions{Name: "call", LLMTools: tools}).End(SpanEnd{Error: errors.New(long)})
+	trace.StartGeneration(SpanOptions{
+		Name: "call",
+		Tools: []LLMToolDefinition{
+			{Name: "search", Description: long},
+		},
+		Attributes: map[string]any{"custom.blob": long},
+	}).End(SpanEnd{Error: errors.New(long)})
 	if err := trace.End(TraceEnd{}); err != nil {
 		t.Fatal(err)
 	}
+
+	validator := loadTraceContractValidator(t)
+	validator.assertValidPayload(t, fake.sent()[0].body)
+
 	span := fake.payload(t).span(t, "call")
 	if !strings.HasSuffix(span.Error, "…[truncated 3 chars]") {
 		t.Errorf("a long error message must be capped")
 	}
-	// An object attribute is sent as JSON text, which is capped as one string.
-	if text, _ := span.Attributes["llm.tools"].(string); !strings.Contains(text, "…[truncated ") {
-		t.Errorf("a long JSON-text attribute must be capped")
+	if desc, _ := span.Tools[0]["description"].(string); !strings.HasSuffix(desc, "…[truncated 3 chars]") {
+		t.Errorf("a long tool description must be capped")
+	}
+	if attr, _ := span.Attributes["custom.blob"].(string); !strings.HasSuffix(attr, "…[truncated 3 chars]") {
+		t.Errorf("a long custom attribute must be capped")
 	}
 }
 

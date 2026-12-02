@@ -1,8 +1,9 @@
 // Package lemma is the Go tracing client for Lemma.
 //
 // One agent execution is one trace. Start it, start a live handle around each
-// model call, tool call, and step, and end the trace once when the execution
-// finishes. End sends the complete trace in a single request.
+// model call, tool call, retrieval, embedding, reranker, guardrail, or step,
+// and end the trace once when the execution finishes. End sends the complete
+// canonical v1 trace in a single request.
 //
 //	client, err := lemma.NewClient(lemma.Config{})
 //	ctx, trace := client.StartTrace(ctx, lemma.TraceOptions{
@@ -33,6 +34,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 )
 
 const (
@@ -52,8 +55,11 @@ const (
 	ingestRetryBaseDelay = 500 * time.Millisecond
 	ingestRetryMaxDelay  = 2 * time.Second
 
-	releaseMaxLength    = 200
-	errorBodyLimitBytes = 64 << 10
+	releaseMaxLength     = 200
+	environmentMaxLength = 64
+	tagMaxLength         = 64
+	tagMaxCount          = 32
+	errorBodyLimitBytes  = 64 << 10
 )
 
 // Config configures a [Client]. Empty fields fall back to the environment.
@@ -69,23 +75,46 @@ type Config struct {
 	// commit SHA. Defaults to LEMMA_RELEASE. Empty, over 200 characters, or
 	// containing a newline, tab, or carriage return means unreleased.
 	Release string
+	// Environment is the deployment environment stamped on every trace (for
+	// example "production", "staging", or "dev"). Defaults to
+	// LEMMA_ENVIRONMENT. Empty, over 64 characters, or containing a newline,
+	// tab, or carriage return is omitted.
+	Environment string
 	// UserAgent overrides the User-Agent header, for a library built on this
 	// client. Defaults to "uselemma-tracing-go/<Version>".
 	UserAgent string
 	// HTTPClient sends every request. Defaults to a client with no settings.
-	// Each request carries its own 10s timeout either way.
+	// Each request carries its own timeout either way.
 	HTTPClient *http.Client
+	// BeforeSend inspects or modifies each canonical payload map before
+	// delivery. Return nil to drop the trace without sending it.
+	BeforeSend BeforeSend
+	// MaxPayloadBytes caps the serialized JSON byte size of each trace by
+	// replacing the largest non-structural content fields with truncation
+	// sentinels. Zero disables payload capping; negative values are rejected.
+	MaxPayloadBytes int
+	// DeduplicateSpanInputs replaces a child span's input with a deduplication
+	// sentinel when it is byte-identical to its parent span's input.
+	DeduplicateSpanInputs bool
+	// Gzip compresses the POST /traces/ingest request body with gzip and sets
+	// Content-Encoding: gzip.
+	Gzip bool
 }
 
 // Client builds traces and sends them to Lemma. It is immutable after
 // [NewClient] and safe for concurrent use. Create one per process.
 type Client struct {
-	apiKey     string
-	projectID  string
-	baseURL    string
-	release    string
-	userAgent  string
-	httpClient *http.Client
+	apiKey                string
+	projectID             string
+	baseURL               string
+	release               string
+	environment           string
+	userAgent             string
+	httpClient            *http.Client
+	beforeSend            BeforeSend
+	maxPayloadBytes       int
+	deduplicateSpanInputs bool
+	gzip                  bool
 
 	// Replaced in tests for deterministic payloads and fast retries.
 	now    func() time.Time
@@ -95,38 +124,47 @@ type Client struct {
 }
 
 // NewClient returns a client, or an error when the API key or project ID is
-// missing from both cfg and the environment.
+// missing from both cfg and the environment, or when MaxPayloadBytes is negative.
 func NewClient(cfg Config) (*Client, error) {
-	apiKey := strings.TrimSpace(firstNonEmpty(cfg.APIKey, os.Getenv("LEMMA_API_KEY")))
+	apiKey := firstNonBlank(cfg.APIKey, os.Getenv("LEMMA_API_KEY"))
 	if apiKey == "" {
 		return nil, errors.New("lemma: missing LEMMA_API_KEY")
 	}
-	projectID := strings.TrimSpace(firstNonEmpty(cfg.ProjectID, os.Getenv("LEMMA_PROJECT_ID")))
+	projectID := firstNonBlank(cfg.ProjectID, os.Getenv("LEMMA_PROJECT_ID"))
 	if projectID == "" {
 		return nil, errors.New("lemma: missing LEMMA_PROJECT_ID")
 	}
-	baseURL := firstNonEmpty(cfg.BaseURL, strings.TrimSpace(os.Getenv("LEMMA_BASE_URL")), DefaultBaseURL)
+	if cfg.MaxPayloadBytes < 0 {
+		return nil, errors.New("lemma: MaxPayloadBytes must be >= 0")
+	}
+	baseURL := firstNonBlank(cfg.BaseURL, os.Getenv("LEMMA_BASE_URL"), DefaultBaseURL)
 	httpClient := cfg.HTTPClient
 	if httpClient == nil {
 		httpClient = &http.Client{}
 	}
 	return &Client{
-		apiKey:     apiKey,
-		projectID:  projectID,
-		baseURL:    strings.TrimRight(baseURL, "/"),
-		release:    normalizeRelease(firstNonEmpty(cfg.Release, os.Getenv("LEMMA_RELEASE"))),
-		userAgent:  firstNonEmpty(cfg.UserAgent, defaultUserAgent),
-		httpClient: httpClient,
-		now:        time.Now,
-		newID:      newUUID,
-		sleep:      time.Sleep,
-		jitter:     mathrand.Float64,
+		apiKey:                apiKey,
+		projectID:             projectID,
+		baseURL:               strings.TrimRight(baseURL, "/"),
+		release:               firstNonEmpty(normalizeRelease(cfg.Release), normalizeRelease(os.Getenv("LEMMA_RELEASE"))),
+		environment:           firstNonEmpty(normalizeEnvironment(cfg.Environment), normalizeEnvironment(os.Getenv("LEMMA_ENVIRONMENT"))),
+		userAgent:             firstNonBlank(cfg.UserAgent, defaultUserAgent),
+		httpClient:            httpClient,
+		beforeSend:            cfg.BeforeSend,
+		maxPayloadBytes:       cfg.MaxPayloadBytes,
+		deduplicateSpanInputs: cfg.DeduplicateSpanInputs,
+		gzip:                  cfg.Gzip,
+		now:                   time.Now,
+		newID:                 newUUID,
+		sleep:                 time.Sleep,
+		jitter:                mathrand.Float64,
 	}, nil
 }
 
 // StartTrace starts one trace for one agent execution and returns a context
 // that carries it, so nested code can attach children with [StartSpan],
-// [StartGeneration], and [StartTool]. The trace is sent when [Trace.End] is
+// [StartGeneration], [StartTool], [StartRetrieval], [StartEmbedding],
+// [StartReranker], and [StartGuardrail]. The trace is sent when [Trace.End] is
 // called. A nil client returns ctx and a nil trace.
 func (c *Client) StartTrace(ctx context.Context, opts TraceOptions) (context.Context, *Trace) {
 	if c == nil {
@@ -145,12 +183,66 @@ func firstNonEmpty(values ...string) string {
 	return ""
 }
 
-func normalizeRelease(value string) string {
-	trimmed := strings.TrimSpace(value)
-	if trimmed == "" || len([]rune(trimmed)) > releaseMaxLength || strings.ContainsAny(trimmed, "\n\t\r") {
+func firstNonBlank(values ...string) string {
+	for _, value := range values {
+		if trimmed := normalizeNonBlank(value); trimmed != "" {
+			return trimmed
+		}
+	}
+	return ""
+}
+
+func isTrimSpaceRune(r rune) bool {
+	return unicode.IsSpace(r) || r == '\uFEFF'
+}
+
+func normalizeNonBlank(value string) string {
+	return strings.TrimFunc(value, isTrimSpaceRune)
+}
+
+func normalizeSingleLine(value string) string {
+	trimmed := normalizeNonBlank(value)
+	if trimmed == "" || strings.ContainsAny(trimmed, "\n\t\r") {
 		return ""
 	}
 	return trimmed
+}
+
+func normalizeRelease(value string) string {
+	trimmed := normalizeSingleLine(value)
+	if trimmed == "" || utf8.RuneCountInString(trimmed) > releaseMaxLength {
+		return ""
+	}
+	return trimmed
+}
+
+func normalizeEnvironment(value string) string {
+	trimmed := normalizeSingleLine(value)
+	if trimmed == "" || utf8.RuneCountInString(trimmed) > environmentMaxLength {
+		return ""
+	}
+	return trimmed
+}
+
+func normalizeTags(values []string) []string {
+	if len(values) == 0 {
+		return nil
+	}
+	out := make([]string, 0, min(len(values), tagMaxCount))
+	for _, value := range values {
+		trimmed := normalizeSingleLine(value)
+		if trimmed == "" || utf8.RuneCountInString(trimmed) > tagMaxLength {
+			continue
+		}
+		out = append(out, trimmed)
+		if len(out) >= tagMaxCount {
+			break
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }
 
 // newUUID returns a random version 4 UUID.
@@ -212,6 +304,9 @@ func (c *Client) sendOnce(body []byte, timeout time.Duration) *sendFailure {
 		return &sendFailure{err: err}
 	}
 	request.Header.Set("Content-Type", "application/json")
+	if c.gzip {
+		request.Header.Set("Content-Encoding", "gzip")
+	}
 	request.Header.Set("User-Agent", c.userAgent)
 	request.Header.Set("Authorization", "Bearer "+c.apiKey)
 

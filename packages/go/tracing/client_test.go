@@ -18,7 +18,7 @@ func TestErroredToolKeepsInputAndTiming(t *testing.T) {
 	fake := newIngest(t)
 	client, clock := newTestClient(t, fake)
 	_, trace := client.StartTrace(context.Background(), TraceOptions{Name: "agent", Input: "hi"})
-	tool := trace.StartTool(SpanOptions{Name: "lookup_order", Input: map[string]any{"order_id": "1843"}})
+	tool := trace.StartTool(SpanOptions{Name: "lookup_order", ToolCallID: "call_1", Input: map[string]any{"order_id": "1843"}})
 	clock.advance(40 * time.Millisecond)
 	tool.End(SpanEnd{Error: errors.New("order service timed out")})
 	if err := trace.End(TraceEnd{Output: "Sorry, try again."}); err != nil {
@@ -27,8 +27,8 @@ func TestErroredToolKeepsInputAndTiming(t *testing.T) {
 
 	payload := fake.payload(t)
 	span := payload.span(t, "lookup_order")
-	if span.Status != "ERROR" || span.Error != "order service timed out" {
-		t.Errorf("status = %q, error = %q", span.Status, span.Error)
+	if span.Status != "ERROR" || span.Error != "order service timed out" || span.ToolCallID != "call_1" {
+		t.Errorf("status = %q, error = %q, tool_call_id = %q", span.Status, span.Error, span.ToolCallID)
 	}
 	if span.Output != nil {
 		t.Errorf("a failed tool must not invent an output, got %v", span.Output)
@@ -225,10 +225,14 @@ func TestRecordHelpers(t *testing.T) {
 	// Recorded out of order, after the work: explicit timing puts each span
 	// where it happened.
 	trace.RecordGeneration(SpanOptions{
-		Name: "answer", Model: "gpt-4o", Output: "done",
-		LLMInputMessages: []map[string]any{{"role": "user", "content": "hi"}},
-		StartedAt:        start.Add(600 * time.Millisecond), EndedAt: start.Add(900 * time.Millisecond),
-		Usage: &Usage{InputTokens: Tokens(7), OutputTokens: Tokens(2)},
+		Name:             "answer",
+		Model:            "gpt-4o",
+		Provider:         "openai",
+		Output:           "done",
+		LLMInputMessages: []LLMMessage{{Role: RoleUser, Content: "hi"}},
+		StartedAt:        start.Add(600 * time.Millisecond),
+		EndedAt:          start.Add(900 * time.Millisecond),
+		Usage:            &Usage{InputTokens: Tokens(7), OutputTokens: Tokens(2)},
 	})
 	tool := trace.RecordTool(SpanOptions{
 		Name: "lookup", Input: "q", Error: errors.New("not found"),
@@ -268,11 +272,11 @@ func TestRecordHelpers(t *testing.T) {
 	if parse := payload.span(t, "parse"); parse.ParentID != lookup.ID || parse.Type != "span" {
 		t.Errorf("parse parent = %q, type = %q", parse.ParentID, parse.Type)
 	}
-	// Messages alone fill the generation input too.
-	equalJSON(t, answer.Input, `[{"role":"user","content":"hi"}]`)
+	// Canonical top-level llm_input_messages without pre-flattening into attributes.
+	equalJSON(t, answer.LLMInputMessages, `[{"role":"user","content":"hi"}]`)
 	equalJSON(t, answer.Usage, `{"input_tokens":7,"output_tokens":2}`)
-	if answer.Attributes["llm.input_messages.0.message.role"] != "user" {
-		t.Errorf("answer attributes = %v", answer.Attributes)
+	if _, leaked := answer.Attributes["llm.input_messages.0.message.role"]; leaked {
+		t.Errorf("answer must not pre-flatten llm_input_messages into attributes: %v", answer.Attributes)
 	}
 	// Without timing the duration is unknown, so it is omitted, not invented.
 	if untimed := payload.span(t, "untimed"); untimed.DurationMs != nil || untimed.StartedAt != "2026-07-13T20:00:01.000Z" {
@@ -284,11 +288,15 @@ func TestPayloadKeepsEverythingButTheTailOfLongStrings(t *testing.T) {
 	fake := newIngest(t)
 	client, _ := newTestClient(t, fake)
 	large := strings.Repeat("<prompt & context> ", 200_000) // 3.8 MB
-	history := []map[string]any{{"role": "user", "content": large}}
+	history := []LLMMessage{{Role: RoleUser, Content: large}}
 	_, trace := client.StartTrace(context.Background(), TraceOptions{Name: "agent", Input: large})
-	generation := trace.StartGeneration(SpanOptions{Name: "answer", Model: "gpt-4o", Input: history})
+	generation := trace.StartGeneration(SpanOptions{
+		Name:             "answer",
+		Model:            "gpt-4o",
+		LLMInputMessages: history,
+	})
 	// Mutating after the call must not change what the span captured.
-	history[0]["content"] = "mutated"
+	history[0].Content = "mutated"
 	generation.End(SpanEnd{
 		Output:     math.NaN(),
 		Usage:      &Usage{},
@@ -308,11 +316,8 @@ func TestPayloadKeepsEverythingButTheTailOfLongStrings(t *testing.T) {
 	if payload.Trace.Input != capped {
 		t.Errorf("trace input: %d bytes, want the capped %d", len(fmt.Sprint(payload.Trace.Input)), len(capped))
 	}
-	if got := span.Input.([]any)[0].(map[string]any)["content"]; got != capped {
-		t.Errorf("generation input was not capped, or captured the later mutation")
-	}
-	if got := span.Attributes["llm.input_messages.0.message.content"]; got != capped {
-		t.Errorf("flattened message was not capped")
+	if got := span.LLMInputMessages[0]["content"]; got != capped {
+		t.Errorf("generation message was not capped, or captured the later mutation")
 	}
 	// A value JSON cannot represent is named, and the rest of the trace ships.
 	if got, _ := span.Output.(string); got != "[unserializable: float64]" {
@@ -334,22 +339,26 @@ func TestConfigFromEnvironment(t *testing.T) {
 	t.Setenv("LEMMA_PROJECT_ID", testProjectID)
 	t.Setenv("LEMMA_BASE_URL", "")
 	t.Setenv("LEMMA_RELEASE", "abc123\n")
+	t.Setenv("LEMMA_ENVIRONMENT", " production ")
 	client, err := NewClient(Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if client.apiKey != "sk_env" || client.projectID != testProjectID ||
-		client.baseURL != "https://api.uselemma.ai" || client.release != "abc123" {
+		client.baseURL != "https://api.uselemma.ai" || client.release != "abc123" ||
+		client.environment != "production" {
 		t.Errorf("client = %+v", client)
 	}
 
 	t.Setenv("LEMMA_BASE_URL", "https://lemma.example.com//")
 	t.Setenv("LEMMA_RELEASE", "two\nlines")
+	t.Setenv("LEMMA_ENVIRONMENT", strings.Repeat("e", 65))
 	client, err = NewClient(Config{APIKey: "sk_explicit"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if client.apiKey != "sk_explicit" || client.baseURL != "https://lemma.example.com" || client.release != "" {
+	if client.apiKey != "sk_explicit" || client.baseURL != "https://lemma.example.com" ||
+		client.release != "" || client.environment != "" {
 		t.Errorf("client = %+v", client)
 	}
 
@@ -373,15 +382,37 @@ func TestNilHandlesAreNoOps(t *testing.T) {
 	trace.SetOutput("x")
 	trace.SetThreadID("x")
 	trace.SetUserID("x")
+	trace.SetEnvironment("prod")
+	trace.SetTags([]string{"a"})
 	trace.Fail(errors.New("x"))
 	span := trace.StartSpan(SpanOptions{Name: "x"})
 	span.StartTool(SpanOptions{}).End(SpanEnd{})
+	span.StartRetrieval(SpanOptions{}).End(SpanEnd{})
+	span.StartEmbedding(SpanOptions{}).End(SpanEnd{})
+	span.StartReranker(SpanOptions{}).End(SpanEnd{})
+	span.StartGuardrail(SpanOptions{}).End(SpanEnd{})
 	span.RecordGeneration(SpanOptions{}).End(SpanEnd{})
 	trace.RecordTool(SpanOptions{})
+	trace.RecordRetrieval(SpanOptions{})
+	trace.RecordEmbedding(SpanOptions{})
+	trace.RecordReranker(SpanOptions{})
+	trace.RecordGuardrail(SpanOptions{})
 	span.End(SpanEnd{})
 	childCtx, child := StartGeneration(ctx, SpanOptions{Name: "x"})
 	if child != nil || childCtx != ctx || ContextWithSpan(ctx, nil) != ctx {
 		t.Errorf("starting without a trace must return the same context and a nil span")
+	}
+	if _, s := StartRetrieval(ctx, SpanOptions{}); s != nil {
+		t.Errorf("StartRetrieval without trace must return nil")
+	}
+	if _, s := StartEmbedding(ctx, SpanOptions{}); s != nil {
+		t.Errorf("StartEmbedding without trace must return nil")
+	}
+	if _, s := StartReranker(ctx, SpanOptions{}); s != nil {
+		t.Errorf("StartReranker without trace must return nil")
+	}
+	if _, s := StartGuardrail(ctx, SpanOptions{}); s != nil {
+		t.Errorf("StartGuardrail without trace must return nil")
 	}
 	if trace.ID() != "" || span.ID() != "" || trace.End(TraceEnd{}) != nil {
 		t.Errorf("nil handles must report zero values")
@@ -398,25 +429,40 @@ func TestDefaultsAndSetters(t *testing.T) {
 	trace.SetInput(map[string]any{"q": 1})
 	trace.SetThreadID("thread-9")
 	trace.SetUserID("user-9")
+	trace.SetEnvironment("staging")
+	trace.SetTags([]string{"alpha", "beta"})
 	span := trace.StartTool(SpanOptions{ToolName: "search_v2"})
 	if SpanFromContext(ContextWithSpan(ctx, span)) != span {
 		t.Errorf("context must carry the span")
 	}
-	span.End(SpanEnd{Input: "late input", Model: "from-response"})
+	// Passing Model on a tool span must be ignored so the wire stays schema-valid.
+	span.End(SpanEnd{Input: "late input", Model: "ignored-on-tool"})
+	gen := trace.StartGeneration(SpanOptions{Name: "late-model"})
+	gen.End(SpanEnd{Model: "from-response", Provider: "openai"})
 	if err := trace.End(TraceEnd{}); err != nil {
 		t.Fatal(err)
 	}
+
+	validator := loadTraceContractValidator(t)
+	validator.assertValidPayload(t, fake.sent()[0].body)
+
 	payload := fake.payload(t)
-	if payload.Trace.Name != "trace" || payload.Trace.ThreadID != "thread-9" || payload.Trace.UserID != "user-9" || payload.Trace.ID != trace.ID() {
+	if payload.Trace.Name != "trace" || payload.Trace.ThreadID != "thread-9" || payload.Trace.UserID != "user-9" ||
+		payload.Trace.Environment != "staging" || payload.Trace.ID != trace.ID() {
 		t.Errorf("trace = %+v", payload.Trace)
 	}
+	equalStrings(t, payload.Trace.Tags, []string{"alpha", "beta"})
 	equalJSON(t, payload.Trace.Input, `{"q":1}`)
 	equalJSON(t, payload.Trace.Output, `"initial"`)
 	got := payload.span(t, "tool")
-	if got.ToolName != "search_v2" || got.Model != "from-response" || got.ID != span.ID() {
+	if got.ToolName != "search_v2" || got.Model != "" || got.ID != span.ID() {
 		t.Errorf("span = %+v", got)
 	}
 	equalJSON(t, got.Input, `"late input"`)
+	gotGen := payload.span(t, "late-model")
+	if gotGen.Model != "from-response" || gotGen.Provider != "openai" {
+		t.Errorf("gen = %+v", gotGen)
+	}
 }
 
 func TestVersionIsSemVer(t *testing.T) {

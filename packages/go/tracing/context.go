@@ -39,27 +39,51 @@ func SpanFromContext(ctx context.Context) *Span {
 	return value.span
 }
 
-// StartSpan starts a plain span under the current span, or under the trace
-// root when ctx carries no span. The returned context carries the new span.
-// Without a trace in ctx it returns ctx and a nil span.
+// StartSpan starts a span under the current span, or under the trace root when
+// ctx carries no span. Honors valid opts.Type; defaults to [SpanTypeSpan]. The
+// returned context carries the new span. Without a trace in ctx it returns ctx
+// and a nil span.
 func StartSpan(ctx context.Context, opts SpanOptions) (context.Context, *Span) {
-	return startFromContext(ctx, opts, typeSpan)
+	return startFromContext(ctx, opts, resolveSpanType(opts.Type))
 }
 
 // StartGeneration starts a generation (one LLM call) the way [StartSpan]
 // starts a plain span.
 func StartGeneration(ctx context.Context, opts SpanOptions) (context.Context, *Span) {
-	return startFromContext(ctx, opts, typeGeneration)
+	return startFromContext(ctx, opts, SpanTypeGeneration)
 }
 
 // StartTool starts a tool call the way [StartSpan] starts a plain span.
 func StartTool(ctx context.Context, opts SpanOptions) (context.Context, *Span) {
-	return startFromContext(ctx, opts, typeTool)
+	return startFromContext(ctx, opts, SpanTypeTool)
 }
 
-func startFromContext(ctx context.Context, opts SpanOptions, spanType string) (context.Context, *Span) {
+// StartRetrieval starts a retrieval span the way [StartSpan] starts a plain
+// span.
+func StartRetrieval(ctx context.Context, opts SpanOptions) (context.Context, *Span) {
+	return startFromContext(ctx, opts, SpanTypeRetrieval)
+}
+
+// StartEmbedding starts an embedding span the way [StartSpan] starts a plain
+// span.
+func StartEmbedding(ctx context.Context, opts SpanOptions) (context.Context, *Span) {
+	return startFromContext(ctx, opts, SpanTypeEmbedding)
+}
+
+// StartReranker starts a reranker span the way [StartSpan] starts a plain span.
+func StartReranker(ctx context.Context, opts SpanOptions) (context.Context, *Span) {
+	return startFromContext(ctx, opts, SpanTypeReranker)
+}
+
+// StartGuardrail starts a guardrail span the way [StartSpan] starts a plain
+// span.
+func StartGuardrail(ctx context.Context, opts SpanOptions) (context.Context, *Span) {
+	return startFromContext(ctx, opts, SpanTypeGuardrail)
+}
+
+func startFromContext(ctx context.Context, opts SpanOptions, spanType SpanType) (context.Context, *Span) {
 	value, _ := ctx.Value(contextKey{}).(contextValue)
-	if opts.ParentID == "" && value.span != nil {
+	if normalizeNonBlank(opts.ParentID) == "" && value.span != nil {
 		opts.ParentID = value.span.id
 	}
 	span := value.trace.start(opts, spanType)

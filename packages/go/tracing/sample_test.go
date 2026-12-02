@@ -12,48 +12,56 @@ import (
 
 var update = flag.Bool("update", false, "rewrite testdata/sample-trace.json")
 
+// runSampleAgent is the representative happy path: a generation that requests
 // a tool, the tool call nested under a span, and a second generation that
-// answers. testdata/sample-trace.json is the request body it produces.
+// answers. testdata/sample-trace.json is the canonical v1 request body it
+// produces.
 func runSampleAgent(client *Client, clock *fakeClock) error {
 	question := "Where is my order #1843?"
 	ctx, trace := client.StartTrace(context.Background(), TraceOptions{
-		Name:     "support-agent",
-		ThreadID: "conversation-42",
-		UserID:   "user-7",
-		Input:    question,
-		Metadata: map[string]any{"channel": "chat"},
+		Name:        "support-agent",
+		ThreadID:    "conversation-42",
+		UserID:      "user-7",
+		Environment: "production",
+		Tags:        []string{"support"},
+		Input:       question,
+		Metadata:    map[string]any{"channel": "chat"},
 	})
-	messages := []map[string]any{
-		{"role": "system", "content": "You are a support agent."},
-		{"role": "user", "content": question},
+	messages := []LLMMessage{
+		{Role: RoleSystem, Content: "You are a support agent."},
+		{Role: RoleUser, Content: question},
 	}
-	tools := []map[string]any{{
-		"name":        "lookup_order",
-		"description": "Look up an order by ID.",
-		"parameters":  map[string]any{"order_id": "string"},
+	tools := []LLMToolDefinition{{
+		Name:        "lookup_order",
+		Description: "Look up an order by ID.",
+		Parameters: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"order_id": map[string]any{"type": "string"}},
+		},
 	}}
 
 	clock.advance(5 * time.Millisecond)
 	_, plan := StartGeneration(ctx, SpanOptions{
-		Name:                    "plan",
-		Model:                   "gpt-4o",
-		LLMProvider:             "openai",
-		Input:                   messages,
-		LLMInvocationParameters: map[string]any{"temperature": 0.2},
-		LLMTools:                tools,
+		Name:                 "plan",
+		Model:                "gpt-4o",
+		Provider:             "openai",
+		LLMInputMessages:     messages,
+		InvocationParameters: map[string]any{"temperature": 0.2},
+		Tools:                tools,
 	})
 	clock.advance(820 * time.Millisecond)
-	toolCall := map[string]any{
-		"role": "assistant",
-		"tool_calls": []map[string]any{{
-			"id":        "call_1",
-			"name":      "lookup_order",
-			"arguments": map[string]any{"order_id": "1843"},
+	toolCallMsg := LLMMessage{
+		Role:    RoleAssistant,
+		Content: "",
+		ToolCalls: []LLMToolCall{{
+			ID:        "call_1",
+			Name:      "lookup_order",
+			Arguments: `{"order_id":"1843"}`,
 		}},
 	}
 	plan.End(SpanEnd{
-		Output:            toolCall,
-		LLMOutputMessages: []any{toolCall},
+		LLMOutputMessages: []LLMMessage{toolCallMsg},
+		FinishReason:      FinishReasonToolCalls,
 		Usage: &Usage{
 			InputTokens:          Tokens(1200),
 			OutputTokens:         Tokens(45),
@@ -64,14 +72,19 @@ func runSampleAgent(client *Client, clock *fakeClock) error {
 	clock.advance(3 * time.Millisecond)
 	toolsCtx, runTools := StartSpan(ctx, SpanOptions{
 		Name:  "run-tools",
-		Input: toolCall["tool_calls"],
+		Input: toolCallMsg.ToolCalls,
 	})
 	clock.advance(1 * time.Millisecond)
 	_, lookup := StartTool(toolsCtx, SpanOptions{
 		Name:            "lookup_order",
+		ToolName:        "lookup_order",
+		ToolCallID:      "call_1",
 		Input:           map[string]any{"order_id": "1843"},
 		ToolDescription: "Look up an order by ID.",
-		ToolParameters:  map[string]any{"order_id": "string"},
+		ToolParameters: map[string]any{
+			"type":       "object",
+			"properties": map[string]any{"order_id": map[string]any{"type": "string"}},
+		},
 	})
 	clock.advance(183 * time.Millisecond)
 	order := map[string]any{"status": "shipped", "arrives": "Friday"}
@@ -81,22 +94,26 @@ func runSampleAgent(client *Client, clock *fakeClock) error {
 
 	// The caller keeps appending to its own history; the first generation
 	// already captured the two messages it was sent.
-	history := append(messages, toolCall, map[string]any{
-		"role":         "tool",
-		"tool_call_id": "call_1",
-		"content":      `{"status":"shipped","arrives":"Friday"}`,
+	history := append(append([]LLMMessage(nil), messages...), toolCallMsg, LLMMessage{
+		Role:       RoleTool,
+		ToolCallID: "call_1",
+		Name:       "lookup_order",
+		Content:    `{"status":"shipped","arrives":"Friday"}`,
+		IsError:    false,
 	})
 	clock.advance(2 * time.Millisecond)
 	_, answer := StartGeneration(ctx, SpanOptions{
-		Name:        "answer",
-		Model:       "gpt-4o",
-		LLMProvider: "openai",
-		Input:       history,
+		Name:             "answer",
+		Model:            "gpt-4o",
+		Provider:         "openai",
+		LLMInputMessages: history,
 	})
 	clock.advance(640 * time.Millisecond)
 	reply := "It ships tomorrow and arrives Friday."
 	answer.End(SpanEnd{
-		Output: reply,
+		LLMOutputMessages:  []LLMMessage{{Role: RoleAssistant, Content: reply}},
+		FinishReason:       FinishReasonStop,
+		TimeToFirstTokenMs: Float64(195),
 		Usage: &Usage{
 			InputTokens:           Tokens(1290),
 			OutputTokens:          Tokens(12),
@@ -109,6 +126,7 @@ func runSampleAgent(client *Client, clock *fakeClock) error {
 }
 
 func TestAgentLoopSendsTheExactTrace(t *testing.T) {
+	validator := loadTraceContractValidator(t)
 	fake := newIngest(t)
 	client, clock := newTestClient(t, fake)
 	if err := runSampleAgent(client, clock); err != nil {
@@ -132,12 +150,19 @@ func TestAgentLoopSendsTheExactTrace(t *testing.T) {
 		}
 	}
 
+	validator.assertValidPayload(t, sent[0].body)
+
 	payload := fake.payload(t)
+	if payload.SchemaVersion != 1 {
+		t.Errorf("schema_version = %d, want 1", payload.SchemaVersion)
+	}
 	trace := payload.Trace
 	if payload.ProjectID != testProjectID || trace.Name != "support-agent" ||
-		trace.ThreadID != "conversation-42" || trace.UserID != "user-7" || trace.Release != "1.8.3" {
+		trace.ThreadID != "conversation-42" || trace.UserID != "user-7" ||
+		trace.Release != "1.8.3" || trace.Environment != "production" {
 		t.Errorf("trace identity = %+v", trace)
 	}
+	equalStrings(t, trace.Tags, []string{"support"})
 	if trace.Status != "" || trace.Error != "" {
 		t.Errorf("a successful trace must omit status and error, got %q %q", trace.Status, trace.Error)
 	}
@@ -181,68 +206,46 @@ func TestAgentLoopSendsTheExactTrace(t *testing.T) {
 		if got.Status != "" || got.Error != "" {
 			t.Errorf("%s must omit status and error", got.Name)
 		}
-		if got.Input == nil || got.Output == nil {
-			t.Errorf("%s must carry input and output", got.Name)
-		}
-		if got.Attributes["lemma.sdk.language"] != "go" || got.Attributes["lemma.sdk.integration"] != "manual" {
-			t.Errorf("%s provenance = %v", got.Name, got.Attributes)
-		}
+		// Attributes hold provenance only — no pre-flattened native fields.
+		equalJSON(t, got.Attributes, `{"lemma.sdk.integration":"manual","lemma.sdk.language":"go"}`)
 	}
 
-	if plan.Model != "gpt-4o" || answer.Model != "gpt-4o" {
-		t.Errorf("models = %q, %q", plan.Model, answer.Model)
+	if plan.Model != "gpt-4o" || plan.Provider != "openai" || plan.FinishReason != "tool_calls" {
+		t.Errorf("plan = %+v", plan)
 	}
-	equalJSON(t, plan.Input, `[
+	equalJSON(t, plan.LLMInputMessages, `[
 		{"role":"system","content":"You are a support agent."},
 		{"role":"user","content":"Where is my order #1843?"}]`)
-	equalJSON(t, plan.Output, `{"role":"assistant","tool_calls":[
-		{"id":"call_1","name":"lookup_order","arguments":{"order_id":"1843"}}]}`)
+	equalJSON(t, plan.LLMOutputMessages, `[{"role":"assistant","content":"","tool_calls":[
+		{"id":"call_1","name":"lookup_order","arguments":"{\"order_id\":\"1843\"}"}]}]`)
+	equalJSON(t, plan.InvocationParameters, `{"temperature":0.2}`)
+	equalJSON(t, plan.Tools, `[{"name":"lookup_order","description":"Look up an order by ID.","parameters":{"properties":{"order_id":{"type":"string"}},"type":"object"}}]`)
 	equalJSON(t, plan.Usage, `{"input_tokens":1200,"output_tokens":45,"cache_read_input_tokens":800}`)
-	equalJSON(t, plan.Attributes, `{
-		"ai.model.id":"gpt-4o",
-		"gen_ai.request.model":"gpt-4o",
-		"gen_ai.system":"openai",
-		"gen_ai.usage.cache_read.input_tokens":800,
-		"gen_ai.usage.input_tokens":1200,
-		"gen_ai.usage.output_tokens":45,
-		"lemma.sdk.integration":"manual",
-		"lemma.sdk.language":"go",
-		"llm.input_messages.0.message.content":"You are a support agent.",
-		"llm.input_messages.0.message.role":"system",
-		"llm.input_messages.1.message.content":"Where is my order #1843?",
-		"llm.input_messages.1.message.role":"user",
-		"llm.invocation_parameters":"{\"temperature\":0.2}",
-		"llm.model_name":"gpt-4o",
-		"llm.output_messages.0.message.role":"assistant",
-		"llm.output_messages.0.message.tool_calls":"[{\"arguments\":{\"order_id\":\"1843\"},\"id\":\"call_1\",\"name\":\"lookup_order\"}]",
-		"llm.provider":"openai",
-		"llm.token_count.completion":45,
-		"llm.token_count.prompt":1200,
-		"llm.tools":"[{\"description\":\"Look up an order by ID.\",\"name\":\"lookup_order\",\"parameters\":{\"order_id\":\"string\"}}]"}`)
 
+	if lookup.ToolName != "lookup_order" || lookup.ToolCallID != "call_1" || lookup.ToolDescription != "Look up an order by ID." {
+		t.Errorf("lookup = %+v", lookup)
+	}
 	equalJSON(t, lookup.Input, `{"order_id":"1843"}`)
 	equalJSON(t, lookup.Output, `{"status":"shipped","arrives":"Friday"}`)
-	if lookup.Attributes["tool.description"] != "Look up an order by ID." ||
-		lookup.Attributes["tool.parameters"] != `{"order_id":"string"}` {
-		t.Errorf("tool attributes = %v", lookup.Attributes)
-	}
+	equalJSON(t, lookup.ToolParameters, `{"properties":{"order_id":{"type":"string"}},"type":"object"}`)
 
 	// The second generation carries the whole history, tool result included.
-	equalJSON(t, answer.Output, `"It ships tomorrow and arrives Friday."`)
+	if answer.Model != "gpt-4o" || answer.Provider != "openai" || answer.FinishReason != "stop" ||
+		answer.TimeToFirstTokenMs == nil || *answer.TimeToFirstTokenMs != 195 {
+		t.Errorf("answer = %+v", answer)
+	}
 	equalJSON(t, answer.Usage, `{"input_tokens":1290,"output_tokens":12,"reasoning_output_tokens":0}`)
-	if messages, ok := answer.Input.([]any); !ok || len(messages) != 4 {
-		t.Errorf("answer input = %v, want 4 messages", answer.Input)
+	if len(answer.LLMInputMessages) != 4 {
+		t.Fatalf("answer llm_input_messages = %v, want 4 messages", answer.LLMInputMessages)
 	}
-	if answer.Attributes["llm.input_messages.3.message.role"] != "tool" ||
-		answer.Attributes["llm.input_messages.2.message.role"] != "assistant" {
-		t.Errorf("answer message roles = %v", answer.Attributes)
+	if answer.LLMInputMessages[3]["role"] != "tool" || answer.LLMInputMessages[3]["is_error"] != false {
+		t.Errorf("answer tool replay = %v", answer.LLMInputMessages[3])
 	}
-	if got := answer.Attributes["gen_ai.usage.reasoning.output_tokens"]; got != float64(0) {
-		t.Errorf("an explicit zero must be sent, got %v", got)
-	}
+	equalJSON(t, answer.LLMOutputMessages, `[{"role":"assistant","content":"It ships tomorrow and arrives Friday."}]`)
 }
 
 func TestSampleTraceGoldenFile(t *testing.T) {
+	validator := loadTraceContractValidator(t)
 	fake := newIngest(t)
 	client, clock := newTestClient(t, fake)
 	if err := runSampleAgent(client, clock); err != nil {
@@ -253,6 +256,8 @@ func TestSampleTraceGoldenFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	indented.WriteByte('\n')
+
+	validator.assertValidPayload(t, indented.Bytes())
 
 	const path = "testdata/sample-trace.json"
 	if *update {

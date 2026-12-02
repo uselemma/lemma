@@ -31,20 +31,23 @@ func Example() {
 
 	question := "Where is my order #1843?"
 	ctx, trace := client.StartTrace(context.Background(), lemma.TraceOptions{
-		Name:     "support-agent",
-		ThreadID: "conversation-42",
-		Input:    question,
+		Name:        "support-agent",
+		ThreadID:    "conversation-42",
+		Environment: "production",
+		Input:       question,
 	})
 
-	messages := []map[string]string{{"role": "user", "content": question}}
+	messages := []lemma.LLMMessage{{Role: lemma.RoleUser, Content: question}}
 	_, generation := lemma.StartGeneration(ctx, lemma.SpanOptions{
-		Name:  "answer",
-		Model: "gpt-4o",
-		Input: messages,
+		Name:             "answer",
+		Model:            "gpt-4o",
+		Provider:         "openai",
+		LLMInputMessages: messages,
 	})
 	answer := "It ships tomorrow and arrives Friday." // call your model here
 	generation.End(lemma.SpanEnd{
-		Output: answer,
+		LLMOutputMessages: []lemma.LLMMessage{{Role: lemma.RoleAssistant, Content: answer}},
+		FinishReason:      lemma.FinishReasonStop,
 		Usage: &lemma.Usage{
 			InputTokens:  lemma.Tokens(18),
 			OutputTokens: lemma.Tokens(9),
