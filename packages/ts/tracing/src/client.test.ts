@@ -1026,7 +1026,7 @@ describe("Lemma", () => {
 
     await expect(
       lemma.ingest(context, { startedAt: new Date() }),
-    ).rejects.toThrow("failed to ingest trace (503): nope");
+    ).rejects.toThrow("failed to ingest trace: ingest returned 503: nope");
     // Producers keep their own retry backlog, so ingest() sends once.
     expect(fetchMock).toHaveBeenCalledTimes(1);
     // A transport failure must not fabricate an error status on the trace.

@@ -58,7 +58,7 @@ export class IngestError extends Error {
 
   constructor(status: number, body: string) {
     super(
-      `@uselemma/tracing: failed to ingest trace (${status})${body ? `: ${body}` : ""}`,
+      `@uselemma/tracing: failed to ingest trace: ${ingestFailureReason(status, body)}`,
     );
     this.name = "IngestError";
     this.status = status;
@@ -137,8 +137,21 @@ export function ingestFailureReason(status: number, body: string): string {
   );
 }
 
+/**
+ * The smoke test's hints for a rejection: the hint, then what ingest said,
+ * unless the hint already says it.
+ */
+export function ingestFailureHints(status: number, body: string): string[] {
+  const hint = ingestFailureHint(status, body);
+  const summary = ingestResponseSummary(body);
+  return [
+    ...(hint ? [hint] : []),
+    ...(summary && !repeats(hint, summary) ? [`ingest said: ${summary}`] : []),
+  ];
+}
+
 /** Whether `hint` already says `summary`, as a 400's or a 429's does. */
-export function repeats(hint: string | undefined, summary: string): boolean {
+function repeats(hint: string | undefined, summary: string): boolean {
   return !!hint && hint.toLowerCase().includes(summary.toLowerCase());
 }
 

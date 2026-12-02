@@ -21,9 +21,7 @@ import {
   type DeliveryFailure,
   describeSendError,
   failedBeforeSending,
-  ingestFailureHint,
-  ingestResponseSummary,
-  repeats,
+  ingestFailureHints,
   STRICT_DELIVERY,
   withIngestTimeout,
 } from "./delivery";
@@ -1218,10 +1216,7 @@ export class Lemma {
       const failureBody = await withIngestTimeout(() => response.text()).catch(
         () => "",
       );
-      const hint = ingestFailureHint(response.status, failureBody);
-      if (hint) hints.push(hint);
-      const said = ingestResponseSummary(failureBody);
-      if (said && !repeats(hint, said)) hints.push(`ingest said: ${said}`);
+      hints.push(...ingestFailureHints(response.status, failureBody));
     }
     if (!responseHeaders["cf-ray"]) {
       hints.push(

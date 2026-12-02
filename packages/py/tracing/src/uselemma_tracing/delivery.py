@@ -125,7 +125,18 @@ def _clip(text: str) -> str | None:
     return line
 
 
-def repeats(hint: str | None, summary: str) -> bool:
+def ingest_failure_hints(status: int, body: str) -> list[str]:
+    """The smoke test's hints for a rejection: the hint, then what ingest
+    said, unless the hint already says it."""
+    hint = ingest_failure_hint(status, body)
+    summary = ingest_response_summary(body)
+    hints = [hint] if hint else []
+    if summary and not _repeats(hint, summary):
+        hints.append(f"ingest said: {summary}")
+    return hints
+
+
+def _repeats(hint: str | None, summary: str) -> bool:
     """Whether ``hint`` already says ``summary``, as a 400's or a 429's does."""
     return bool(hint) and summary.lower() in hint.lower()
 
@@ -139,7 +150,7 @@ def ingest_failure_reason(status: int, body: str) -> str:
     reason = f"ingest returned {status}"
     if hint:
         reason += f" ({hint})"
-    if summary and not repeats(hint, summary):
+    if summary and not _repeats(hint, summary):
         reason += f": {summary}"
     return reason
 
@@ -206,7 +217,8 @@ def _send_once(post: PostIngest, log_fields: Mapping[str, Any]) -> _SendAttempt:
         )
         return _SendFailed(
             error=RuntimeError(
-                f"uselemma-tracing: failed to ingest trace ({status}): {text}"
+                "uselemma-tracing: failed to ingest trace: "
+                + ingest_failure_reason(status, text)
             ),
             reason=ingest_failure_reason(status, text),
             retryable=is_retryable_ingest_status(status),

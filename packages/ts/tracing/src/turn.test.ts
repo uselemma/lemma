@@ -296,7 +296,7 @@ describe("cross-process turn journal", () => {
     }
     await turn.end();
 
-    expect(String(failure)).toContain("failed to ingest trace (503): nope");
+    expect(String(failure)).toContain("failed to ingest trace: ingest returned 503: nope");
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(fetchMock.mock.calls[1][1].body).toBe(

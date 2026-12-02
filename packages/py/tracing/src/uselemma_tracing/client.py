@@ -45,9 +45,7 @@ from .delivery import (
     DeliveryFailure,
     deliver,
     failed_before_sending,
-    ingest_failure_hint,
-    ingest_response_summary,
-    repeats,
+    ingest_failure_hints,
 )
 from . import off_loop
 from .dropped_traces import report_dropped_trace
@@ -1153,12 +1151,7 @@ class Lemma:
             ingest_warnings.append(
                 f"expected status {EXPECTED_INGEST_SUCCESS_STATUS}, got {status}"
             )
-            hint = ingest_failure_hint(status, text)
-            if hint:
-                hints.append(hint)
-            said = ingest_response_summary(text)
-            if said and not repeats(hint, said):
-                hints.append(f"ingest said: {said}")
+            hints.extend(ingest_failure_hints(status, text))
         if "cf-ray" not in response_headers:
             hints.append(
                 "missing cf-ray response header (may not be Lemma production)"

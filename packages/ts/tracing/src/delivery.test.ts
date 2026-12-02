@@ -201,7 +201,7 @@ describe("delivery", () => {
       cause: `after ${INGEST_MAX_ATTEMPTS} attempts: ingest returned 503: busy`,
     });
     expect(result.ok ? null : String(result.error)).toBe(
-      "IngestError: @uselemma/tracing: failed to ingest trace (503): busy",
+      "IngestError: @uselemma/tracing: failed to ingest trace: ingest returned 503: busy",
     );
   });
 

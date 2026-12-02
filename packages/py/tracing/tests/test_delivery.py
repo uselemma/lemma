@@ -156,7 +156,9 @@ def test_deliver_retries_a_5xx_up_to_the_last_attempt(retry_sleeps):
 
     assert isinstance(result, DeliveryFailure)
     assert result.cause == f"after {INGEST_MAX_ATTEMPTS} attempts: ingest returned 503: busy"
-    assert str(result.error) == "uselemma-tracing: failed to ingest trace (503): busy"
+    assert str(result.error) == (
+        "uselemma-tracing: failed to ingest trace: ingest returned 503: busy"
+    )
     assert len(calls) == INGEST_MAX_ATTEMPTS
     assert len(retry_sleeps) == INGEST_MAX_ATTEMPTS - 1
 
