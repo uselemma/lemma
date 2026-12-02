@@ -37,15 +37,15 @@ Below the headline stats, you can add, remove, and reorder widgets. Lemma only o
 - **Cost by model**: stacked estimated cost over time
 - **Tool call volume**: stacked calls by tool
 - **Tool comparison**: calls, tool error rate, and latency by tool
-- **Error rate**: the run error rate over time, with the failed and finished run counts
+- **Error rate**: the run error rate over time, with the failed and finished run counts, and how many cancelled runs and traces with no root span it left out
 - **Failing tools over time**: stacked failed tool calls by tool
 - **Error concentration**: failed spans ranked by span name, linking into Traces
 
 Errors and error rates leave out [cancelled runs](/reference/analytics-query#cancelled-runs), the runs their callers stopped, since a stop isn’t an agent failure:
 
-- **Run error rate**: failed runs over finished runs, the runs with a root status that weren’t cancelled. The **Error rate** widget shows how many cancelled runs and traces with no root span it left out
+- **Run error rate**: failed runs over finished runs, the runs with a root status that weren’t cancelled
 - **Tool error rate**: failed calls over calls in runs that weren’t cancelled
-- **Error counts**: the headline errors and **Error concentration** count failed spans, and **Failing tools over time** counts failed tool calls, only in runs that weren’t cancelled
+- **Error counts**: the headline errors and **Error concentration** count failed spans, and **Failing tools over time** counts failed tool calls
 
 Trace and tool call counts, latency, tokens, and cost include every run. [Error rates in preset views](/reference/analytics-query#error-rates-in-preset-views) gives the formulas.
 

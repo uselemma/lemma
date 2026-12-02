@@ -112,7 +112,7 @@ Each row is one day. `p95_ms` is in milliseconds.
 
 Rank tools by failed calls, leaving out [cancelled runs](/reference/analytics-query#cancelled-runs) as the [Analytics](/platform/analytics) page does. On `tool.called`, `error` is `1` when the tool span failed and `0` otherwise. `cancelled` is `1` when the call ran in a run its caller stopped.
 
-The `errors` measure sums `error` over calls that weren’t cancelled, and `cancelled_calls` counts the calls in cancelled runs. The filter drops calls with no tool name, as the dashboard does:
+The `errors` measure sums `error` over calls that weren’t cancelled, and `cancelled_calls` counts the calls in cancelled runs. The filter drops calls with no tool name, as the **Tool comparison** widget does:
 
 ```json
 {
@@ -197,16 +197,18 @@ Count each agent’s failed and finished runs, as the agent scorecard does. On `
 }
 ```
 
-The agent’s run error rate is `failed_runs / finished_runs`, which matches `error_rate` in the `agent_scorecard` preset view. This row is 7.5%:
+The agent’s run error rate is `failed_runs / finished_runs`, which matches `error_rate` in the `agent_scorecard` preset view. This row is 9%:
 
 ```json
 {
   "agent_name": "support_agent",
-  "traces": 124,
+  "traces": 120,
   "failed_runs": 9,
-  "finished_runs": 120
+  "finished_runs": 100
 }
 ```
+
+An agent with `finished_runs` of `0` has no run error rate.
 
 ### Traces and tool use per agent
 
