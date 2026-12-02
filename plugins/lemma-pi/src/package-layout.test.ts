@@ -30,9 +30,7 @@ describe("Pi package layout", () => {
       "@uselemma/tracing",
     );
     expect(manifestFields).toEqual(["dependencies"]);
-    expect(importingFiles).toEqual(
-      expect.arrayContaining(["dist/index.js", "extensions/lemma.mjs"]),
-    );
+    expect(importingFiles).toEqual(["dist/index.js", "extensions/lemma.mjs"]);
   });
 
   it("ships no MCP, skill, investigation, or OTLP configuration", async () => {
