@@ -43,9 +43,44 @@ LEMMA_DEBUG=1
 
 Make sure the variable is set in the same runtime that serves traffic. In Next.js, serverless, workers, queues, and job processors, local shell variables often do not apply to the deployed process. For a Cloudflare Worker, [Send the first trace from the Worker](https://docs.uselemma.ai/tracing/instrumentation/serverless-and-edge#send-the-first-trace-from-the-worker) shows how to turn on debug mode for a local run.
 
-## Start With a Smoke Trace
+## Read the Startup Banner
 
-Run the smallest trace from the same runtime where the real agent runs.
+When a Lemma client is created with debug mode on, it prints one `initialized` line with the `baseUrl`, `projectId`, the last characters of the API key, and the ingest path. An integration such as `vercelAI()` creates its client on its first run, so its banner appears then. Check it before anything else:
+
+```text
+[LEMMA:client] initialized
+```
+
+- It includes `warnings` when `baseUrl` is not production or `projectId` is not a valid UUID. A wrong project ID needs fixing; a non-production `baseUrl` is fine only if the user means to use a proxy or another Lemma environment.
+- No `initialized` line: debug mode is off in this process, no Lemma client was created, or debug mode was turned on after the client was created.
+- If the app stops with `Missing LEMMA_API_KEY` or `Missing LEMMA_PROJECT_ID` before any banner, set the variable where the app runs; see [Install and Client](direct-sdk.md#install-and-client).
+
+## Start With a Smoke Test
+
+`debugSmokeTest()` (`debug_smoke_test()` in Python) checks the configuration and sends one small trace named `lemma-debug-smoke-test` to the user's project. It sends a real trace into the user's project, so ask the user before running it.
+
+TypeScript:
+
+```typescript
+const result = await lemma.debugSmokeTest();
+```
+
+Python:
+
+```python
+result = lemma.debug_smoke_test()
+```
+
+Read the result (in Python it's a dict with the same camelCase keys, for example `result["ingest"]["status"]`):
+
+- `ingest.status` is `201`: ingest accepted the trace. The user can find it on the project's Traces page by the ID in `ingest.traceId`.
+- Any other status: match `ingest.status` to the list in [Debug Missing Traces](#debug-missing-traces), and check `config.warnings`. The result doesn't include the response body, and its `hints` have the same caveat as the log's `hint`: for a `404`, check the project ID before `baseUrl`.
+- No `ingest` key: the request got no response (network, DNS or TLS). Read `hints`.
+- Judge by `ingest.status`, not `ok`. In `@uselemma/tracing` 7.15.0 and `uselemma-tracing` 7.15.1 and earlier, `ok` is `false` and `hints` says the ingest-status check failed even when ingest returned `201`; later versions report `ok: true` on a `201`.
+
+The smoke test prints no `sending trace` or `trace sent` lines. For ordinary traces, a `trace sent` line with status `201` is the delivery signal. `LEMMA_DEBUG_VERIFY` adds nothing; don't set it.
+
+If the user declines the smoke test, send nothing extra: read the banner, then the debug logs of a real request, starting at [Read the First Missing Log](#read-the-first-missing-log). If they agree to a test trace but want to see the full log sequence, run the smallest trace from the same runtime where the real agent runs. It also sends a real trace:
 
 TypeScript:
 
@@ -62,20 +97,24 @@ lemma.trace("smoke-test", lambda trace: "ok", input="hello")
 Expected callback trace:
 
 ```text
+[LEMMA:client] initialized
 [LEMMA:client] trace started
 [LEMMA:client] sending trace
 [LEMMA:client] trace sent
 ```
 
-Expected TypeScript trace handle:
+Expected TypeScript trace handle. The TypeScript integrations (`vercelAI()`, `openAIAgents()`, `langChain()` / `langGraph()`, `mastra()`) log this too, not `trace started`. Mastra builds its trace when the root span ends, so its `trace handle created` comes just before `sending trace`:
 
 ```text
+[LEMMA:client] initialized
 [LEMMA:client] trace handle created
 [LEMMA:client] sending trace
 [LEMMA:client] trace sent
 ```
 
-If the smoke trace succeeds but the real agent does not, credentials and networking are probably fine. Move the debug check to the real code path and find the first missing log line.
+In Python, the OpenAI Agents integration logs `trace started`; the LangChain handler and trace handles log no start line, so look for `sending trace`.
+
+If the smoke test or trace succeeds but the real agent does not, credentials and networking are probably fine. Move the debug check to the real code path and find the first missing log line.
 
 ## Read the First Missing Log
 
@@ -89,8 +128,8 @@ If the smoke trace succeeds but the real agent does not, credentials and network
 
 ## Debug Missing Traces
 
-1. Run the smoke trace in the target runtime.
-2. If there are no SDK logs, the process is wrong or debug mode is not enabled.
+1. With the user's consent, run the [smoke test](#start-with-a-smoke-test) in the target runtime. Without it, read the banner and a real request's logs.
+2. If there are no SDK logs, not even `initialized`, the process is wrong or debug mode is not enabled.
 3. If there is `trace ingest failed`, read the status and the response body in the log. Until the SDK's hints are corrected, trust those over its `hint`, which names the wrong cause for some codes, such as a `404`:
    - `401`: the API key is missing, invalid or revoked.
    - `404` "Project not found": the project ID is wrong, or this key can't see it (another organization's project, or a key limited to a different project). A `404` with any other body means `baseUrl` isn't a Lemma API.
@@ -260,7 +299,7 @@ For AI SDK v7, `vercelAI({ trace })` closes a trace handle from `onEnd`. For AI 
 
 Use debug mode like this:
 
-1. Confirm `trace started` for callback traces or `trace handle created` for streaming handle traces.
+1. Confirm the trace start line. A `vercelAI()` run on its own, or with `trace` set to a handle, logs `trace handle created`. Inside a `lemma.trace()` callback whose context is passed as `vercelAI({ trace })`, only the callback's `trace started` appears. Seeing both `trace started` and `trace handle created` for one request means the context wasn't passed and the run became a second trace.
 2. Confirm the AI SDK call includes the integration:
    - v7: `telemetry.integrations: [vercelAI()]`
    - v6: `experimental_telemetry.integrations: [vercelAI()]`

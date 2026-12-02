@@ -7,7 +7,7 @@ description: >-
   Agents SDK, LangChain, LangGraph, Langfuse side-by-side installs, or
   debugging Lemma trace delivery and trace shape.
 metadata:
-  version: 1.2.2
+  version: 1.2.3
 ---
 
 # Lemma Tracing
@@ -22,7 +22,7 @@ Work in this order:
 2. Choose the smallest integration path that produces the Lemma trace contract.
 3. Read the relevant docs/reference files before editing.
 4. Present a concise plan when the user asks for one or when the integration touches multiple files.
-5. Implement, verify with tests or a smoke trace, and use debug mode for delivery or shape issues.
+5. Implement, verify with tests or, with the user's consent, a smoke trace, and use debug mode for delivery or shape issues.
 
 ## Contract First
 
@@ -154,12 +154,13 @@ LEMMA_DEBUG=1
 Expected successful sequence:
 
 ```text
+[LEMMA:client] initialized
 [LEMMA:client] trace started
 [LEMMA:client] sending trace
 [LEMMA:client] trace sent
 ```
 
-For TypeScript trace handles, expect `trace handle created`, span-level debug logs as each handle starts/ends, then `sending trace` when the handle ends. Use the `spanCount` (`span_count` in Python) on `sending trace` to confirm children are actually included.
+`initialized` prints once when the client is created and lists any config `warnings`. For TypeScript trace handles and the TypeScript integrations (`vercelAI()` outside `lemma.trace()`, `openAIAgents()`, `langChain()`, `mastra()`), expect `trace handle created`, span-level debug logs as each handle starts/ends, then `sending trace` when the handle ends. Use the `spanCount` (`span_count` in Python) on `sending trace` to confirm children are actually included.
 
 Common reads:
 
@@ -177,7 +178,7 @@ Common reads:
 Use the strongest available evidence:
 
 - Type-check and run focused tests for changed code.
-- Run a smoke trace from the same runtime that handles real traffic.
+- With the user's consent, run a smoke trace from the same runtime that handles real traffic; it sends a real trace.
 - With debug mode enabled, confirm `trace sent` and the expected child count.
 
 Validation checklist before considering an integration complete:
