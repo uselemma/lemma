@@ -526,7 +526,7 @@ Use native SDK props for OpenInference-style fields:
 - metadata: each `metadata` key becomes an attribute on its span. `lemma`
   and keys starting with `lemma.`, in metadata and attributes, are reserved
   for Lemma. Lemma sets keys such as `lemma.thread_id` and `lemma.release`
-  on the root, so give your own keys another prefix. [Reserved metadata keys](https://docs.uselemma.ai/reference/trace-contract#reserved-metadata-keys)
+  on the root, so give your own keys another prefix. [Reserved keys](https://docs.uselemma.ai/reference/trace-contract#reserved-keys)
   lists every key Lemma sets
 - tools: `toolName`, `toolDescription`, `toolParameters`, `userFacingMessage`
 - embeddings and rerankers: `embeddingModelName`,

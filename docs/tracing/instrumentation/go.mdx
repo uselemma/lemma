@@ -51,7 +51,7 @@ Trace fields map to the trace record:
 - **`Name`**: the agent name Lemma groups by
 - **`Input`**: the current user turn
 - **`ThreadID`**: the conversation ID. Use the same value on every turn and a new trace for each turn, as [Instrumenting multi-turn agents](/guides/instrumenting-multi-turn-agents) describes
-- **`UserID`** and **`Metadata`**: optional context for filtering. Metadata and attribute keys named `lemma` or starting with `lemma.` are [reserved](/reference/trace-contract#reserved-metadata-keys) for Lemma
+- **`UserID`** and **`Metadata`**: optional context for filtering. `lemma` and keys starting with `lemma.`, in metadata and attributes, are [reserved](/reference/trace-contract#reserved-keys) for Lemma
 
 ## Record model calls
 
