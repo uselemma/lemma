@@ -407,6 +407,95 @@ describe("vercelAI through real AI SDK", () => {
       expect(lemma.traces.size).toBe(0);
     });
 
+    describe("next to an application's own cancelled metadata", () => {
+      it("marks an AI SDK 7 stop under lemma.cancelled and keeps the application's key", async () => {
+        const fetchMock = ingestFetchMock();
+        const lemmaTelemetry = vercelAI({
+          lemma: clientWith(fetchMock),
+          metadata: { cancelled: false, orderId: "order-1" },
+        });
+        const controller = new AbortController();
+
+        const stopped = streamText({
+          model: new MockLanguageModelV3({
+            doStream: async () => ({
+              stream: simulateReadableStream({
+                chunks: slowChunks,
+                chunkDelayInMs: 5,
+              }),
+            }),
+          }),
+          prompt: "q",
+          abortSignal: controller.signal,
+          telemetry: {
+            functionId: "agent",
+            integrations: [lemmaTelemetry.withAbortSignal(controller.signal)],
+          },
+        });
+        await drainUntilFirstText(stopped.fullStream, controller);
+        await lemmaTelemetry.flush();
+
+        const [trace] = sentTraces(fetchMock);
+        expect(trace.metadata).toEqual({
+          cancelled: false,
+          orderId: "order-1",
+          "lemma.cancelled": true,
+        });
+      });
+
+      it("marks an AI SDK 6 stop under lemma.cancelled and keeps the call's key", async () => {
+        const fetchMock = ingestFetchMock();
+        const lemmaTelemetry = vercelAI({ lemma: clientWith(fetchMock) });
+        const controller = new AbortController();
+
+        const stopped = streamTextV6({
+          model: new MockLanguageModelV6({
+            doStream: async () => ({
+              stream: simulateReadableStreamV6({
+                chunks: slowChunks as never[],
+                chunkDelayInMs: 5,
+              }),
+            }),
+          }),
+          prompt: "q",
+          abortSignal: controller.signal,
+          experimental_telemetry: {
+            isEnabled: true,
+            functionId: "agent",
+            metadata: { cancelled: "order-2" },
+            integrations: [lemmaTelemetry],
+          },
+        });
+        await drainUntilFirstText(stopped.fullStream, controller);
+        await lemmaTelemetry.flush();
+
+        const [trace] = sentTraces(fetchMock);
+        expect(trace.metadata).toEqual({
+          cancelled: "order-2",
+          "lemma.cancelled": true,
+        });
+      });
+
+      it("sends a completed run's own cancelled key as plain metadata", async () => {
+        const fetchMock = ingestFetchMock();
+        const lemmaTelemetry = vercelAI({
+          lemma: clientWith(fetchMock),
+          metadata: { cancelled: true },
+        });
+
+        await generateText({
+          model: mockModel("order cancelled"),
+          prompt: "cancel my order",
+          telemetry: { functionId: "agent", integrations: [lemmaTelemetry] },
+        });
+        await lemmaTelemetry.flush();
+
+        const [trace] = sentTraces(fetchMock);
+        expect(trace).toMatchObject({ output: "order cancelled" });
+        expect(trace.metadata).toEqual({ cancelled: true });
+      });
+    });
+
     describe("with the call's signal passed to withAbortSignal() on AI SDK 7", () => {
       /** A provider call that, like fetch, rejects with the signal's reason. */
       function stoppedModel(stop: () => void) {
