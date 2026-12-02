@@ -5,7 +5,12 @@ import { SDK_USER_AGENT } from "./version";
 
 const packageJson = JSON.parse(
   readFileSync(new URL("../package.json", import.meta.url), "utf8"),
-) as { name: string; version: string };
+) as {
+  name: string;
+  version: string;
+  peerDependencies?: Record<string, string>;
+  peerDependenciesMeta?: Record<string, { optional?: boolean }>;
+};
 
 const PLUGIN_USER_AGENT = "@uselemma/example-plugin/1.2.3";
 
@@ -101,5 +106,19 @@ describe("userAgent option", () => {
     await ingestOnce(lemmaWith(relabel, { userAgent: PLUGIN_USER_AGENT }));
 
     expect(userAgentOf(send.mock.calls[0]!)).toBe("my-app/1.0.0");
+  });
+});
+
+describe("package.json ai peer dependency", () => {
+  // vercelAI() needs AI SDK v7 or v6 6.0.111+: 6.0.108-6.0.110 never call the
+  // integration. The peer range flags those releases at install, and stays
+  // optional so apps without `ai`, or on another major, install cleanly.
+  // Ranges skip prereleases, so the v7 and v8 ones are listed: without them
+  // npm fails with ERESOLVE for an app pinned to an `ai` beta.
+  it("declares ai as an optional peer that excludes v6 before 6.0.111", () => {
+    expect(packageJson.peerDependencies?.ai).toBe(
+      "<6.0.0 || >=6.0.111 || >=7.0.0-0 || >=8.0.0-0",
+    );
+    expect(packageJson.peerDependenciesMeta?.ai?.optional).toBe(true);
   });
 });

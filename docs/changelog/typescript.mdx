@@ -9,6 +9,14 @@ meta:
   audience: "Engineers using the TypeScript tracing SDK"
 ---
 
+<Update label="7.15.2" description="December 2, 2026" tags={["Improvements", "[Vercel AI]"]} rss={{ title: "Install flags AI SDK v6 releases that vercelAI() can't trace" }}>
+
+  ## Vercel AI
+
+  - **AI SDK version check at install:** `@uselemma/tracing` now declares `ai` as an optional peer dependency that excludes 6.0.0 to 6.0.110, where `vercelAI()` sends no traces. Next to one of those releases, pnpm and Yarn 4 print a warning, and npm either raises `ai` within your range or stops with an `ERESOLVE` error. Yarn 1 and Bun don't check it. Projects without `ai`, or on AI SDK v5, v7 or v6 6.0.111 and newer, install as before. Upgrade `ai` within v6 instead of passing `--legacy-peer-deps`. See [Version requirements](/integrations/vercel-ai#version-requirements).
+
+</Update>
+
 <Update label="7.15.1" description="December 2, 2026" tags={["Bug fixes", "[Debug]", "[Tracing]"]} rss={{ title: "debugSmokeTest() passes on a working setup" }}>
 
   ## Debug
