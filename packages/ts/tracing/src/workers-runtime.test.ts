@@ -21,11 +21,7 @@ function receiverCheckingFetch(urls: string[]) {
     }
     const url = String(input);
     urls.push(url);
-    return Promise.resolve(
-      url.includes("/ingest-status")
-        ? Response.json({ status: "ready" })
-        : new Response("{}", { status: 201 }),
-    );
+    return Promise.resolve(new Response("{}", { status: 201 }));
   };
 }
 
@@ -75,14 +71,14 @@ describe("Workers runtime", () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
-  it("polls ingest status through the same global fetch", async () => {
+  it("runs the smoke test through the same global fetch", async () => {
     const urls: string[] = [];
     vi.stubGlobal("fetch", receiverCheckingFetch(urls));
 
     const result = await lemmaWith().debugSmokeTest();
 
-    expect(result.ingestStatus).toBe("ready");
-    expect(urls[1]).toContain(`${BASE_URL}/traces/ingest-status?`);
+    expect(result.ok).toBe(true);
+    expect(urls).toEqual([`${BASE_URL}/traces/ingest`]);
   });
 
   it("calls a passed-in fetch without this client as its receiver", async () => {

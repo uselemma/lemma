@@ -1,5 +1,5 @@
 import { readFileSync } from "node:fs";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { Lemma, type LemmaClientOptions } from "./client";
 import { SDK_USER_AGENT } from "./version";
 
@@ -34,30 +34,15 @@ async function ingestOnce(lemma: Lemma) {
   await lemma.trace({ name: "ingest", input: "hi" }, () => "ok");
 }
 
-async function smokeTestCalls(options: Pick<LemmaClientOptions, "userAgent">) {
-  vi.useFakeTimers();
-  const fetchMock = vi.fn<typeof fetch>(async (url) =>
-    String(url).includes("/traces/ingest-status")
-      ? new Response(JSON.stringify({ status: "enqueued" }), { status: 200 })
-      : new Response("{}", { status: 201 }),
-  );
-
-  const pending = lemmaWith(fetchMock, options).debugSmokeTest();
-  await vi.runAllTimersAsync();
-  await pending;
-
-  const status = fetchMock.mock.calls.find(([url]) =>
-    String(url).includes("/traces/ingest-status"),
-  );
-  const ingest = fetchMock.mock.calls.find(([url]) =>
+async function smokeTestIngestCall(
+  options: Pick<LemmaClientOptions, "userAgent">,
+) {
+  const fetchMock = ingestMock();
+  await lemmaWith(fetchMock, options).debugSmokeTest();
+  return fetchMock.mock.calls.find(([url]) =>
     String(url).endsWith("/traces/ingest"),
   );
-  return { ingest, status };
 }
-
-afterEach(() => {
-  vi.useRealTimers();
-});
 
 describe("SDK User-Agent", () => {
   it("names the package and version in package.json", () => {
@@ -72,10 +57,10 @@ describe("SDK User-Agent", () => {
     expect(userAgentOf(fetchMock.mock.calls[0]!)).toBe(SDK_USER_AGENT);
   });
 
-  it("is sent on ingest-status", async () => {
-    const { status } = await smokeTestCalls({});
+  it("is sent on smoke-test ingest", async () => {
+    const ingest = await smokeTestIngestCall({});
 
-    expect(status && userAgentOf(status)).toBe(SDK_USER_AGENT);
+    expect(ingest && userAgentOf(ingest)).toBe(SDK_USER_AGENT);
   });
 });
 
@@ -89,13 +74,10 @@ describe("userAgent option", () => {
     expect(userAgentOf(fetchMock.mock.calls[0]!)).toBe(PLUGIN_USER_AGENT);
   });
 
-  it("replaces the SDK User-Agent on smoke-test ingest and ingest-status", async () => {
-    const { ingest, status } = await smokeTestCalls({
-      userAgent: PLUGIN_USER_AGENT,
-    });
+  it("replaces the SDK User-Agent on smoke-test ingest", async () => {
+    const ingest = await smokeTestIngestCall({ userAgent: PLUGIN_USER_AGENT });
 
     expect(ingest && userAgentOf(ingest)).toBe(PLUGIN_USER_AGENT);
-    expect(status && userAgentOf(status)).toBe(PLUGIN_USER_AGENT);
   });
 
   it("keeps the credentials beside it", async () => {
