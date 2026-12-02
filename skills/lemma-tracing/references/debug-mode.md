@@ -41,7 +41,7 @@ LEMMA_DEBUG=1
 
 `LEMMA_DEBUG=true` is also accepted for backwards compatibility.
 
-Make sure the variable is set in the same runtime that serves traffic. In Next.js, serverless, workers, queues, and job processors, local shell variables often do not apply to the deployed process. For a Cloudflare Worker, add `--var LEMMA_DEBUG:1` to the project's `wrangler dev` command (`--binding LEMMA_DEBUG=1` to `wrangler pages dev`), with `if (env.LEMMA_DEBUG === "1") enableDebugMode();` where the client is built. With the Cloudflare Vite plugin, which takes no `--var`, call `enableDebugMode()` for the run instead. Never leave `LEMMA_DEBUG` under Wrangler `vars`: the next deploy uploads it. [Send the first trace from the Worker](https://docs.uselemma.ai/tracing/instrumentation/serverless-and-edge#send-the-first-trace-from-the-worker) has the details.
+Make sure the variable is set in the same runtime that serves traffic. In Next.js, serverless, workers, queues, and job processors, local shell variables often do not apply to the deployed process. For a Cloudflare Worker, start the dev server with `--var LEMMA_DEBUG:1`, or call `enableDebugMode()` where it takes no `--var`, as [Send the first trace from the Worker](https://docs.uselemma.ai/tracing/instrumentation/serverless-and-edge#send-the-first-trace-from-the-worker) shows.
 
 ## Start With a Smoke Trace
 
