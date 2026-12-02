@@ -95,9 +95,9 @@ One row per failed span of any type.
 
 ### Cancelled runs
 
-A cancelled run is one its caller stopped, and its trace metadata has `lemma.cancelled: true`. The TypeScript `vercelAI()` integration sets `lemma.cancelled` on a run stopped through `abortSignal`: see [How Lemma records a stopped run](/integrations/vercel-ai#how-lemma-records-a-stopped-run). A stop isn’t an agent failure, so the [Analytics](/platform/analytics) page’s error counts leave cancelled runs out, as [Error rates in preset views](#error-rates-in-preset-views) explains.
+A cancelled run is one its caller stopped, and its trace metadata has `lemma.cancelled: true`. The TypeScript `vercelAI()` integration sets `lemma.cancelled` on a run it starts and that’s stopped through `abortSignal`: see [How Lemma records a stopped run](/integrations/vercel-ai#how-lemma-records-a-stopped-run). A stop isn’t an agent failure, so the [Analytics](/platform/analytics) page’s error counts leave cancelled runs out, as [Error rates in preset views](#error-rates-in-preset-views) explains.
 
-Lemma stores `cancelled` on each event it records from a trace, with the same value on every event of one run. Events recorded before Lemma stored it read as `0`. A query counts cancelled runs unless you filter them out with `{ "field": "cancelled", "op": "eq", "value": 0 }`.
+Lemma stores `cancelled` on `trace.processed`, `generation.completed`, `tool.called`, and `span.errored`, with the same value on every event of one run. Events recorded before Lemma stored it read as `0`. A query counts cancelled runs unless you filter them out with `{ "field": "cancelled", "op": "eq", "value": 0 }`.
 
 On `trace.processed`, `run_status` gives the run’s outcome from `cancelled` and `root_status_code`:
 
@@ -108,7 +108,7 @@ On `trace.processed`, `run_status` gives the run’s outcome from `cancelled` an
 | `OK` | The root status is `OK` or `UNSET` |
 | `''` | The trace has no root span, or was recorded before Lemma stored root status |
 
-To count failed runs the way the [Analytics](/platform/analytics) page does, filter `run_status` `eq` `ERROR` rather than `root_status_code`.
+To count failed runs the way the [Analytics](/platform/analytics) page does, filter on `run_status` with `{ "field": "run_status", "op": "eq", "value": "ERROR" }` rather than on `root_status_code`.
 
 ## Query request
 
@@ -263,7 +263,7 @@ A per-model `estimated_cost_usd` in `model_scorecard` can be null when part of t
 
 ### Error rates in preset views
 
-Error counts and rates leave [cancelled runs](#cancelled-runs) out. `window` totals, `base` errors, and `agent_scorecard` rows include the run counts:
+Error counts and rates leave [cancelled runs](#cancelled-runs) out. `window` totals, `base` errors, and `agent_scorecard` rows include the counts behind the run error rate:
 
 - `failed_runs`: runs whose `run_status` is `ERROR`
 - `root_status_known`: runs with a root status of `OK`, `ERROR`, or `UNSET`, cancelled runs included
@@ -277,9 +277,9 @@ A `tool_aggregates` comparison row includes the call counts:
 - `cancelled_calls`: calls in cancelled runs
 - `errors`: failed calls in runs that weren’t cancelled
 
-The tool’s `error_rate` is `errors / (calls - cancelled_calls)`. It’s null when every call ran in a cancelled run.
+The tool’s `error_rate` is `errors / (calls - cancelled_calls)`, and null when every call ran in a cancelled run.
 
-`span_errors` in `base`, `errors` in `roi`, `failing_volume`, and `error_concentration` also leave cancelled runs out. Trace counts, latency, tokens, and cost count every run.
+`span_errors` in `base`, `errors` in `roi`, `failing_volume`, and `error_concentration` also leave cancelled runs out. Trace counts, latency, tokens, and cost include every run.
 
 ## Related pages
 
