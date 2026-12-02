@@ -158,9 +158,57 @@ await trace.end({ output: response.text });
 
 Do not invent a final trace duration before the work is done. The SDK knows the final elapsed time when `trace.end(...)` runs. Pass `durationMs` only if the application has already measured the completed operation.
 
+## Python Streaming With a Trace Handle
+
+A Python callback trace (`lemma.trace` or `lemma.async_trace`) is sent when the callback returns. When the callback returns a generator, which is how Python streams a response, that happens before any chunk is read: the trace arrives with the generator object as its output and no spans, and nothing reports an error. For a streamed response, create a `TraceHandle` inside the generator and end it after the last chunk:
+
+```python
+import asyncio
+import logging
+
+from uselemma_tracing import Lemma, TraceHandle
+
+lemma = Lemma()
+logger = logging.getLogger(__name__)
+
+
+async def stream_answer(user_message: str, thread_id: str, user_id: str):
+    trace = TraceHandle(
+        lemma,
+        name="support-agent",
+        input=user_message,
+        thread_id=thread_id,
+        user_id=user_id,
+    )
+    generation = trace.start_generation(name="answer", input=user_message)
+    parts = []
+    try:
+        async for chunk in model_stream(user_message):
+            parts.append(chunk)
+            yield chunk
+    except Exception as exc:
+        trace.fail(exc)
+        raise
+    finally:
+        answer = "".join(parts)
+        generation.end(output=answer)
+        trace.output(answer)
+        try:
+            await asyncio.to_thread(trace.end)
+        except Exception:
+            # end() sends once, with no retry. Log it; never break the stream.
+            logger.warning("Lemma trace not sent", exc_info=True)
+```
+
+- End the trace in `finally`, so a stream that fails or that the client stops reading is still sent, with what was streamed so far as its output. When the server cancels the request instead, as some frameworks do on a client disconnect, the send is best effort.
+- Unlike a callback trace, `trace.end()` sends once with no retry and raises when the send fails. Catch and log it: a Lemma outage must not break the user's stream.
+- The send runs before the response closes, so while Lemma is slow it can hold the end of the response for up to the 10-second send timeout.
+- `trace.end()` sends synchronously. In async code, run it with `asyncio.to_thread` so the send doesn't block the event loop. In a sync generator, call `trace.end()` directly.
+- Pass the generator to the framework as the response, for example FastAPI's `StreamingResponse(stream_answer(...))`.
+
 ## Live Handles for Work in Progress
 
-Use start helpers when the work has not finished yet. These are available on the TypeScript trace handle and on the Python callback trace context.
+Use start helpers when the work has not finished yet. These are available on the TypeScript trace handle, the Python callback trace context and the Python `TraceHandle`.
 
 ```typescript
 const tool = trace.startTool({

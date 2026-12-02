@@ -61,7 +61,7 @@ In Python, pass an async callback to `lemma.async_trace()`. Sync `lemma.trace()`
 
 ## Trace handles and span handles
 
-Use the callback form when one function owns the whole run. In TypeScript, use a trace handle when work is coordinated across several helpers and you want to pass IDs around explicitly. In Python, keep the root trace in `lemma.trace()` / `lemma.async_trace()` and use span, tool, or generation handles inside the callback.
+Use the callback form when one function owns the whole run. In TypeScript, use a trace handle when work is coordinated across several helpers and you want to pass IDs around explicitly. In Python, keep the root trace in `lemma.trace()` / `lemma.async_trace()` and use span, tool, or generation handles inside the callback, except for a streamed response: see [Streaming in Python](#streaming-in-python).
 
 <Tabs>
   <Tab title="TypeScript">
@@ -112,6 +112,50 @@ Use the callback form when one function owns the whole run. In TypeScript, use a
 </Tabs>
 
 The TypeScript trace handle has a stable `trace.id`. Call `trace.end({ output, durationMs })` once when the run is finished to send the complete trace. Callback traces in both SDKs measure total trace duration automatically; pass `durationMs` / `duration_ms` only when you already measured it.
+
+### Streaming in Python
+
+A Python callback trace is sent when the callback returns. When the callback returns a generator, which is how Python streams a response, that happens before any chunk is read: the trace arrives with the generator object as its output and no spans, and nothing reports an error. For a streamed response, create a `TraceHandle` inside the generator and end it after the last chunk:
+
+```python
+import asyncio
+import logging
+
+from uselemma_tracing import Lemma, TraceHandle
+
+lemma = Lemma()
+logger = logging.getLogger(__name__)
+
+
+async def stream_answer(user_message: str, thread_id: str, user_id: str):
+    trace = TraceHandle(
+        lemma,
+        name="support-agent",
+        input=user_message,
+        thread_id=thread_id,
+        user_id=user_id,
+    )
+    generation = trace.start_generation(name="answer", input=user_message)
+    parts = []
+    try:
+        async for chunk in model_stream(user_message):
+            parts.append(chunk)
+            yield chunk
+    except Exception as exc:
+        trace.fail(exc)
+        raise
+    finally:
+        answer = "".join(parts)
+        generation.end(output=answer)
+        trace.output(answer)
+        try:
+            await asyncio.to_thread(trace.end)
+        except Exception:
+            # end() sends once, with no retry. Log it; never break the stream.
+            logger.warning("Lemma trace not sent", exc_info=True)
+```
+
+End the trace in `finally`, so a stream that fails or that the client stops reading is still sent, with what was streamed so far as its output. When the server cancels the request instead, as some frameworks do on a client disconnect, the send is best effort. Unlike a callback trace, `trace.end()` sends once with no retry and raises when the send fails, so catch and log it to keep a Lemma outage from breaking the stream. It sends synchronously, so in async code run it with `asyncio.to_thread`; in a sync generator, call it directly. The send runs before the response closes, so while Lemma is slow it can hold the end of the response for up to the 10-second send timeout.
 
 ## Root latency vs generation duration
 
