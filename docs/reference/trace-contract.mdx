@@ -130,6 +130,22 @@ The TypeScript SDK also caps each string value at 65,536 UTF-16 code units, abou
 
 The Go client applies the same cap, counting Unicode code points as the Python SDK does. It sends a `[]byte` as `"[binary N bytes]"` when the `[]byte` is the value itself or sits inside a `map[string]any` or `[]any`.
 
+### Values the Python SDK replaces
+
+The Python SDK also sends the rest of a trace unchanged when one of its values can’t be encoded. It replaces that value with `"[unserializable: <type>]"`, where the type is the value’s Python class name:
+
+- **Reference cycle**: the container that closes the cycle
+- **Object whose `str()` raises**: the whole object
+- **pydantic model whose field serializer raises**: the whole model
+
+It sends pydantic models, dataclasses, and LangChain messages and documents as their fields. It sends any other object JSON can’t represent as its `str()`.
+
+It sends `NaN`, `inf`, and `-inf` as `null`, as `JSON.stringify` does.
+
+It sends bytes as UTF-8 text, or as their byte count, for example `"[binary 2048 bytes]"`, when they aren’t valid UTF-8.
+
+It caps each string value at 65,536 characters, counted as Unicode code points, and appends `…[truncated N chars]` to a longer string, where `N` is the number of characters it dropped. Text outside the Basic Multilingual Plane, such as emoji, is cut at a different point than in the TypeScript SDK. As in TypeScript, a long string that holds JSON text is no longer valid JSON once cut.
+
 ### Delivery and retries
 
 Deliver **one complete trace** when the execution (agent turn) finishes. This is required; patching a trace over time is not currently supported. Treat `ingest` as a single delivery, not an incremental merge API.
