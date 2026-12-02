@@ -194,6 +194,27 @@ export async function loadFixtures(fixturesDir = FIXTURES_DIR) {
   );
 }
 
+const FORMAT_LABELS = {
+  uuid: "UUID",
+  uri: "URI",
+  "date-time": "RFC 3339",
+};
+
+const SPAN_KIND_USE_FOR = {
+  generation: "Single LLM call",
+  tool: "Single tool invocation",
+  retrieval: "Vector, BM25, or document lookup",
+  embedding: "Embedding model call",
+  reranker: "Document reranking step",
+  guardrail: "Input or output safety or policy check",
+  span: "Generic workflow, chain, or sub-agent step",
+};
+
+function defNameFromRef(ref) {
+  if (typeof ref !== "string" || !ref.startsWith("#/$defs/")) return null;
+  return ref.slice("#/$defs/".length);
+}
+
 function resolveRef(schema, node) {
   if (!node || typeof node !== "object" || !node.$ref) return node;
   const parts = node.$ref.replace(/^#\//, "").split("/");
@@ -204,47 +225,61 @@ function resolveRef(schema, node) {
   if (!target) {
     throw new Error(`Unresolved $ref: ${node.$ref}`);
   }
-  return { ...target, ...node, $ref: undefined };
+  const { $ref: _ignored, ...rest } = node;
+  return { ...target, ...rest };
 }
 
-function formatType(schema, rawProp) {
+export function formatType(schema, rawProp) {
+  if (!rawProp || typeof rawProp !== "object") {
+    throw new Error(`Cannot format non-object schema node: ${JSON.stringify(rawProp)}`);
+  }
+
+  const refName = defNameFromRef(rawProp.$ref);
   const prop = resolveRef(schema, rawProp);
+
   if ("const" in prop) return `\`${JSON.stringify(prop.const)}\``;
   if (Array.isArray(prop.enum)) {
     return prop.enum.map((value) => `\`${JSON.stringify(value)}\``).join(" \\| ");
   }
   if (Array.isArray(prop.oneOf)) {
-    const parts = prop.oneOf.map((branch) => formatType(schema, branch));
-    return parts.join(" \\| ");
+    return prop.oneOf.map((branch) => formatType(schema, branch)).join(" \\| ");
   }
-  if (rawProp?.$ref === "#/$defs/JsonValue") return "`JsonValue`";
-  if (rawProp?.$ref === "#/$defs/JsonObject") return "`Record<string, JsonValue>`";
-  if (rawProp?.$ref === "#/$defs/Rfc3339Timestamp") return "`string` (RFC 3339)";
-  if (rawProp?.$ref === "#/$defs/TokenUsage") return "`TokenUsage`";
-  if (rawProp?.$ref === "#/$defs/SpanAttributes") return "`SpanAttributes`";
-  if (rawProp?.$ref === "#/$defs/Trace") return "`Trace`";
-  if (rawProp?.$ref === "#/$defs/MessageContent") {
-    return "`string` \\| `ContentBlock[]`";
-  }
-  if (prop.type === "array" && prop.items) {
-    const itemRef = prop.items.$ref;
-    if (itemRef) {
-      const defName = itemRef.split("/").at(-1);
-      if (defName === "SingleLineTrimmedString" || defName === "NonBlankString") {
-        return "`string[]`";
-      }
-      return `\`${defName}[]\``;
+
+  if (refName) {
+    if (prop.type === "object" && prop.properties) {
+      return `\`${prop.title ?? refName}\``;
     }
-    return `\`${prop.items.type ?? "unknown"}[]\``;
+    if (prop.type === "object" && prop.additionalProperties) {
+      return `\`Record<string, ${formatType(schema, prop.additionalProperties).replace(/^`|`$/g, "")}>\``;
+    }
+    if (!prop.type && !prop.properties) {
+      return `\`${prop.title ?? refName}\``;
+    }
   }
-  if (prop.format === "uuid") return "`string` (UUID)";
-  if (prop.format === "uri") return "`string` (URI)";
-  if (prop.format === "date-time") return "`string` (RFC 3339)";
+
+  if (prop.type === "array" && prop.items) {
+    const itemType = formatType(schema, prop.items);
+    const bare = /^`([^`]+)`$/.exec(itemType);
+    return bare ? `\`${bare[1]}[]\`` : `(${itemType})[]`;
+  }
+
+  if (prop.type === "string" && prop.format && FORMAT_LABELS[prop.format]) {
+    return `\`string\` (${FORMAT_LABELS[prop.format]})`;
+  }
+
+  if (prop.type === "object" && prop.additionalProperties && !prop.properties) {
+    const valueType = formatType(schema, prop.additionalProperties).replace(/^`|`$/g, "");
+    return `\`Record<string, ${valueType}>\``;
+  }
+
   if (Array.isArray(prop.type)) {
     return prop.type.map((t) => `\`${t}\``).join(" \\| ");
   }
   if (prop.type) return `\`${prop.type}\``;
-  return "`unknown`";
+
+  throw new Error(
+    `Cannot format schema type for node ${refName ?? JSON.stringify(rawProp)}`,
+  );
 }
 
 function escapeCell(text) {
@@ -274,35 +309,119 @@ function renderPropertiesTable(schema, objectSchema, { requiredLabel = true } = 
   return [header, ...rows].join("\n");
 }
 
-function renderSpanKindsTable(schema) {
-  const kindDefs = [
-    ["generation", "Single LLM call", "GenerationSpanFields"],
-    ["tool", "Single tool invocation", "ToolSpanFields"],
-    ["retrieval", "Vector, BM25, or document lookup", "RetrievalSpanFields"],
-    ["embedding", "Embedding model call", "EmbeddingSpanFields"],
-    ["reranker", "Document reranking step", "RerankerSpanFields"],
-    ["guardrail", "Input or output safety or policy check", "GuardrailSpanFields"],
-    ["span", "Generic workflow, chain, or sub-agent step", null],
-  ];
+/**
+ * Extracts and validates `if`/`then` discriminator branches from a `$defs` entry.
+ * Throws if any arm lacks a discriminator condition or resolved `then` schema,
+ * or if the union of branches drifts from the expected enum values.
+ */
+function extractAllOfBranches(schema, defName, discriminatorKey, expectedValues) {
+  const def = schema.$defs?.[defName];
+  if (!def || !Array.isArray(def.allOf)) {
+    throw new Error(`Expected $defs.${defName}.allOf array in schema`);
+  }
 
-  const schemaEnum = schema.$defs.SpanType.enum;
-  const listed = kindDefs.map(([kind]) => kind);
-  if (
-    schemaEnum.length !== listed.length ||
-    schemaEnum.some((kind, i) => kind !== listed[i])
-  ) {
+  const branches = [];
+  const covered = new Set();
+
+  for (let i = 0; i < def.allOf.length; i += 1) {
+    const arm = def.allOf[i];
+    const cond = arm?.if?.properties?.[discriminatorKey];
+    const values =
+      cond && "const" in cond
+        ? [cond.const]
+        : Array.isArray(cond?.enum)
+          ? cond.enum
+          : null;
+    if (!values || values.length === 0) {
+      throw new Error(
+        `$defs.${defName}.allOf[${i}] is missing an if.properties.${discriminatorKey} const/enum discriminator`,
+      );
+    }
+    if (!arm?.then) {
+      throw new Error(
+        `$defs.${defName}.allOf[${i}] (${values.join(", ")}) is missing a then branch`,
+      );
+    }
+    const thenSchema = resolveRef(schema, arm.then);
+    const thenDefName = defNameFromRef(arm.then.$ref);
+    for (const value of values) {
+      if (covered.has(value)) {
+        throw new Error(
+          `Duplicate discriminator value "${value}" in $defs.${defName}.allOf`,
+        );
+      }
+      covered.add(value);
+    }
+    branches.push({ values, thenSchema, thenDefName });
+  }
+
+  if (expectedValues) {
+    const expectedSet = new Set(expectedValues);
+    const missing = expectedValues.filter((v) => !covered.has(v));
+    const extra = [...covered].filter((v) => !expectedSet.has(v));
+    if (missing.length > 0 || extra.length > 0) {
+      throw new Error(
+        `$defs.${defName}.allOf drifted from ${discriminatorKey} enum (missing: ${missing.join(", ") || "none"}; extra: ${extra.join(", ") || "none"})`,
+      );
+    }
+  }
+
+  return branches;
+}
+
+function requireBranchFor(branches, defName, value) {
+  const found = branches.find((branch) => branch.values.includes(value));
+  if (!found) {
     throw new Error(
-      `SpanType enum in schema (${schemaEnum.join(", ")}) drifted from doc generator`,
+      `Missing allOf branch for "${value}" in $defs.${defName}`,
+    );
+  }
+  return found;
+}
+
+function deriveSpanKinds(schema) {
+  const enumKinds = schema.$defs?.SpanType?.enum;
+  if (!Array.isArray(enumKinds) || enumKinds.length === 0) {
+    throw new Error("Expected non-empty $defs.SpanType.enum in schema");
+  }
+
+  const branches = extractAllOfBranches(schema, "Span", "type");
+  const fieldsByKind = new Map();
+  for (const branch of branches) {
+    for (const kind of branch.values) {
+      if (!enumKinds.includes(kind)) {
+        throw new Error(
+          `Span.allOf references unknown SpanType "${kind}" not in $defs.SpanType.enum`,
+        );
+      }
+      fieldsByKind.set(kind, branch.thenSchema);
+    }
+  }
+
+  const blurbKeys = Object.keys(SPAN_KIND_USE_FOR);
+  const missingBlurbs = enumKinds.filter((k) => !(k in SPAN_KIND_USE_FOR));
+  const extraBlurbs = blurbKeys.filter((k) => !enumKinds.includes(k));
+  if (missingBlurbs.length > 0 || extraBlurbs.length > 0) {
+    throw new Error(
+      `SPAN_KIND_USE_FOR drifted from $defs.SpanType.enum (missing: ${missingBlurbs.join(", ") || "none"}; extra: ${extraBlurbs.join(", ") || "none"})`,
     );
   }
 
+  return enumKinds.map((kind) => ({
+    kind,
+    useFor: SPAN_KIND_USE_FOR[kind],
+    fieldsSchema: fieldsByKind.get(kind) ?? null,
+  }));
+}
+
+function renderSpanKindsTable(spanKinds) {
   const lines = [
     "| `type` | Use for | Type-specific wire fields |",
     "| --- | --- | --- |",
   ];
-  for (const [kind, useFor, defName] of kindDefs) {
-    const keys = defName
-      ? Object.keys(schema.$defs[defName].properties)
+  for (const { kind, useFor, fieldsSchema } of spanKinds) {
+    const keys = fieldsSchema
+      ? Object.keys(fieldsSchema.properties ?? {})
           .map((key) => `\`${key}\``)
           .join(", ")
       : "Common span fields only";
@@ -311,16 +430,18 @@ function renderSpanKindsTable(schema) {
   return lines.join("\n");
 }
 
-function renderKindFieldSections(schema) {
-  const sections = [
-    ["Generation fields (`type: \"generation\"`)", schema.$defs.GenerationSpanFields],
-    ["Tool fields (`type: \"tool\"`)", schema.$defs.ToolSpanFields],
-    ["Retrieval fields (`type: \"retrieval\"`)", schema.$defs.RetrievalSpanFields],
-    ["Embedding fields (`type: \"embedding\"`)", schema.$defs.EmbeddingSpanFields],
-    ["Reranker fields (`type: \"reranker\"`)", schema.$defs.RerankerSpanFields],
-    ["Guardrail fields (`type: \"guardrail\"`)", schema.$defs.GuardrailSpanFields],
-    ["Document object (`Document`)", schema.$defs.Document],
-  ];
+function capitalize(word) {
+  return word.charAt(0).toUpperCase() + word.slice(1);
+}
+
+function renderKindFieldSections(schema, spanKinds) {
+  const sections = spanKinds
+    .filter((entry) => entry.fieldsSchema !== null)
+    .map((entry) => [
+      `${capitalize(entry.kind)} fields (\`type: "${entry.kind}"\`)`,
+      entry.fieldsSchema,
+    ]);
+  sections.push(["Document object (`Document`)", schema.$defs.Document]);
 
   return sections
     .map(([heading, def]) => {
@@ -333,58 +454,62 @@ function renderKindFieldSections(schema) {
 }
 
 function renderMessageSections(schema) {
-  const msg = schema.$defs.CanonicalMessage;
-  const assistantBranch = msg.allOf.find(
-    (entry) => entry.if?.properties?.role?.const === "assistant",
-  ).then;
-  const toolBranch = msg.allOf.find(
-    (entry) => entry.if?.properties?.role?.const === "tool",
-  ).then;
-  const inputBranch = msg.allOf.find((entry) =>
-    Array.isArray(entry.if?.properties?.role?.enum),
-  ).then;
+  const roles = schema.$defs.CanonicalMessage.properties.role.enum;
+  const msgBranches = extractAllOfBranches(
+    schema,
+    "CanonicalMessage",
+    "role",
+    roles,
+  );
+  const inputBranch = requireBranchFor(msgBranches, "CanonicalMessage", "user");
+  const assistantBranch = requireBranchFor(
+    msgBranches,
+    "CanonicalMessage",
+    "assistant",
+  );
+  const toolBranch = requireBranchFor(msgBranches, "CanonicalMessage", "tool");
 
   const roleTable = [
     "| Role | Required fields | Optional fields |",
     "| --- | --- | --- |",
-    `| \`"system"\`, \`"developer"\`, \`"user"\` | ${["role", ...inputBranch.required].map((k) => `\`${k}\``).join(", ")} | None |`,
-    `| \`"assistant"\` | \`role\`, plus \`content\` or \`tool_calls\` | ${Object.keys(assistantBranch.properties).map((k) => `\`${k}\``).join(", ")} |`,
-    `| \`"tool"\` | ${["role", ...toolBranch.required].map((k) => `\`${k}\``).join(", ")} | None |`,
+    `| ${inputBranch.values.map((r) => `\`"${r}"\``).join(", ")} | ${["role", ...(inputBranch.thenSchema.required ?? [])].map((k) => `\`${k}\``).join(", ")} | None |`,
+    `| \`"assistant"\` | \`role\`, plus \`content\` or \`tool_calls\` | ${Object.keys(assistantBranch.thenSchema.properties ?? {}).map((k) => `\`${k}\``).join(", ")} |`,
+    `| \`"tool"\` | ${["role", ...(toolBranch.thenSchema.required ?? [])].map((k) => `\`${k}\``).join(", ")} | None |`,
   ].join("\n");
 
   const toolMsgTable = renderPropertiesTable(schema, {
-    required: ["role", ...toolBranch.required],
+    required: ["role", ...(toolBranch.thenSchema.required ?? [])],
     properties: {
       role: {
         const: "tool",
         description: "Must be `\"tool\"` (strictly 1 message per tool result).",
       },
-      ...toolBranch.properties,
+      ...toolBranch.thenSchema.properties,
     },
   });
 
   const toolCallTable = renderPropertiesTable(schema, schema.$defs.ToolCall);
   const toolDefTable = renderPropertiesTable(schema, schema.$defs.ToolDefinition);
 
-  const blockBranches = schema.$defs.ContentBlock.allOf;
-  const textBranch = blockBranches.find((entry) =>
-    entry.if?.properties?.type?.enum?.includes("text"),
-  ).then;
-  const imageBranch = blockBranches.find(
-    (entry) => entry.if?.properties?.type?.const === "image",
-  ).then;
-  const fileBranch = blockBranches.find((entry) =>
-    entry.if?.properties?.type?.enum?.includes("file"),
-  ).then;
+  const blockTypes = schema.$defs.ContentBlock.properties.type.enum;
+  const blockBranches = extractAllOfBranches(
+    schema,
+    "ContentBlock",
+    "type",
+    blockTypes,
+  );
+  const textBranch = requireBranchFor(blockBranches, "ContentBlock", "text");
+  const imageBranch = requireBranchFor(blockBranches, "ContentBlock", "image");
+  const fileBranch = requireBranchFor(blockBranches, "ContentBlock", "file");
 
   const contentBlockTable = [
     "| Block `type` | Fields | Notes |",
     "| --- | --- | --- |",
-    `| \`"text"\`, \`"reasoning"\` | \`text\` (\`string\`, required) | ${escapeCell(textBranch.properties.text.description)} |`,
-    `| \`"image"\` | ${Object.entries(imageBranch.properties)
+    `| ${textBranch.values.map((t) => `\`"${t}"\``).join(", ")} | \`text\` (\`string\`, required) | ${escapeCell(textBranch.thenSchema.properties.text.description)} |`,
+    `| ${imageBranch.values.map((t) => `\`"${t}"\``).join(", ")} | ${Object.entries(imageBranch.thenSchema.properties)
       .map(([k, v]) => `\`${k}\` (${formatType(schema, v)})`)
       .join(", ")} | Metadata only: inline \`data:\` URIs and raw base64 payloads are disallowed |`,
-    `| \`"file"\`, \`"audio"\` | ${Object.entries(fileBranch.properties)
+    `| ${fileBranch.values.map((t) => `\`"${t}"\``).join(", ")} | ${Object.entries(fileBranch.thenSchema.properties)
       .map(([k, v]) => `\`${k}\` (${formatType(schema, v)})`)
       .join(", ")} | Metadata only: omit inline binary bytes |`,
   ].join("\n");
@@ -424,6 +549,16 @@ function renderSentinelSections(schema) {
   ].join("\n");
 }
 
+function requireFixtureSpan(fixture, fixtureName, predicate, label) {
+  const span = (fixture?.trace?.spans ?? []).find(predicate);
+  if (!span) {
+    throw new Error(
+      `Missing required example span (${label}) in contract/fixtures/${fixtureName}`,
+    );
+  }
+  return span;
+}
+
 function renderFixtureExamples(fixturesByName) {
   const multiTurn = fixturesByName.get("multi-turn-tool-calls.json");
   const allKinds = fixturesByName.get("all-span-kinds.json");
@@ -433,10 +568,30 @@ function renderFixtureExamples(fixturesByName) {
     );
   }
 
-  const gen2 = multiTurn.trace.spans.find((s) => s.id === "gen-2");
-  const failedTool = multiTurn.trace.spans.find((s) => s.id === "tool-order-1");
-  const retrieval = allKinds.trace.spans.find((s) => s.type === "retrieval");
-  const guardrail = allKinds.trace.spans.find((s) => s.type === "guardrail");
+  const gen2 = requireFixtureSpan(
+    multiTurn,
+    "multi-turn-tool-calls.json",
+    (s) => s.id === "gen-2",
+    'id === "gen-2"',
+  );
+  const failedTool = requireFixtureSpan(
+    multiTurn,
+    "multi-turn-tool-calls.json",
+    (s) => s.id === "tool-order-1",
+    'id === "tool-order-1"',
+  );
+  const retrieval = requireFixtureSpan(
+    allKinds,
+    "all-span-kinds.json",
+    (s) => s.type === "retrieval",
+    'type === "retrieval"',
+  );
+  const guardrail = requireFixtureSpan(
+    allKinds,
+    "all-span-kinds.json",
+    (s) => s.type === "guardrail",
+    'type === "guardrail"',
+  );
 
   const blocks = [
     "### Canonical generation span with replayed tool results",
@@ -470,13 +625,14 @@ export function renderContractDocSections(schema, fixtures) {
   const fixturesByName = new Map(
     fixtures.map((fixture) => [fixture.name, fixture.data]),
   );
+  const spanKinds = deriveSpanKinds(schema);
 
   return {
     "v1-envelope-fields": renderPropertiesTable(schema, schema),
     "v1-trace-fields": renderPropertiesTable(schema, schema.$defs.Trace),
-    "v1-span-kinds": renderSpanKindsTable(schema),
+    "v1-span-kinds": renderSpanKindsTable(spanKinds),
     "v1-span-common-fields": renderPropertiesTable(schema, schema.$defs.Span),
-    "v1-span-kind-fields": renderKindFieldSections(schema),
+    "v1-span-kind-fields": renderKindFieldSections(schema, spanKinds),
     "v1-message-fields": renderMessageSections(schema),
     "v1-usage-fields": renderPropertiesTable(schema, schema.$defs.TokenUsage, {
       requiredLabel: false,

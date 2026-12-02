@@ -9,6 +9,7 @@ import {
   checkCrossFieldInvariants,
   createTraceContractValidator,
   FIXTURES_DIR,
+  formatType,
   loadFixtures,
   loadSchema,
   renderContractDocSections,
@@ -586,6 +587,64 @@ describe("Canonical SDK Trace Contract (v1)", () => {
       assert.throws(
         () => applyGeneratedSections("# Empty doc\n", sections),
         /Missing or malformed generated section markers/,
+      );
+    });
+
+    it("formats newly added $defs generically and throws on unrecognized schema nodes", () => {
+      const extended = clone(schema);
+      extended.$defs.CustomSummary = {
+        type: "object",
+        properties: { ok: { type: "boolean" } },
+      };
+      assert.equal(
+        formatType(extended, { $ref: "#/$defs/CustomSummary" }),
+        "`CustomSummary`",
+      );
+      assert.equal(
+        formatType(extended, {
+          type: "array",
+          items: { $ref: "#/$defs/CustomSummary" },
+        }),
+        "`CustomSummary[]`",
+      );
+      assert.throws(
+        () => formatType(extended, {}),
+        /Cannot format schema type/,
+      );
+    });
+
+    it("throws on schema allOf drift (Span, CanonicalMessage, ContentBlock) and missing fixture spans", () => {
+      const badSpanSchema = clone(schema);
+      badSpanSchema.$defs.SpanType.enum.push("custom_kind");
+      assert.throws(
+        () => renderContractDocSections(badSpanSchema, fixtures),
+        /SPAN_KIND_USE_FOR drifted/,
+      );
+
+      const badMsgSchema = clone(schema);
+      badMsgSchema.$defs.CanonicalMessage.allOf.pop();
+      assert.throws(
+        () => renderContractDocSections(badMsgSchema, fixtures),
+        /CanonicalMessage\.allOf drifted/,
+      );
+
+      const badBlockSchema = clone(schema);
+      badBlockSchema.$defs.ContentBlock.allOf.pop();
+      assert.throws(
+        () => renderContractDocSections(badBlockSchema, fixtures),
+        /ContentBlock\.allOf drifted/,
+      );
+
+      const missingSpanFixtures = clone(fixtures);
+      const multi = missingSpanFixtures.find(
+        (f) => f.name === "multi-turn-tool-calls.json",
+      );
+      multi.data.trace.spans = multi.data.trace.spans.filter(
+        (s) => s.id !== "gen-2",
+      );
+      assert.throws(
+        () => renderContractDocSections(schema, missingSpanFixtures),
+        /Missing required example span.*gen-2/,
       );
     });
 

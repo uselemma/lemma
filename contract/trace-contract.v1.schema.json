@@ -124,6 +124,59 @@
         }
       }
     },
+    "TextContentBlockFields": {
+      "type": "object",
+      "description": "Fields for text and reasoning content blocks.",
+      "required": ["text"],
+      "properties": {
+        "text": {
+          "type": "string",
+          "description": "UTF-8 text or model reasoning content."
+        }
+      }
+    },
+    "ImageContentBlockFields": {
+      "type": "object",
+      "description": "Metadata-only fields for image content blocks.",
+      "properties": {
+        "mime_type": {
+          "$ref": "#/$defs/SingleLineTrimmedString",
+          "description": "Image MIME type (for example image/png or image/jpeg)."
+        },
+        "url": {
+          "type": "string",
+          "format": "uri",
+          "not": {
+            "pattern": "^\\s*[dD][aA][tT][aA]:"
+          },
+          "description": "External image URI. Inline data: URIs and raw base64 payloads are disallowed."
+        },
+        "byte_length": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Image payload size in bytes."
+        }
+      }
+    },
+    "MediaContentBlockFields": {
+      "type": "object",
+      "description": "Metadata-only fields for file and audio content blocks.",
+      "properties": {
+        "mime_type": {
+          "$ref": "#/$defs/SingleLineTrimmedString",
+          "description": "Media MIME type (for example application/pdf or audio/mpeg)."
+        },
+        "filename": {
+          "$ref": "#/$defs/SingleLineTrimmedString",
+          "description": "Original filename without inline binary bytes."
+        },
+        "byte_length": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Media payload size in bytes."
+        }
+      }
+    },
     "ContentBlock": {
       "type": "object",
       "description": "Structured content part inside a message content array. Multimodal blocks carry metadata only and never raw base64 bytes.",
@@ -146,13 +199,7 @@
             "required": ["type"]
           },
           "then": {
-            "required": ["text"],
-            "properties": {
-              "text": {
-                "type": "string",
-                "description": "UTF-8 text or model reasoning content."
-              }
-            }
+            "$ref": "#/$defs/TextContentBlockFields"
           }
         },
         {
@@ -165,25 +212,7 @@
             "required": ["type"]
           },
           "then": {
-            "properties": {
-              "mime_type": {
-                "$ref": "#/$defs/SingleLineTrimmedString",
-                "description": "Image MIME type (for example image/png or image/jpeg)."
-              },
-              "url": {
-                "type": "string",
-                "format": "uri",
-                "not": {
-                  "pattern": "^\\s*[dD][aA][tT][aA]:"
-                },
-                "description": "External image URI. Inline data: URIs and raw base64 payloads are disallowed."
-              },
-              "byte_length": {
-                "type": "integer",
-                "minimum": 0,
-                "description": "Image payload size in bytes."
-              }
-            }
+            "$ref": "#/$defs/ImageContentBlockFields"
           }
         },
         {
@@ -196,21 +225,7 @@
             "required": ["type"]
           },
           "then": {
-            "properties": {
-              "mime_type": {
-                "$ref": "#/$defs/SingleLineTrimmedString",
-                "description": "Media MIME type (for example application/pdf or audio/mpeg)."
-              },
-              "filename": {
-                "$ref": "#/$defs/SingleLineTrimmedString",
-                "description": "Original filename without inline binary bytes."
-              },
-              "byte_length": {
-                "type": "integer",
-                "minimum": 0,
-                "description": "Media payload size in bytes."
-              }
-            }
+            "$ref": "#/$defs/MediaContentBlockFields"
           }
         }
       ],
@@ -252,6 +267,58 @@
         }
       }
     },
+    "InputRoleMessageFields": {
+      "type": "object",
+      "description": "Fields for system, developer, and user messages.",
+      "required": ["content"],
+      "properties": {
+        "content": {
+          "$ref": "#/$defs/MessageContent",
+          "description": "Message text or structured content blocks."
+        }
+      }
+    },
+    "AssistantMessageFields": {
+      "type": "object",
+      "description": "Fields for assistant messages.",
+      "minProperties": 2,
+      "properties": {
+        "content": {
+          "$ref": "#/$defs/MessageContent",
+          "description": "Assistant reply text or structured content blocks (may be an empty string when requesting tool calls)."
+        },
+        "tool_calls": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ToolCall"
+          },
+          "description": "Tool calls requested by the assistant in this message."
+        }
+      }
+    },
+    "ToolResultMessageFields": {
+      "type": "object",
+      "description": "Fields for 1-to-1 replayed tool result messages.",
+      "required": ["tool_call_id", "name", "content", "is_error"],
+      "properties": {
+        "tool_call_id": {
+          "$ref": "#/$defs/SingleLineTrimmedString",
+          "description": "Trimmed non-blank ID matching assistant tool_calls[].id (strictly 1 message per tool result)."
+        },
+        "name": {
+          "$ref": "#/$defs/SingleLineTrimmedString",
+          "description": "Trimmed non-blank tool name, resolved from the matching assistant tool_calls[].name when the provider omits it."
+        },
+        "content": {
+          "type": "string",
+          "description": "Tool result as a string: verbatim text, JSON-serialized object, or empty string for void results."
+        },
+        "is_error": {
+          "type": "boolean",
+          "description": "True on hard or SDK-detected soft tool failure; false on success."
+        }
+      }
+    },
     "CanonicalMessage": {
       "type": "object",
       "description": "Canonical chat message in llm_input_messages or llm_output_messages.",
@@ -274,13 +341,7 @@
             "required": ["role"]
           },
           "then": {
-            "required": ["content"],
-            "properties": {
-              "content": {
-                "$ref": "#/$defs/MessageContent",
-                "description": "Message text or structured content blocks."
-              }
-            }
+            "$ref": "#/$defs/InputRoleMessageFields"
           }
         },
         {
@@ -293,20 +354,7 @@
             "required": ["role"]
           },
           "then": {
-            "minProperties": 2,
-            "properties": {
-              "content": {
-                "$ref": "#/$defs/MessageContent",
-                "description": "Assistant reply text or structured content blocks (may be an empty string when requesting tool calls)."
-              },
-              "tool_calls": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/$defs/ToolCall"
-                },
-                "description": "Tool calls requested by the assistant in this message."
-              }
-            }
+            "$ref": "#/$defs/AssistantMessageFields"
           }
         },
         {
@@ -319,25 +367,7 @@
             "required": ["role"]
           },
           "then": {
-            "required": ["tool_call_id", "name", "content", "is_error"],
-            "properties": {
-              "tool_call_id": {
-                "$ref": "#/$defs/SingleLineTrimmedString",
-                "description": "Trimmed non-blank ID matching assistant tool_calls[].id (strictly 1 message per tool result)."
-              },
-              "name": {
-                "$ref": "#/$defs/SingleLineTrimmedString",
-                "description": "Trimmed non-blank tool name, resolved from the matching assistant tool_calls[].name when the provider omits it."
-              },
-              "content": {
-                "type": "string",
-                "description": "Tool result as a string: verbatim text, JSON-serialized object, or empty string for void results."
-              },
-              "is_error": {
-                "type": "boolean",
-                "description": "True on hard or SDK-detected soft tool failure; false on success."
-              }
-            }
+            "$ref": "#/$defs/ToolResultMessageFields"
           }
         }
       ],
