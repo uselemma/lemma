@@ -67,8 +67,6 @@ After init, debug mode prints a one-time config banner:
 
 If `baseUrl` is not production or `projectId` is not a valid UUID, the banner includes `warnings`.
 
-Verify logs and `debugSmokeTest().ingestStatus` reflect whether **this specific trace** was enqueued / ingested / ready: not whether the project has any ready traces.
-
 ## Run a smoke test
 
 Use `debugSmokeTest()` for a one-call delivery checklist you can paste into support:
@@ -88,7 +86,13 @@ Use `debugSmokeTest()` for a one-call delivery checklist you can paste into supp
   </Tab>
 </Tabs>
 
-The result includes config warnings, ingest HTTP status, response headers (`cf-ray`, `server`), and per-trace `ingestStatus` (`enqueued` / `ingested` / `ready` / `not_found`).
+The result includes config warnings, the ingest HTTP status, and response headers (`cf-ray`, `server`). `ok` is `true` when ingest returns `201`. To confirm the trace arrived, open your project’s [Traces](/platform/traces) page and find `lemma-debug-smoke-test`. Its ID is `result.ingest.traceId` (`result["ingest"]["traceId"]` in Python), and the hint in `hints` repeats it.
+
+<Note>
+  In `@uselemma/tracing` 7.15.0 and `uselemma-tracing` 7.15.1 and earlier, the smoke test also requests a status route that Lemma has retired. On those versions `ok` is `false` and `hints` contains `ingest-status check failed after ingest (status/network)` even when `ingest.status` is `201`. Read `ingest.status` instead of `ok`, or upgrade. Later versions report `ok: true` on a `201`.
+</Note>
+
+`ingestStatus` is deprecated. Later versions never set it (`None` in Python).
 
 You can also run one minimal trace manually from the same runtime that serves production traffic:
 
@@ -118,28 +122,17 @@ For a successful trace, look for this sequence:
 
 If the trace uses a handle, you should see `trace handle created`, then `sending trace` when the handle ends.
 
-## Verify ingest enqueue
+## If you set LEMMA_DEBUG_VERIFY
 
-After a successful 201, optionally poll the API to confirm **this specific trace** was enqueued (or already ingested/ready). This requires **both** debug mode and verify:
+In `@uselemma/tracing` 7.15.0 and `uselemma-tracing` 7.15.1 and earlier, `LEMMA_DEBUG_VERIFY=1` with debug mode on makes the SDK request the same retired status route after each send. Its `[LEMMA:verify]` line reports a failed check even when the trace was sent. Read the status on the `trace sent` line instead, or upgrade.
 
-```bash
-export LEMMA_DEBUG=1
-export LEMMA_DEBUG_VERIFY=1
-```
-
-`true` is also accepted for both flags.
-
-With both enabled, the SDK calls `GET /traces/ingest-status?project_id=...&otel_trace_id=...` after ingest (polls immediately, then every 1s for up to 15s) and logs one of:
+In later versions, `LEMMA_DEBUG_VERIFY` makes no request. With debug mode on, the SDK logs one line per process:
 
 ```text
-[LEMMA:verify] ingest accepted (201), trace enqueued (status=enqueued)
-[LEMMA:verify] ingest accepted (201), trace visible (ingested) (status=ingested)
-[LEMMA:verify] ingest accepted (201), trace visible (ready) (status=ready)
-[LEMMA:verify] ingest accepted (201), ingest-status=not_found after 15s — may be processing lag or downstream issue
-[LEMMA:verify] ingest accepted (201), ingest-status check failed (status/network)
+[LEMMA:verify] arrival verification was removed, so LEMMA_DEBUG_VERIFY makes no request. A "trace sent" line with status 201 means Lemma ingest accepted the trace; confirm it on your project's Traces page in the Lemma dashboard.
 ```
 
-`enqueued` means the OTLP worker accepted the payload and wrote it to the ingest queue: it does **not** require the dashboard to show the trace yet (useful during backlog).
+On any version, a `trace sent` line with status `201` means ingest accepted the trace. To confirm it arrived, find it on your project’s [Traces](/platform/traces) page. You can unset `LEMMA_DEBUG_VERIFY`.
 
 ## Confirming delivery reached Lemma
 
@@ -149,8 +142,6 @@ With both enabled, the SDK calls `GET /traces/ingest-status?project_id=...&otel_
 | `trace sent` status 201 | No `otlp.ingest.*` logs | Not hitting Lemma production: wrong URL or proxy |
 | `trace sent` status 200 | none | Wrong endpoint (`/otel/v1/traces` or mock) |
 | `trace sent` status 201 | `received` but no `enqueued` | Worker-side failure after accept |
-| `trace sent` status 201 + verify `status=enqueued` | `enqueued` | Accepted into ingest queue (may still be backlog) |
-| `trace sent` status 201 + verify `not_found` | missing enqueue index / CH row | Downstream lag or failure |
 
 Support bundle to request from customers:
 

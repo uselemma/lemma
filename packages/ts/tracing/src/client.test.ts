@@ -9,7 +9,12 @@ import {
 } from "../test-helpers";
 import { Lemma, TraceContext } from "./client";
 import { INGEST_MAX_ATTEMPTS, INGEST_REQUEST_TIMEOUT_MS } from "./delivery";
-import { disableDebugMode, enableDebugMode } from "./debug-mode";
+import {
+  DEBUG_VERIFY_REMOVED_MESSAGE,
+  disableDebugMode,
+  enableDebugMode,
+  resetDebugVerifyNotice,
+} from "./debug-mode";
 
 describe("Lemma", () => {
   it("posts a completed trace with one-off generation and tool events", async () => {
@@ -1304,21 +1309,13 @@ describe("Lemma", () => {
   });
 
   it("debugSmokeTest returns structured delivery diagnostics", async () => {
-    vi.useFakeTimers();
-    let statusCalls = 0;
-    const fetchMock = vi.fn(async (url: string | URL | Request) => {
-      const href = typeof url === "string" ? url : url.toString();
-      if (href.includes("/traces/ingest-status")) {
-        statusCalls += 1;
-        // First poll is not_found so smoke waits and retries.
-        const status = statusCalls === 1 ? "not_found" : "enqueued";
-        return new Response(JSON.stringify({ status }), { status: 200 });
-      }
-      return new Response("{}", {
-        status: 201,
-        headers: { "cf-ray": "ray-smoke", server: "cloudflare" },
-      });
-    });
+    const fetchMock = vi.fn(
+      async () =>
+        new Response("{}", {
+          status: 201,
+          headers: { "cf-ray": "ray-smoke", server: "cloudflare" },
+        }),
+    );
     const lemma = new Lemma({
       apiKey: "sk_test_12345678",
       projectId: "10000000-0000-0000-0000-000000000001",
@@ -1326,9 +1323,7 @@ describe("Lemma", () => {
       fetch: fetchMock as typeof fetch,
     });
 
-    const pending = lemma.debugSmokeTest();
-    await vi.runAllTimersAsync();
-    const result = await pending;
+    const result = await lemma.debugSmokeTest();
 
     expect(result.ok).toBe(true);
     expect(result.config).toMatchObject({
@@ -1341,9 +1336,54 @@ describe("Lemma", () => {
       projectId: "10000000-0000-0000-0000-000000000001",
       responseHeaders: { "cf-ray": "ray-smoke", server: "cloudflare" },
     });
-    expect(result.ingestStatus).toBe("enqueued");
-    expect(statusCalls).toBe(2);
-    vi.useRealTimers();
+    expect(result.hints).toContain(
+      `ingest returned 201; confirm it arrived on your project's Traces page in the Lemma dashboard (trace lemma-debug-smoke-test, ID ${result.ingest?.traceId})`,
+    );
+  });
+
+  it("debugSmokeTest is ok after a 201 without requesting ingest-status", async () => {
+    const fetchMock = vi.fn(
+      async () =>
+        new Response("{}", { status: 201, headers: { "cf-ray": "ray-smoke" } }),
+    );
+    const lemma = new Lemma({
+      apiKey: "sk_test_12345678",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      baseUrl: "https://api.example.test",
+      fetch: fetchMock as typeof fetch,
+    });
+
+    const result = await lemma.debugSmokeTest();
+
+    expect(result.ok).toBe(true);
+    expect(result.ingestStatus).toBeUndefined();
+    expect(fetchMock.mock.calls.map((call) => String(call[0]))).toEqual([
+      "https://api.example.test/traces/ingest",
+    ]);
+  });
+
+  it("debugSmokeTest is not ok on a 2xx other than 201", async () => {
+    const lemma = new Lemma({
+      apiKey: "sk_test_12345678",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      baseUrl: "https://api.example.test",
+      fetch: (async () =>
+        new Response("{}", {
+          status: 202,
+          headers: { "cf-ray": "ray-smoke" },
+        })) as typeof fetch,
+    });
+
+    const result = await lemma.debugSmokeTest();
+
+    expect(result.ok).toBe(false);
+    expect(result.ingest).toMatchObject({
+      status: 202,
+      warnings: ["expected status 201, got 202"],
+    });
+    expect(
+      result.hints.some((hint) => hint.startsWith("ingest returned 201")),
+    ).toBe(false);
   });
 
   it("debugSmokeTest names what ingest rejected in a 400", async () => {
@@ -1379,140 +1419,61 @@ describe("Lemma", () => {
     expect(elapsedMs).toBeLessThanOrEqual(INGEST_REQUEST_TIMEOUT_MS);
   });
 
-  it("debugSmokeTest is not ok when ingest-status check fails after ingest", async () => {
-    const fetchMock = vi.fn(async (url: string | URL | Request) => {
-      const href = typeof url === "string" ? url : url.toString();
-      if (href.includes("/traces/ingest-status")) {
-        return new Response("nope", { status: 503 });
-      }
-      return new Response("{}", {
-        status: 201,
-        headers: { "cf-ray": "ray-smoke" },
-      });
-    });
-    const lemma = new Lemma({
-      apiKey: "sk_test_12345678",
-      projectId: "10000000-0000-0000-0000-000000000001",
-      fetch: fetchMock as typeof fetch,
-    });
-
-    const result = await lemma.debugSmokeTest();
-    expect(result.ok).toBe(false);
-    expect(result.hints).toEqual(
-      expect.arrayContaining([
-        "ingest-status check failed after ingest (status/network)",
-      ]),
-    );
-  });
-
-  it("LEMMA_DEBUG_VERIFY polls ingest-status only when debug mode is also on", async () => {
-    vi.useFakeTimers();
+  it("LEMMA_DEBUG_VERIFY sends only the ingest request and logs a one-time note", async () => {
     const spy = vi.spyOn(console, "log").mockImplementation(() => {});
     enableDebugMode();
+    resetDebugVerifyNotice();
     process.env["LEMMA_DEBUG_VERIFY"] = "true";
-
-    let statusCalls = 0;
-    const fetchMock = vi.fn(async (url: string | URL | Request) => {
-      const href = typeof url === "string" ? url : url.toString();
-      if (href.includes("/traces/ingest-status")) {
-        statusCalls += 1;
-        expect(href).toContain("otel_trace_id=");
-        return new Response(JSON.stringify({ status: "enqueued" }), {
-          status: 200,
-        });
-      }
-      return new Response("{}", { status: 201 });
-    });
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const lemma = new Lemma({
       apiKey: "key",
       projectId: "10000000-0000-0000-0000-000000000001",
+      baseUrl: "https://api.example.test",
       fetch: fetchMock as typeof fetch,
     });
 
     try {
-      const pending = lemma.trace({ name: "verify-path" }, async () => "ok");
-      await vi.runAllTimersAsync();
-      await pending;
-      expect(statusCalls).toBe(1);
-      expect(
-        spy.mock.calls.some((call) =>
-          String(call[0]).includes("trace enqueued (status=enqueued)"),
-        ),
-      ).toBe(true);
+      await lemma.trace({ name: "verify-path" }, async () => "ok");
+      expect(fetchMock.mock.calls.map((call) => String(call[0]))).toEqual([
+        "https://api.example.test/traces/ingest",
+      ]);
+
+      await lemma.trace({ name: "verify-path" }, async () => "ok");
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const notes = spy.mock.calls.filter(
+        (call) => call[0] === `[LEMMA:verify] ${DEBUG_VERIFY_REMOVED_MESSAGE}`,
+      );
+      expect(notes).toHaveLength(1);
     } finally {
       disableDebugMode();
+      resetDebugVerifyNotice();
       delete process.env["LEMMA_DEBUG_VERIFY"];
       spy.mockRestore();
-      vi.useRealTimers();
     }
   });
 
-  it("LEMMA_DEBUG_VERIFY retries ingest-status until timeout", async () => {
-    vi.useFakeTimers();
+  it("LEMMA_DEBUG_VERIFY alone (debug mode off) logs nothing and sends one request", async () => {
     const spy = vi.spyOn(console, "log").mockImplementation(() => {});
-    enableDebugMode();
+    resetDebugVerifyNotice();
     process.env["LEMMA_DEBUG_VERIFY"] = "true";
-
-    let statusCalls = 0;
-    const fetchMock = vi.fn(async (url: string | URL | Request) => {
-      const href = typeof url === "string" ? url : url.toString();
-      if (href.includes("/traces/ingest-status")) {
-        statusCalls += 1;
-        return new Response(JSON.stringify({ status: "not_found" }), {
-          status: 200,
-        });
-      }
-      return new Response("{}", { status: 201 });
-    });
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const lemma = new Lemma({
       apiKey: "key",
       projectId: "10000000-0000-0000-0000-000000000001",
-      fetch: fetchMock as typeof fetch,
-    });
-
-    try {
-      const pending = lemma.trace({ name: "verify-timeout" }, async () => "ok");
-      await vi.runAllTimersAsync();
-      await pending;
-      expect(statusCalls).toBeGreaterThan(1);
-      expect(
-        spy.mock.calls.some((call) =>
-          String(call[0]).includes("ingest-status=not_found after 15s"),
-        ),
-      ).toBe(true);
-    } finally {
-      disableDebugMode();
-      delete process.env["LEMMA_DEBUG_VERIFY"];
-      spy.mockRestore();
-      vi.useRealTimers();
-    }
-  });
-
-  it("LEMMA_DEBUG_VERIFY alone does not poll ingest-status", async () => {
-    process.env["LEMMA_DEBUG_VERIFY"] = "true";
-    const fetchMock = vi.fn(async (url: string | URL | Request) => {
-      const href = typeof url === "string" ? url : url.toString();
-      if (href.includes("/traces/ingest-status")) {
-        throw new Error("should not poll without debug mode");
-      }
-      return new Response("{}", { status: 201 });
-    });
-    const lemma = new Lemma({
-      apiKey: "key",
-      projectId: "10000000-0000-0000-0000-000000000001",
+      baseUrl: "https://api.example.test",
       fetch: fetchMock as typeof fetch,
     });
 
     try {
       await lemma.trace({ name: "no-verify" }, async () => "ok");
-      expect(
-        fetchMock.mock.calls.every((call) => {
-          const href = typeof call[0] === "string" ? call[0] : String(call[0]);
-          return !href.includes("/traces/ingest-status");
-        }),
-      ).toBe(true);
+      expect(fetchMock.mock.calls.map((call) => String(call[0]))).toEqual([
+        "https://api.example.test/traces/ingest",
+      ]);
+      expect(spy).not.toHaveBeenCalled();
     } finally {
+      resetDebugVerifyNotice();
       delete process.env["LEMMA_DEBUG_VERIFY"];
+      spy.mockRestore();
     }
   });
 

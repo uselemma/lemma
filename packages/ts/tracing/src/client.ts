@@ -2,20 +2,16 @@ import {
   apiKeySuffix,
   buildConfigWarnings,
   EXPECTED_INGEST_SUCCESS_STATUS,
-  type IngestStatus,
   INGEST_PATH,
-  INGEST_STATUS_PATH,
-  INGEST_STATUS_POLL_INTERVAL_MS,
-  INGEST_STATUS_POLL_TIMEOUT_MS,
-  isSuccessfulIngestStatus,
-  parseIngestStatus,
   pickResponseHeaders,
   PRODUCTION_BASE_URL,
+  smokeTestConfirmHint,
 } from "./debug-delivery";
 import {
   isDebugModeEnabled,
   isDebugVerifyEnabled,
   lemmaDebug,
+  noteDebugVerifyRemovedOnce,
 } from "./debug-mode";
 import {
   AWAITED_DELIVERY,
@@ -25,7 +21,6 @@ import {
   type DeliveryFailure,
   failedBeforeSending,
   ingestFailureHint,
-  sleep,
   STRICT_DELIVERY,
   withIngestTimeout,
 } from "./delivery";
@@ -100,8 +95,12 @@ export type DebugSmokeTestResult = {
     responseHeaders: Record<string, string>;
     warnings: string[];
   };
-  /** Per-trace ingest pipeline status after the smoke ingest. */
-  ingestStatus?: IngestStatus;
+  /**
+   * @deprecated Never set. The smoke test no longer polls for arrival after
+   * ingest; a 201 from ingest means Lemma accepted the trace. Confirm it on
+   * the project's Traces page in the Lemma dashboard.
+   */
+  ingestStatus?: "enqueued" | "ingested" | "ready" | "not_found";
   hints: string[];
 };
 
@@ -1152,8 +1151,9 @@ export class Lemma {
   }
 
   /**
-   * Run a one-call delivery diagnostic: config check, minimal ingest, and
-   * per-trace ingest-status poll (enqueued / ingested / ready).
+   * Run a one-call delivery diagnostic: config check and a minimal ingest.
+   * `ok` means ingest returned 201 for the smoke trace; confirm it arrived
+   * on the project's Traces page in the Lemma dashboard.
    */
   async debugSmokeTest(): Promise<DebugSmokeTestResult> {
     const configWarnings = buildConfigWarnings(this.baseUrl, this.projectId);
@@ -1234,22 +1234,13 @@ export class Lemma {
       };
     }
 
-    const ingestStatus = await this.pollIngestStatus(traceId);
-    if (ingestStatus === null) {
-      hints.push("ingest-status check failed after ingest (status/network)");
-    } else if (!isSuccessfulIngestStatus(ingestStatus)) {
-      hints.push(
-        `ingest returned 201 but ingest-status=not_found after ${INGEST_STATUS_POLL_TIMEOUT_MS / 1000}s — may be processing lag or downstream issue`,
-      );
-    }
+    const ok = response.status === EXPECTED_INGEST_SUCCESS_STATUS;
+    if (ok) hints.push(smokeTestConfirmHint(traceId));
 
     return {
-      ok:
-        response.status === EXPECTED_INGEST_SUCCESS_STATUS &&
-        isSuccessfulIngestStatus(ingestStatus),
+      ok,
       config,
       ingest,
-      ingestStatus: ingestStatus ?? undefined,
       hints,
     };
   }
@@ -1597,70 +1588,6 @@ export class Lemma {
     });
   }
 
-  private async fetchIngestStatus(
-    otelTraceId: string,
-  ): Promise<IngestStatus | null> {
-    const url =
-      `${this.baseUrl}${INGEST_STATUS_PATH}` +
-      `?project_id=${encodeURIComponent(this.projectId)}` +
-      `&otel_trace_id=${encodeURIComponent(otelTraceId)}`;
-    try {
-      return await withIngestTimeout(async (signal) => {
-        const response = await this.fetchImpl(url, {
-          headers: { ...this.baseHeaders },
-          signal,
-        });
-        if (!response.ok) return null;
-        const data = (await response.json()) as {
-          status?: unknown;
-        };
-        return parseIngestStatus(data.status);
-      });
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Poll ingest-status immediately, then every 1s until success, hard failure,
-   * or the 15s timeout.
-   */
-  private async pollIngestStatus(
-    otelTraceId: string,
-  ): Promise<IngestStatus | null> {
-    const deadline = Date.now() + INGEST_STATUS_POLL_TIMEOUT_MS;
-    for (;;) {
-      const status = await this.fetchIngestStatus(otelTraceId);
-      if (status === null) return null;
-      if (isSuccessfulIngestStatus(status)) return status;
-      const remaining = deadline - Date.now();
-      if (remaining <= 0) return status;
-      await sleep(Math.min(INGEST_STATUS_POLL_INTERVAL_MS, remaining));
-    }
-  }
-
-  private async verifyIngestDelivery(otelTraceId: string): Promise<void> {
-    const result = await this.pollIngestStatus(otelTraceId);
-    if (result === null) {
-      lemmaDebug(
-        "verify",
-        "ingest accepted (201), ingest-status check failed (status/network)",
-      );
-      return;
-    }
-    if (isSuccessfulIngestStatus(result)) {
-      lemmaDebug(
-        "verify",
-        `ingest accepted (201), trace ${result === "enqueued" ? "enqueued" : `visible (${result})`} (status=${result})`,
-      );
-      return;
-    }
-    lemmaDebug(
-      "verify",
-      `ingest accepted (201), ingest-status=not_found after ${INGEST_STATUS_POLL_TIMEOUT_MS / 1000}s — may be processing lag or downstream issue`,
-    );
-  }
-
   private stampRelease(payload: SdkTracePayload): SdkTracePayload {
     if (this.release) payload.trace.release = this.release;
     return payload;
@@ -1785,8 +1712,8 @@ export class Lemma {
       ...(sentWarnings.length ? { warnings: sentWarnings } : {}),
     });
 
-    if (isDebugModeEnabled() && isDebugVerifyEnabled() && payload.trace.id) {
-      await this.verifyIngestDelivery(payload.trace.id);
+    if (isDebugModeEnabled() && isDebugVerifyEnabled()) {
+      noteDebugVerifyRemovedOnce();
     }
   }
 }

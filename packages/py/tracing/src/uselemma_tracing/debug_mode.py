@@ -26,7 +26,36 @@ def is_debug_mode_enabled() -> bool:
 
 
 def is_debug_verify_enabled() -> bool:
+    """Whether ``LEMMA_DEBUG_VERIFY`` is set.
+
+    The flag no longer makes a request: arrival verification was removed, and
+    the SDK logs ``DEBUG_VERIFY_REMOVED_MESSAGE`` once instead.
+    """
     return _is_env_flag_enabled("LEMMA_DEBUG_VERIFY")
+
+
+DEBUG_VERIFY_REMOVED_MESSAGE = (
+    "arrival verification was removed, so LEMMA_DEBUG_VERIFY makes no request. "
+    'A "trace sent" line with status 201 means Lemma ingest accepted the trace; '
+    "confirm it on your project's Traces page in the Lemma dashboard."
+)
+
+_debug_verify_removed_noted = False
+
+
+def _note_debug_verify_removed_once() -> None:
+    """Log ``DEBUG_VERIFY_REMOVED_MESSAGE`` once per process, in debug mode."""
+    global _debug_verify_removed_noted
+    if _debug_verify_removed_noted or not is_debug_mode_enabled():
+        return
+    _debug_verify_removed_noted = True
+    _lemma_debug("verify", DEBUG_VERIFY_REMOVED_MESSAGE)
+
+
+def _reset_debug_verify_notice() -> None:
+    """Forget the one-time note; used by tests that share one process."""
+    global _debug_verify_removed_noted
+    _debug_verify_removed_noted = False
 
 
 def _lemma_debug(prefix: str, msg: str, **data: object) -> None:

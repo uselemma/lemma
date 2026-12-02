@@ -273,30 +273,6 @@ describe("automatic trace delivery", () => {
     );
   });
 
-  it("does not report a delivered trace as dropped when the verify poll fails", async () => {
-    const warn = captureWarnings();
-    vi.spyOn(console, "log").mockImplementation(() => {});
-    enableDebugMode();
-    process.env["LEMMA_DEBUG_VERIFY"] = "1";
-    const fetchMock = vi.fn(async (url: string | URL | Request) => {
-      if (String(url).includes("/traces/ingest-status")) {
-        throw new TypeError("fetch failed");
-      }
-      return new Response("{}", { status: 201 });
-    });
-
-    try {
-      await expect(
-        lemmaWith(fetchMock).trace("support-agent", async () => "ok"),
-      ).resolves.toBe("ok");
-    } finally {
-      delete process.env["LEMMA_DEBUG_VERIFY"];
-      disableDebugMode();
-    }
-
-    expect(warn).not.toHaveBeenCalled();
-  });
-
   it("keeps a failing post-send check out of the caller and the drop warnings", async () => {
     const warn = captureWarnings();
     vi.spyOn(

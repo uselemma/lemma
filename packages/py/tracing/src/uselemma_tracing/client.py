@@ -3,10 +3,8 @@ from __future__ import annotations
 import asyncio
 import copy
 import inspect
-import json
 import logging
 import os
-import time
 import urllib.error
 import urllib.request
 import uuid
@@ -27,17 +25,18 @@ from .serialize import dumps_json
 from .debug_delivery import (
     EXPECTED_INGEST_SUCCESS_STATUS,
     INGEST_PATH,
-    INGEST_STATUS_PATH,
-    INGEST_STATUS_POLL_INTERVAL_SECONDS,
-    INGEST_STATUS_POLL_TIMEOUT_SECONDS,
     PRODUCTION_BASE_URL,
     api_key_suffix,
     build_config_warnings,
-    is_successful_ingest_status,
-    parse_ingest_status,
     pick_response_headers,
+    smoke_test_confirm_hint,
 )
-from .debug_mode import _lemma_debug, is_debug_mode_enabled, is_debug_verify_enabled
+from .debug_mode import (
+    _lemma_debug,
+    _note_debug_verify_removed_once,
+    is_debug_mode_enabled,
+    is_debug_verify_enabled,
+)
 from .delivery import (
     INGEST_MAX_ATTEMPTS,
     INGEST_REQUEST_TIMEOUT_SECONDS,
@@ -1102,10 +1101,14 @@ class Lemma:
         self._log_init_config_once()
 
     def debug_smoke_test(self) -> dict[str, Any]:
-        """Run a one-call delivery diagnostic.
+        """Run a one-call delivery diagnostic: config check and a minimal ingest.
 
-        Polls per-trace ``/traces/ingest-status`` after ingest (enqueued /
-        ingested / ready), not project-level has-ready.
+        ``ok`` means ingest returned 201 for the smoke trace; confirm it
+        arrived on the project's Traces page in the Lemma dashboard.
+
+        The ``ingestStatus`` key is deprecated and always ``None``: the smoke
+        test no longer polls for arrival after ingest. It stays in the result
+        so callers that index it keep working.
         """
         config_warnings = build_config_warnings(self.base_url, self.project_id or "")
         hints = list(config_warnings)
@@ -1172,21 +1175,16 @@ class Lemma:
                 "hints": hints,
             }
 
-        ingest_status = self._poll_ingest_status(trace_id)
-        if ingest_status is None:
-            hints.append("ingest-status check failed after ingest (status/network)")
-        elif not is_successful_ingest_status(ingest_status):
-            hints.append(
-                "ingest returned 201 but ingest-status=not_found after "
-                f"{int(INGEST_STATUS_POLL_TIMEOUT_SECONDS)}s — may be processing lag or downstream issue"
-            )
+        ok = status == EXPECTED_INGEST_SUCCESS_STATUS
+        if ok:
+            hints.append(smoke_test_confirm_hint(trace_id))
 
         return {
-            "ok": status == EXPECTED_INGEST_SUCCESS_STATUS
-            and is_successful_ingest_status(ingest_status),
+            "ok": ok,
             "config": config,
             "ingest": ingest,
-            "ingestStatus": ingest_status,
+            # Deprecated: always None now that the arrival poll is gone.
+            "ingestStatus": None,
             "hints": hints,
         }
 
@@ -1554,9 +1552,7 @@ class Lemma:
             **({"warnings": sent_warnings} if sent_warnings else {}),
         )
         if is_debug_mode_enabled() and is_debug_verify_enabled():
-            otel_trace_id = payload["trace"].get("id")
-            if isinstance(otel_trace_id, str) and otel_trace_id:
-                self._verify_ingest_delivery(otel_trace_id)
+            _note_debug_verify_removed_once()
 
     def _log_init_config_once(self) -> None:
         if not is_debug_mode_enabled() or self._config_logged:
@@ -1595,61 +1591,6 @@ class Lemma:
 
         return wrapped
 
-    def _fetch_ingest_status(self, otel_trace_id: str) -> str | None:
-        url = (
-            f"{self.base_url}{INGEST_STATUS_PATH}"
-            f"?project_id={urllib.request.quote(self.project_id or '')}"
-            f"&otel_trace_id={urllib.request.quote(otel_trace_id)}"
-        )
-        try:
-            status, text, _headers = self._urllib_get(
-                url,
-                {"Authorization": f"Bearer {self.api_key}"},
-            )
-            if status < 200 or status >= 300:
-                return None
-            data = json.loads(text)
-            if not isinstance(data, dict):
-                return None
-            return parse_ingest_status(data.get("status"))
-        except (OSError, json.JSONDecodeError, ValueError):
-            return None
-
-    def _poll_ingest_status(self, otel_trace_id: str) -> str | None:
-        """Poll immediately, then every 1s until success, hard failure, or 15s."""
-        deadline = time.monotonic() + INGEST_STATUS_POLL_TIMEOUT_SECONDS
-        while True:
-            status = self._fetch_ingest_status(otel_trace_id)
-            if status is None:
-                return None
-            if is_successful_ingest_status(status):
-                return status
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                return status
-            time.sleep(min(INGEST_STATUS_POLL_INTERVAL_SECONDS, remaining))
-
-    def _verify_ingest_delivery(self, otel_trace_id: str) -> None:
-        result = self._poll_ingest_status(otel_trace_id)
-        if result is None:
-            _lemma_debug(
-                "verify",
-                "ingest accepted (201), ingest-status check failed (status/network)",
-            )
-            return
-        if is_successful_ingest_status(result):
-            label = "enqueued" if result == "enqueued" else f"visible ({result})"
-            _lemma_debug(
-                "verify",
-                f"ingest accepted (201), trace {label} (status={result})",
-            )
-            return
-        _lemma_debug(
-            "verify",
-            "ingest accepted (201), ingest-status=not_found after "
-            f"{int(INGEST_STATUS_POLL_TIMEOUT_SECONDS)}s — may be processing lag or downstream issue",
-        )
-
     @staticmethod
     def _urllib_transport(
         url: str, headers: dict[str, str], body: bytes
@@ -1659,27 +1600,6 @@ class Lemma:
             data=body,
             headers=headers,
             method="POST",
-        )
-        try:
-            with urllib.request.urlopen(
-                request, timeout=INGEST_REQUEST_TIMEOUT_SECONDS
-            ) as response:
-                return (
-                    response.status,
-                    response.read().decode(),
-                    dict(response.headers),
-                )
-        except urllib.error.HTTPError as error:
-            return error.code, error.read().decode(), dict(error.headers)
-
-    @staticmethod
-    def _urllib_get(
-        url: str, headers: dict[str, str]
-    ) -> tuple[int, str, dict[str, str]]:
-        request = urllib.request.Request(
-            url,
-            headers=_merge_sdk_user_agent(headers),
-            method="GET",
         )
         try:
             with urllib.request.urlopen(
