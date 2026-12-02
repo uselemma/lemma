@@ -9,7 +9,7 @@ meta:
   audience: "People reading the Lemma docs"
 ---
 
-<Update label="December 2, 2026" tags={["Improvements", "[Connections]", "[Tracing]", "[Integrations]", "[Reference]"]} rss={{ title: "Slack alerts, reserved metadata keys, and streamed Python traces" }}>
+<Update label="December 2, 2026" tags={["Improvements", "Bug fixes", "[Connections]", "[Tracing]", "[Integrations]", "[Reference]", "[Guides]", "[Platform]"]} rss={{ title: "Slack alerts, reserved metadata keys, and cancelled runs in analytics" }}>
 
   ## Connections
 
@@ -20,6 +20,8 @@ meta:
   - **Debug a Worker locally:** [Send the first trace from the Worker](/tracing/instrumentation/serverless-and-edge#send-the-first-trace-from-the-worker) shows how to run the Worker with `npx wrangler dev --var LEMMA_DEBUG:1`, or `wrangler pages dev --binding LEMMA_DEBUG=1` for a Pages project, so debug mode is on for that run only. It says not to put `LEMMA_DEBUG` under `vars` or `secrets.required`.
   - **Streaming in Python:** [Streaming in Python](/tracing/instrumentation/traces#streaming-in-python) shows how to trace a streamed response with a `TraceHandle`, since a callback trace is sent when its callback returns, before a returned generator is read.
   - **Go delivery:** [Understand delivery](/tracing/instrumentation/go#understand-delivery) gives the Go client’s 4-second request timeout, the 10-second limit for `End`, the 65,536-character string cap, and the `*lemma.IngestError` that `End`’s error wraps when Lemma rejects a trace. [Record failures](/tracing/instrumentation/go#record-failures) says a second `trace.End` resends a trace whose send failed.
+  - **Smoke test and verify flag:** [Run a smoke test](/tracing/troubleshooting/debug-mode#run-a-smoke-test) says how to confirm the smoke test’s trace on the Traces page, and how to read the result on `@uselemma/tracing` 7.15.0 and `uselemma-tracing` 7.15.1 and earlier, which also request a retired status route. The page also says `LEMMA_DEBUG_VERIFY` makes no request from `@uselemma/tracing` 7.15.1 and `uselemma-tracing` 7.15.2.
+  - **Ingest status codes:** [Missing traces](/tracing/troubleshooting/debug-mode#missing-traces) corrects what each status on a `trace ingest failed` line means, such as a `404` “Project not found” for a wrong project ID, and says to trust the status and body over the SDK’s `hint`.
 
   ## Integrations
 
@@ -30,6 +32,16 @@ meta:
 
   - **Reserved keys:** [Reserved keys](/reference/trace-contract#reserved-keys) says Lemma reserves `lemma` and keys starting with `lemma.` in metadata and attributes, lists the keys Lemma sets, and explains why Lemma reads such a key of yours as its own.
   - **Provenance attributes:** [Provenance attributes](/reference/analytics-telemetry#provenance-attributes) says the SDKs set `lemma.sdk.language` and `lemma.sdk.integration` on child spans, and lists `coding-agent` as an integration value. [Client fields vs ingest normalization](/reference/trace-contract#client-fields-vs-ingest-normalization) maps `trace.release` to `lemma.release`.
+  - **Cancelled runs in analytics:** [Cancelled runs](/reference/analytics-query#cancelled-runs) lists the `cancelled` measure on `trace.processed`, `generation.completed`, `tool.called`, and `span.errored`, and the `run_status` dimension on `trace.processed`. [Error rates in preset views](/reference/analytics-query#error-rates-in-preset-views) gives the formulas that leave cancelled runs out.
+
+  ## Guides
+
+  - **Error rates without cancelled runs:** The [Querying analytics](/guides/query-analytics) examples for [tools that fail most](/guides/query-analytics#tools-that-fail-most) and the [run error rate by agent](/guides/query-analytics#run-error-rate-by-agent) leave cancelled runs out, as the Analytics page does.
+  - **Issues into fixes from a coding agent:** [Turning issues into fixes](/guides/turning-issues-into-fixes#triage-investigate-ship-and-verify) names the MCP tools a coding agent uses, from `review_issue` and `get_issue` to `set_issue_fix_links` and `resolve_issue`. It says to copy an issue with **Copy to markdown** in place of the retired markdown export.
+
+  ## Platform
+
+  - **Analytics error rates:** [What the surface shows](/platform/analytics#what-the-surface-shows) corrects the widget list and says errors and error rates leave out cancelled runs, with how the run and tool error rates are counted.
 
 </Update>
 

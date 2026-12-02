@@ -9,6 +9,19 @@ meta:
   audience: "Engineers using the TypeScript tracing SDK"
 ---
 
+<Update label="7.15.1" description="December 2, 2026" tags={["Bug fixes", "[Debug]", "[Tracing]"]} rss={{ title: "debugSmokeTest() passes on a working setup" }}>
+
+  ## Debug
+
+  - **Smoke test (behavior change):** `debugSmokeTest()` no longer requests the retired ingest-status route after it sends its trace, so `ok` is now `true` whenever ingest returns 201. A passing run now always adds one hint, which names the trace ID and says to confirm the trace on your project’s Traces page. The ingest-status hints, such as `ingest-status check failed after ingest (status/network)`, are gone, and the `ingestStatus` field, now deprecated, is never set. Before, a working setup reported `ok: false`. See [Run a smoke test](/tracing/troubleshooting/debug-mode#run-a-smoke-test).
+  - **Verify flag (behavior change):** With debug mode on, `LEMMA_DEBUG_VERIFY` no longer makes a request after each send. The SDK logs one `[LEMMA:verify]` line per process saying the check was removed. A `trace sent` line with status 201 means ingest accepted the trace. Before, the `[LEMMA:verify]` line reported a failed check even when the trace was sent. See [Debug mode](/tracing/troubleshooting/debug-mode).
+
+  ## Tracing
+
+  - **Published types:** Two undocumented internal members, `TraceContext.hasOutput` and `failUnfinished()` on `SpanHandle` and `NoopSpanHandle`, are removed from the published types. Runtime behavior is unchanged.
+
+</Update>
+
 <Update label="7.15.0" description="December 2, 2026" tags={["New releases", "Improvements", "Bug fixes", "[Tracing]", "[Ingest]", "[Vercel AI]", "[LangChain]", "[LangGraph]", "[OpenAI Agents]", "[Mastra]", "[Generations]"]} rss={{ title: "lemma.flush() for serverless runtimes, and one vercelAI() for every request" }}>
 
   ## Tracing
