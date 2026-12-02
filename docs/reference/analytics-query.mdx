@@ -95,7 +95,7 @@ One row per failed span of any type.
 
 ### Cancelled runs
 
-A cancelled run is one its caller stopped, and its trace metadata has `lemma.cancelled: true`. The TypeScript `vercelAI()` integration sets it on a run stopped through `abortSignal`, as [How Lemma records a stopped run](/integrations/vercel-ai#how-lemma-records-a-stopped-run) explains. A stop isn’t an agent failure, so the dashboard’s error counts leave cancelled runs out, as [Error rates in preset views](#error-rates-in-preset-views) explains.
+A cancelled run is one its caller stopped, and its trace metadata has `lemma.cancelled: true`. The TypeScript `vercelAI()` integration sets `lemma.cancelled` on a run stopped through `abortSignal`: see [How Lemma records a stopped run](/integrations/vercel-ai#how-lemma-records-a-stopped-run). A stop isn’t an agent failure, so the [Analytics](/platform/analytics) page’s error counts leave cancelled runs out, as [Error rates in preset views](#error-rates-in-preset-views) explains.
 
 Lemma stores `cancelled` on each event it records from a trace, with the same value on every event of one run. Events recorded before Lemma stored it read as `0`. A query counts cancelled runs unless you filter them out with `{ "field": "cancelled", "op": "eq", "value": 0 }`.
 
@@ -263,13 +263,13 @@ A per-model `estimated_cost_usd` in `model_scorecard` can be null when part of t
 
 ### Error rates in preset views
 
-Error rates count only finished runs: runs with a root status that weren’t [cancelled](#cancelled-runs). `window` totals, `base` errors, and `agent_scorecard` rows include the run counts:
+Error counts and rates leave [cancelled runs](#cancelled-runs) out. `window` totals, `base` errors, and `agent_scorecard` rows include the run counts:
 
 - `failed_runs`: runs whose `run_status` is `ERROR`
 - `root_status_known`: runs with a root status of `OK`, `ERROR`, or `UNSET`, cancelled runs included
 - `cancelled_runs`: runs whose `run_status` is `CANCELLED`
 
-`window` totals and `base` errors also include `root_absent`, the traces with no root span. The run error rate, `error_rate` in `window` totals and `agent_scorecard` rows, is `failed_runs / (root_status_known - cancelled_runs)`. It’s null when no run finished.
+The run error rate, `error_rate` in `window` totals and `agent_scorecard` rows, counts only finished runs: runs with a root status that weren’t cancelled. It’s `failed_runs / (root_status_known - cancelled_runs)`, and null when no run finished.
 
 A `tool_aggregates` comparison row includes the call counts:
 
@@ -279,7 +279,7 @@ A `tool_aggregates` comparison row includes the call counts:
 
 The tool’s `error_rate` is `errors / (calls - cancelled_calls)`. It’s null when every call ran in a cancelled run.
 
-`span_errors` in `base`, `failing_volume`, and `error_concentration` also leave cancelled runs out. Trace counts, latency, tokens, and cost count every run.
+`span_errors` in `base`, `errors` in `roi`, `failing_volume`, and `error_concentration` also leave cancelled runs out. Trace counts, latency, tokens, and cost count every run.
 
 ## Related pages
 
