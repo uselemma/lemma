@@ -123,30 +123,26 @@ its traces to a different project from the one the user wants described.
 
 ## When Lemma refuses the connection
 
-A `401` from any Lemma tool means your `lemma` MCP server is not signed in,
-its sign-in ended (the user left the organization, or the connection was
-revoked), or the key it sends is missing, expired, or revoked. It is a thing
-for the user to fix, never a thing to work around.
+A refusal is the user's to fix, never a thing to work around. Stop: upload
+nothing, offer nothing, tell the user what happened and how to fix it, and
+don't retry until they say it's fixed. Don't ask them to paste a key to you,
+and don't read it back out of a file or the environment to check it. A refused
+tool call comes back as an error with a `detail` and a `code`; read both.
 
-Stop there. Upload nothing, offer nothing, and ask the user to fix it the way
-their `lemma` server connects:
+- **`401`**: the `lemma` server isn't signed in, its sign-in ended, or the key
+  it sends is missing, expired, or revoked. Without a key in its config, the
+  user signs in again with their harness's sign-in for that server, such as
+  `claude mcp login lemma` or `/mcp` in Claude Code, or `codex mcp login
+  lemma`. With a key, they replace it wherever the server gets it, its
+  `Authorization` header or `LEMMA_MCP_API_KEY` when the header refers to that
+  variable, with a new **Admin** key from **Developer → API keys**.
+- **`api_key_scope_denied`**: the server sends a key whose scope doesn't allow
+  the call; uploading or deleting an artifact needs an **Admin** key. A key
+  with the default **Ingest** scope can't connect at all.
 
-- **No key in its config**: sign in again with your harness's sign-in for
-  that server, such as `claude mcp login lemma` or `/mcp` in Claude Code, or
-  `codex mcp login lemma`.
-- **A key**: replace it wherever the server gets it, its `Authorization`
-  header or `LEMMA_MCP_API_KEY` when the header refers to that variable, with
-  a new admin key from **Developer → API keys** in your organization
-  settings.
-
-Then run you again. Do not ask them to paste a key to you. Do not read it back
-out of a file or the environment to check it. Do not retry the call until they
-say they signed in or replaced the key.
-
-A tool call refused with `api_key_scope_denied` means the server sends a key
-whose scope doesn't allow it: uploading or deleting an artifact needs an
-**Admin** key. A key with the default **Ingest** scope can't connect at all.
-Stop the same way and ask the user to replace the key with an Admin key.
+Then run you again. The full list of refusals, including role refusals for
+signed-in users, is in `lemma-mcp`'s
+[When Lemma refuses a call](../lemma-mcp/references/refusals.md).
 
 ## When this is not the right skill
 
