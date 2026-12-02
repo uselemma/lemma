@@ -24,6 +24,7 @@ meta:
   ## Integrations
 
   - **One turn with several AI SDK calls:** [One turn with several AI SDK calls](/integrations/vercel-ai#one-turn-with-several-ai-sdk-calls) shows how to keep a turn that makes more than one AI SDK call in one trace: wrap the turn in the callback form of `lemma.trace()`, and pass the callback’s `trace` to a new `vercelAI({ trace })` for each call.
+  - **AI SDK v6 minimum:** [Version requirements](/integrations/vercel-ai#version-requirements) says `vercelAI()` needs AI SDK v7, or v6 6.0.111 or newer. It shows how to check the version your project resolves, and says that on 6.0.108 to 6.0.110 no trace is sent and nothing is logged, even in debug mode. [No traces in Lemma](/tracing/troubleshooting/common-issues#no-traces-in-lemma) adds that check.
 
   ## Reference
 
