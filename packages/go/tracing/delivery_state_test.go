@@ -5,6 +5,9 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -61,6 +64,9 @@ func TestEndCallsDuringAFailingSendWaitAndShareItsError(t *testing.T) {
 		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	t.Cleanup(server.Close)
+	var releaseOnce sync.Once
+	releaseSend := func() { releaseOnce.Do(func() { close(release) }) }
+	t.Cleanup(releaseSend) // runs before server.Close, so a failed test can't hang it
 	client, err := NewClient(Config{APIKey: "sk_test_key", ProjectID: testProjectID, BaseURL: server.URL})
 	if err != nil {
 		t.Fatal(err)
@@ -74,11 +80,8 @@ func TestEndCallsDuringAFailingSendWaitAndShareItsError(t *testing.T) {
 	for i := 0; i < 4; i++ {
 		go func() { results <- trace.End(TraceEnd{}) }()
 	}
-	// Let the four reach End while the send is held. One arriving after it
-	// finished would resend and change the request count below, so this can
-	// only fail, never pass by luck.
-	time.Sleep(200 * time.Millisecond)
-	close(release)
+	waitForEndCallsBlockedOnASend(t, 4)
+	releaseSend()
 	var first error
 	for i := 0; i < 5; i++ {
 		got := <-results
@@ -93,6 +96,30 @@ func TestEndCallsDuringAFailingSendWaitAndShareItsError(t *testing.T) {
 	}
 	if got := requests.Load(); got != 3 {
 		t.Errorf("got %d requests, want the 3 tries of one send", got)
+	}
+}
+
+// waitForEndCallsBlockedOnASend waits until n goroutines are blocked in
+// Trace.End waiting for another call's send, read from the runtime's
+// goroutine dump.
+func waitForEndCallsBlockedOnASend(t *testing.T, n int) {
+	t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	buf := make([]byte, 1<<20)
+	for {
+		blocked := 0
+		for _, g := range strings.Split(string(buf[:runtime.Stack(buf, true)]), "\n\n") {
+			if strings.Contains(g, "[chan receive") && strings.Contains(g, ".(*Trace).End(") {
+				blocked++
+			}
+		}
+		if blocked >= n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d of %d End calls are waiting on the send", blocked, n)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
 
