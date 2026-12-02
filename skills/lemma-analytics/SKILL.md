@@ -12,7 +12,7 @@ description: >-
   issues (that is lemma-mcp) or for fixing missing telemetry (that is
   lemma-tracing and lemma-diagnostics).
 metadata:
-  version: 1.0.2
+  version: 1.0.3
 ---
 
 # Lemma Analytics
@@ -45,6 +45,7 @@ report comes from a call you made in this conversation.
    cause; don't invent values.
 6. Never show raw JSON unless the user asks for it. Render a table or a
    sentence, sentence case, terse, no em-dashes.
+7. If Lemma refuses a call or the `lemma` server won't connect, stop and follow [When Lemma refuses a call](../lemma-mcp/references/refusals.md).
 
 ## Choose the call
 

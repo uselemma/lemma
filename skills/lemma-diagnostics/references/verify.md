@@ -66,7 +66,9 @@ Call, in order, replacing the placeholder ids:
 Never dump the raw payload to the user. Render each trace as an 8-char id
 prefix plus a list ordinal.
 
-If MCP is disconnected, say so and stop. Do not invent dashboard results.
+If Lemma refuses a call or MCP is disconnected, follow
+[When Lemma refuses a call](../../lemma-mcp/references/refusals.md) (core rule 6 in
+[SKILL.md](../SKILL.md)). Do not invent dashboard results.
 
 ## Cross-reference
 

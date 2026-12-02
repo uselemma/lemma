@@ -8,7 +8,7 @@ description: >-
   and lemma-artifacts), or standalone aggregate analytics questions
   (lemma-analytics).
 metadata:
-  version: 1.2.1
+  version: 1.3.0
 ---
 
 # Lemma MCP
@@ -41,6 +41,7 @@ server doesn't list it.
 - Report saved item outcomes, external delivery and monitor learning
   separately. A successful response, an open PR or a queued effect does not
   establish that a fix shipped or that learning finished.
+- If Lemma refuses a call or the `lemma` server won't connect, stop and follow [When Lemma refuses a call](references/refusals.md).
 
 Present findings with clear titles, useful links and enough evidence to assess
 the conclusion. Short ID prefixes are helpful only when unambiguous; retain

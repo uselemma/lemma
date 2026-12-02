@@ -22,9 +22,12 @@ still counts:
 - No hits: stop. Tell the user to use `lemma-tracing` for setup
   and delivery. Do not enable debug mode, do not suggest `LEMMA_DEBUG`, and do
   not call ingest-status tools.
-- MCP disconnected, or the tool missing or rejecting its input (core rule
-  4 in [SKILL.md](../SKILL.md)): say so and stop. That is a connection or
-  skill problem, not missing traces.
+- The tool missing or rejecting its input (core rule 4 in
+  [SKILL.md](../SKILL.md)): say so and stop. That is a skill problem, not
+  missing traces.
+- Lemma refuses the call, or MCP is disconnected (core rule 6): follow
+  [When Lemma refuses a call](../../lemma-mcp/references/refusals.md). That is
+  a connection problem, not missing traces.
 
 ## Detect the harness
 

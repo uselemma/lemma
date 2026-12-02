@@ -8,7 +8,7 @@ description: >-
   high-quality traces guide. Do not use for first-time setup or missing
   delivery — that is lemma-tracing.
 metadata:
-  version: 1.0.2
+  version: 1.0.3
 ---
 
 # Lemma Diagnostics
@@ -36,6 +36,7 @@ with `lemma-tracing`.
 5. Do not paste the trace contract, quality rubric, or adapter recipes from
    memory. Fetch the live docs, then score received traces against those
    pages. Cite the page and heading for each finding.
+6. If Lemma refuses a call or the `lemma` server won't connect, stop and follow [When Lemma refuses a call](../lemma-mcp/references/refusals.md).
 
 ## Workflows
 
@@ -90,6 +91,4 @@ Unrecognized harnesses get an honest gap report and a manual-SDK plan.
 
 ## Handoff
 
-If a code change is required, stop and point at `lemma-tracing`. If MCP is
-disconnected or credentials are missing, say so and do not invent a
-dashboard result.
+If a code change is required, stop and point at `lemma-tracing`.
