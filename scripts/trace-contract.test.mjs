@@ -618,7 +618,14 @@ describe("Canonical SDK Trace Contract (v1)", () => {
       badSpanSchema.$defs.SpanType.enum.push("custom_kind");
       assert.throws(
         () => renderContractDocSections(badSpanSchema, fixtures),
-        /SPAN_KIND_USE_FOR drifted/,
+        /Span\.allOf drifted/,
+      );
+
+      const droppedSpanArmSchema = clone(schema);
+      droppedSpanArmSchema.$defs.Span.allOf.pop();
+      assert.throws(
+        () => renderContractDocSections(droppedSpanArmSchema, fixtures),
+        /Span\.allOf drifted/,
       );
 
       const badMsgSchema = clone(schema);

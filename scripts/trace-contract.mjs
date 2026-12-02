@@ -385,15 +385,11 @@ function deriveSpanKinds(schema) {
     throw new Error("Expected non-empty $defs.SpanType.enum in schema");
   }
 
-  const branches = extractAllOfBranches(schema, "Span", "type");
+  const typedKinds = enumKinds.filter((kind) => kind !== "span");
+  const branches = extractAllOfBranches(schema, "Span", "type", typedKinds);
   const fieldsByKind = new Map();
   for (const branch of branches) {
     for (const kind of branch.values) {
-      if (!enumKinds.includes(kind)) {
-        throw new Error(
-          `Span.allOf references unknown SpanType "${kind}" not in $defs.SpanType.enum`,
-        );
-      }
       fieldsByKind.set(kind, branch.thenSchema);
     }
   }
