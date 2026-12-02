@@ -42,6 +42,8 @@ function classMembers(file: ts.SourceFile, name: string): string[] {
 }
 
 describe("published declarations", () => {
+  // Emitting declarations type-checks client.ts's whole import graph, which
+  // can outlast vitest's 5-second default on a loaded CI runner.
   it("leave internal helpers off the exported client classes", () => {
     const file = emittedClientDeclarations();
 
