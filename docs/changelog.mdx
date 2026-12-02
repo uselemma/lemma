@@ -17,13 +17,47 @@ meta:
 
 </Update>
 
-<Update label="December 1, 2026" tags={["Improvements", "[Slack]"]} rss={{ title: "Slack alerts say Urgent or Watch" }}>
+<Update label="December 1, 2026" tags={["Improvements", "Bug fixes", "[Slack]", "[Traces]", "[Issues]", "[Dashboard]", "[Analytics]", "[API]", "[Accounts]"]} rss={{ title: "Slack check-ups list each problem once, and a stopped run stays out of issues" }}>
 
   ## Slack
 
   - **Levels:** An alert for a top-priority issue says **Urgent**, marked ⚠️, and one for a priority issue says **Watch**, in place of the red and yellow dots. See [Slack](/connections/slack).
   - **Layout:** The alert shows the title and an example of what went wrong, then how many conversations it affected, when it was first seen, the agent, and its occurrences, with a two-week chart.
   - **Buttons:** **Open issue in Lemma** opens the issue, and **Download issue as Markdown** gives you its details as a file.
+  - **Check-up:** The daily instrumentation check-up lists each problem once, under **Must fix** or **Should fix**, with how many agents and traces it covers. Its thread is one **Fix plan**: numbered steps, most urgent first, then a prompt for your coding agent.
+  - **Dismiss:** That check-up ends with **Dismiss for 1 week** and **Dismiss permanently**. **Undo** turns the Slack post back on. Dismissing stops the post. The checks still run.
+  - **Checks:** The check-up no longer reports flat span nesting, a successful span missing input or output, or generations that share one generic name. A missing thread id is reported only for an agent that holds a conversation.
+  - **Unfinished model calls:** A model call that failed, timed out, or was cancelled is no longer a check-up finding.
+  - **Brief:** An Issue Brief’s headline says how many new issues the day or week had. It names the issue behind the most occurrences, and when two or more issues lead, it lists each as a share of that period. **Open project in Lemma** opens the project.
+
+  ## Traces
+
+  - **Child span duration:** A child span keeps the duration from its start and end. Lemma no longer replaces that duration with a share of the parent’s time, and the check-up no longer flags that span for it.
+
+  ## Issues
+
+  - **Cancelled runs:** Lemma does not file an issue from a run the caller stopped, and that turn does not extend the thread it is reading.
+
+  ## Dashboard
+
+  - **Cancelled runs:** A [monitor](/platform/monitors) does not judge a run the caller stopped, including while it judges traces it already stored.
+
+  ## Analytics
+
+  - **Cancelled runs:** [Analytics](/platform/analytics) error rates, and the same REST and MCP views, leave out a run the caller stopped.
+
+  ## API
+
+  - **Text search:** `query_traces` returns `match_set_truncated` when a text search stops at 10,000 matches. Narrow the time window or the filters and search again.
+  - **Unknown arguments:** MCP refuses a top-level argument the tool does not name, and the error names that argument.
+  - **Large trace text:** `get_trace` pages `agent_input` and `agent_output` when you pass `content` for that field. Follow `next_request` until it is null. REST and MCP both do this.
+  - **Large span attributes:** On MCP, `query_trace_spans` keeps a span whose attributes do not fit and replaces `attributes` with `content_ref`. Read them with `content`, and follow `next_request`. REST still returns the whole span.
+  - **Unexpected errors:** An unexpected failure on REST or MCP returns `code` `internal_error`, `retryable` false, and a `request_id`.
+  - **MCP methods:** `/mcp/` accepts POST only. GET and DELETE return HTTP 405 at once, so a client no longer waits on an idle stream.
+
+  ## Accounts
+
+  - **Waiting page:** A member waiting on an organization with no plan sees who is signed in. **Log out** leaves that account. With more than one organization, **Switch organization** is on that page.
 
 </Update>
 
