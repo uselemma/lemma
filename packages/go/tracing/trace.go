@@ -68,10 +68,12 @@ type Trace struct {
 	startedAt time.Time
 	failure   string
 	spans     []*Span
-	ended     bool
 
-	sendOnce sync.Once
-	sendErr  error
+	// delivery changes only through deliveryTransition. Once it leaves
+	// unsent, the trace is sealed: body is the request every send uses.
+	delivery deliveryState
+	attempt  *sendAttempt
+	body     []byte
 }
 
 func newTrace(c *Client, opts TraceOptions) *Trace {
@@ -202,8 +204,8 @@ func (t *Trace) record(opts SpanOptions, spanType string) *Span {
 }
 
 // add appends a span, sealing it first when seal is set. It returns nil once
-// the trace has ended: a trace is sent once, so a later child could never be
-// delivered.
+// the trace has ended: the first End fixes the request every send uses, so a
+// later child could never be delivered.
 func (t *Trace) add(opts SpanOptions, spanType string, seal func(*Span)) *Span {
 	span := &Span{
 		trace:     t,
@@ -216,7 +218,7 @@ func (t *Trace) add(opts SpanOptions, spanType string, seal func(*Span)) *Span {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	if t.ended {
+	if t.delivery != deliveryUnsent {
 		return nil
 	}
 	if seal != nil {
@@ -257,39 +259,109 @@ func recordedTiming(opts SpanOptions, now time.Time) (startedAt, endedAt time.Ti
 // in a goroutine, when that wait must stay out of the request path. A
 // rejection by Lemma is an [*IngestError] inside the returned error.
 //
-// The trace is sent exactly once. A second End sends nothing and returns the
-// first call's result. Children still open are closed as failed, and spans
-// started after End are dropped.
-func (t *Trace) End(end TraceEnd) error {
+// A delivered trace is never sent again: a later End returns nil. After a
+// failed send, a later End resends the same request, with the same span IDs,
+// which Lemma deduplicates. Only the first End's arguments apply. An End that
+// arrives while a send is in flight waits for it and returns its result.
+// Children still open at the first End are closed as failed, and spans
+// started after it are dropped.
+func (t *Trace) End(end TraceEnd) (err error) {
 	if t == nil {
 		return nil
 	}
-	t.sendOnce.Do(func() {
-		defer func() {
-			if recovered := recover(); recovered != nil {
-				t.sendErr = fmt.Errorf("lemma: dropped trace %s: panic while sending: %v", t.id, recovered)
-			}
-		}()
-		t.sendErr = t.send(end)
-	})
-	return t.sendErr
+	defer func() {
+		// Only an internal invariant violation can panic here; the caller
+		// still gets an error, never a panic.
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("lemma: dropped trace %s: %v", t.id, recovered)
+		}
+	}()
+	attempt, action, body := t.beginEnd()
+	if action == actionAwait {
+		<-attempt.done
+		return attempt.err
+	}
+	if action == actionSeal {
+		// Only the End that claimed the seal runs the caller's code
+		// (MarshalJSON, Error) and reads the clock, and it does so outside
+		// the lock, as everywhere else in this package.
+		endedAt := end.EndedAt
+		if endedAt.IsZero() {
+			endedAt = t.client.now()
+		}
+		if body, err = t.seal(snapshot(end.Output), failureMessage(end.Error), endedAt); err != nil {
+			t.finishAttempt(attempt, eventUnbuildable, err)
+			return err
+		}
+	}
+	err = t.deliverRecovered(body)
+	event := eventSent
+	if err != nil {
+		event = eventFailed
+	}
+	t.finishAttempt(attempt, event, err)
+	return err
 }
 
-func (t *Trace) send(end TraceEnd) error {
-	output := snapshot(end.Output)
-	endedAt := end.EndedAt
-	if endedAt.IsZero() {
-		endedAt = t.client.now()
-	}
-
+// beginEnd applies an End to the delivery state. Leaving unsent closes the
+// trace to new children at once, even before the seal runs. For a seal or a
+// resend it starts a new attempt; a resend gets the stored request.
+func (t *Trace) beginEnd() (*sendAttempt, endAction, []byte) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
+	step := deliveryTransition(t.delivery, eventEnd)
+	t.delivery = step.next
+	if step.action == actionSeal || step.action == actionResend {
+		t.attempt = &sendAttempt{done: make(chan struct{})}
+	}
+	return t.attempt, step.action, t.body
+}
+
+// seal applies the first End's values, closes children still open, and
+// builds and stores the request every send of this trace uses.
+func (t *Trace) seal(output rawJSON, failure string, endedAt time.Time) ([]byte, error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	body, err := t.sealLocked(output, failure, endedAt)
+	t.body = body
+	return body, err
+}
+
+// finishAttempt records how a send ended and releases its waiters.
+func (t *Trace) finishAttempt(attempt *sendAttempt, event deliveryEvent, err error) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	defer close(attempt.done)
+	attempt.err = err
+	t.delivery = deliveryTransition(t.delivery, event).next
+}
+
+// deliverRecovered sends the request, turning a panic in the caller's
+// transport into an error.
+func (t *Trace) deliverRecovered(body []byte) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("lemma: dropped trace %s: panic while sending: %v", t.id, recovered)
+		}
+	}()
+	return t.client.deliver(t.id, body)
+}
+
+// sealLocked applies the first End (the output, the failure, and the end
+// time), closes children still open, and builds the request every send of
+// this trace uses. It runs none of the caller's code. The caller holds t.mu.
+func (t *Trace) sealLocked(output rawJSON, failure string, endedAt time.Time) (body []byte, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			body, err = nil, fmt.Errorf("lemma: dropped trace %s before sending: panic: %v", t.id, recovered)
+		}
+	}()
 	if output != nil {
 		t.output = output
 	}
-	if end.Error != nil {
-		t.failure = failureMessage(end.Error)
+	if failure != "" {
+		t.failure = failure
 	}
-	t.ended = true
 	for _, span := range t.spans {
 		if !span.ended {
 			span.data.failure = openSpanError
@@ -327,11 +399,8 @@ func (t *Trace) send(end TraceEnd) error {
 	for _, span := range spans {
 		payload.Trace.Spans = append(payload.Trace.Spans, span.wire)
 	}
-	t.mu.Unlock()
-
-	body, err := marshalJSON(payload)
-	if err != nil {
-		return fmt.Errorf("lemma: dropped trace %s before sending: %w", t.id, err)
+	if body, err = marshalJSON(payload); err != nil {
+		return nil, fmt.Errorf("lemma: dropped trace %s before sending: %w", t.id, err)
 	}
-	return t.client.deliver(t.id, body)
+	return body, nil
 }

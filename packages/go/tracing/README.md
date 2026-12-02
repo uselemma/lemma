@@ -138,13 +138,13 @@ Record a failure on the handle where it happened, and keep the input that led to
 - **The run failed**: `trace.Fail(err)`, or `trace.End(lemma.TraceEnd{Error: err})`. The trace is still sent
 - **The agent recovered**: end the failed child with its error and leave the trace alone
 
-A child still open when the trace ends is sent as failed, with the error `span was still open when the trace ended` and the trace's end time. Ending a span or a trace twice does nothing: the first call wins.
+A child still open when the trace ends is sent as failed, with the error `span was still open when the trace ended` and the trace's end time. Ending a span twice does nothing: the first call wins. Only a trace's first `End` applies its arguments.
 
 ## Delivery
 
 `trace.End` sends the complete trace in one `POST /traces/ingest` and returns the delivery error. You can ignore it: a failed send never panics and never changes your result.
 
-- **Once**: a trace is sent exactly once. A second `End` sends nothing and returns the first result
+- **Resend on failure**: a delivered trace is never sent again, and a later `End` returns `nil`. After a failed send, call `End` again to resend the same request; Lemma skips span IDs it already stored. An `End` called while a send is in flight waits for it and returns its result
 - **Retries**: a network error, a timeout, a 408, a 429, or a 5xx is retried twice, waiting at most 2 seconds between tries
 - **Bounded**: each request times out after 4 seconds, and `End` returns within about 10 seconds when Lemma is unreachable, the same budget as an awaited `trace.end()` in the TypeScript client
 - **Typed rejection**: when Lemma answers with a non-2xx status, the returned error wraps an `*IngestError` with `Status`, `Retryable` and `Body`; find it with `errors.As`

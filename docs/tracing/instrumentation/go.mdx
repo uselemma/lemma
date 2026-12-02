@@ -124,7 +124,7 @@ Record a failure on the handle where it happened. Lemma stores status `ERROR` an
 - **The run failed**: call `trace.Fail(err)` before `trace.End`. The trace is still sent
 - **The agent recovered**: end the failed child with its error and leave the trace successful
 
-A child that is still open when the trace ends is sent as failed, with the error `span was still open when the trace ended`. Ending a handle twice does nothing.
+A child that is still open when the trace ends is sent as failed, with the error `span was still open when the trace ended`. Ending a span twice does nothing. If `trace.End` returns an error, calling it again resends the same trace; once a trace is delivered, a later `End` sends nothing.
 
 ## Understand delivery
 

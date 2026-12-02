@@ -42,9 +42,6 @@ func TestDeliveryFailureReturnsAnError(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "dropped trace trace-1 after 3 attempt(s): ingest returned 503") {
 			t.Errorf("err = %v", err)
 		}
-		if again := trace.End(TraceEnd{}); again != err {
-			t.Errorf("a second End must return the first result, got %v", again)
-		}
 		if len(fake.sent()) != 3 {
 			t.Errorf("got %d requests, want 3", len(fake.sent()))
 		}
