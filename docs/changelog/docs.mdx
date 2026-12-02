@@ -89,7 +89,7 @@ meta:
   ## Integrations
 
   - **Mastra exporter:** [Register the exporter](/integrations/mastra#register-the-exporter) shows where to register it, next to your `Mastra` instance, and corrects the example to call `flush()` on that registered exporter, so a short-lived process sends each trace.
-  - **Async Python flush:** The [LangChain](/integrations/langchain#python) and [OpenAI Agents](/integrations/openai-agents#flush-and-shutdown) pages say to await `aflush()` (LangChain) or `aforce_flush()` (OpenAI Agents) before a serverless handler returns, since in async code they hand delivery to a worker pool and return without waiting for it.
+  - **Async Python flush:** The [LangChain](/integrations/langchain#python) and [OpenAI Agents](/integrations/openai-agents#flush-and-shutdown) pages say to await `aflush()` (LangChain) or `aforce_flush()` (OpenAI Agents) before a serverless handler returns, since in async code both integrations hand delivery to a worker pool and return without waiting for it.
 
   ## Reference
 
