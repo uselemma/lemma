@@ -71,24 +71,24 @@ meta:
 
 </Update>
 
-<Update label="November 30, 2026" tags={["New releases", "Improvements", "[Tracing]", "[Connections]", "[Integrations]", "[Reference]", "[Platform]", "[Guides]"]} rss={{ title: "Agent prompt setup, MCP sign-in, and delivery retries" }}>
+<Update label="November 30, 2026" tags={["New releases", "Improvements", "Bug fixes", "[Tracing]", "[Connections]", "[Integrations]", "[Reference]", "[Platform]", "[Guides]"]} rss={{ title: "Agent prompt setup, MCP sign-in, and delivery retries" }}>
 
   ## Tracing
 
-  - **Set up with the agent prompt:** [Send your first trace](/tracing/instrumentation/setup#set-up-with-the-agent-prompt) shows how to paste one prompt into your coding agent and approve the project and agent name in the browser. Setup then saves the app’s ingest key, adds the Lemma MCP server to the coding agent and signs it in, and the agent adds tracing. [Set up manually](/tracing/instrumentation/setup#set-up-manually) covers creating the project and key yourself.
+  - **Set up with the agent prompt:** [Send your first trace](/tracing/instrumentation/setup#set-up-with-the-agent-prompt) shows how to paste one prompt into your coding agent and approve the project and agent name in the browser. Setup then saves the app’s ingest key, adds the Lemma MCP server to the coding agent and signs it in, and the agent adds tracing. [Set up manually](/tracing/instrumentation/setup#set-up-manually) covers creating the project and key yourself, and [Before you deploy](/tracing/instrumentation/setup#before-you-deploy) lists the key, project ID, and release your deployed app needs.
   - **Install and release:** [Instrument an agent](/tracing/instrumentation/instrument-an-agent#before-you-start) lists the variables to set and the SDK install. [Set the release](/tracing/instrumentation/instrument-an-agent#set-the-release) shows how to record each trace’s deployed version from `LEMMA_RELEASE` or a variable your host sets.
-  - **Delivery and retries:** [Delivery and retries](/tracing/instrumentation/traces#delivery-and-retries) explains how automatic delivery times out, retries, and warns about a dropped trace, and how long `trace()` and `async_trace()` wait for it. [Python timeouts on serverless runtimes](/tracing/instrumentation/traces#python-timeouts-on-serverless-runtimes) shows how to put a timeout inside the `async_trace()` callback, so the run is recorded as failed and sent before the handler returns.
+  - **Delivery and retries:** [Delivery and retries](/tracing/instrumentation/traces#delivery-and-retries) explains how automatic delivery times out, retries, and warns about a dropped trace, and that `trace()` and `async_trace()` wait for delivery, retries included, before they return. [Python timeouts on serverless runtimes](/tracing/instrumentation/traces#python-timeouts-on-serverless-runtimes) shows how to put a timeout inside the `async_trace()` callback, so the run is recorded as failed and sent before the handler returns.
   - **Library User-Agent:** [Identify a library built on the SDK](/tracing/instrumentation/traces#identify-a-library-built-on-the-sdk) shows how a library that creates its own client passes `userAgent`.
   - **Dropped traces and the API URL:** [No traces in Lemma](/tracing/troubleshooting/common-issues#no-traces-in-lemma) says to look for a `dropped trace` warning in your app’s logs, and when to set `LEMMA_BASE_URL`, which the SDKs read when you don’t pass `baseUrl` / `base_url`.
 
   ## Connections
 
-  - **Sign in to Lemma MCP:** [Connect your coding agent](/connections/mcp#connect-your-coding-agent) shows how to add the `lemma` server with only its URL and sign in with OAuth, so the agent acts as you and no key goes in its config. [What a signed-in agent can do](/connections/mcp#what-a-signed-in-agent-can-do) covers its access and how to revoke it, and [Connect a machine with an API key](/connections/mcp#connect-a-machine-with-an-api-key) covers a CI job or script.
+  - **Sign in to Lemma MCP:** [Connect your coding agent](/connections/mcp#connect-your-coding-agent) shows how to add the `lemma` server with only its URL and sign in with OAuth, so the agent acts as you and no key goes in its config. [What a signed-in agent can do](/connections/mcp#what-a-signed-in-agent-can-do) covers its access, when that access ends, and who can revoke it, and [Connect a machine with an API key](/connections/mcp#connect-a-machine-with-an-api-key) covers a CI job or script.
 
   ## Integrations
 
-  - **Mastra exporter:** [Register the exporter](/integrations/mastra#register-the-exporter) shows where to register it, next to your `Mastra` instance, and to call `flush()` on that exporter so a short-lived process sends each trace.
-  - **Async Python flush:** The [LangChain](/integrations/langchain#python) and [OpenAI Agents](/integrations/openai-agents#flush-and-shutdown) pages say to await `aflush()` or `aforce_flush()` before a serverless handler returns, since async code sends traces from a worker pool so retries don’t block the event loop.
+  - **Mastra exporter:** [Register the exporter](/integrations/mastra#register-the-exporter) shows where to register it, next to your `Mastra` instance, and corrects the example to call `flush()` on that registered exporter, so a short-lived process sends each trace.
+  - **Async Python flush:** The [LangChain](/integrations/langchain#python) and [OpenAI Agents](/integrations/openai-agents#flush-and-shutdown) pages say to await `aflush()` (LangChain) or `aforce_flush()` (OpenAI Agents) before a serverless handler returns, since async code sends traces from a worker pool so retries don’t block the event loop.
 
   ## Reference
 
@@ -100,7 +100,7 @@ meta:
 
   ## Guides
 
-  - **Setup steps in guides:** [Querying analytics](/guides/query-analytics) says to create its key under **Developer → API keys** in your organization settings. The [Langfuse](/guides/migrations/langfuse), [OpenTelemetry](/guides/migrations/opentelemetry), and [Raindrop](/guides/migrations/raindrop) migration guides point to [Instrument an agent](/tracing/instrumentation/instrument-an-agent#before-you-start) for the install and credentials.
+  - **Setup steps in guides:** [Querying analytics](/guides/query-analytics) corrects where to create its key: under **Developer → API keys** in your organization settings. The [Langfuse](/guides/migrations/langfuse), [OpenTelemetry](/guides/migrations/opentelemetry), and [Raindrop](/guides/migrations/raindrop) migration guides point to [Instrument an agent](/tracing/instrumentation/instrument-an-agent#before-you-start) for the install and credentials.
 
 </Update>
 
