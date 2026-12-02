@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const (
@@ -18,6 +19,14 @@ const (
 	sdkIntegration     = "manual"
 
 	genericErrorMessage = "Error"
+
+	// traceStringMaxLength is the longest string a trace sends, in Unicode
+	// code points, the same limit as the Python client (the TypeScript client
+	// counts UTF-16 code units; the two differ only outside the Basic
+	// Multilingual Plane). A longer string keeps its start and ends with
+	// "…[truncated N chars]", so one huge value can't push a span past
+	// ingest's per-span size limit, which drops the whole trace.
+	traceStringMaxLength = 65_536
 )
 
 // rawJSON is a value already serialized. Inputs and outputs are serialized
@@ -125,10 +134,10 @@ func normalizeOptions(opts SpanOptions) spanData {
 		llmOutputMessages:          snapshot(opts.LLMOutputMessages),
 		llmInvocationParameters:    snapshot(opts.LLMInvocationParameters),
 		llmTools:                   snapshot(opts.LLMTools),
-		llmPromptTemplate:          opts.LLMPromptTemplate,
+		llmPromptTemplate:          capText(opts.LLMPromptTemplate),
 		llmPromptTemplateVariables: snapshot(opts.LLMPromptTemplateVariables),
 		llmPromptTemplateVersion:   opts.LLMPromptTemplateVersion,
-		toolDescription:            opts.ToolDescription,
+		toolDescription:            capText(opts.ToolDescription),
 		toolParameters:             snapshot(opts.ToolParameters),
 		inputMimeType:              opts.InputMimeType,
 		outputMimeType:             opts.OutputMimeType,
@@ -314,7 +323,8 @@ func setAttribute(attributes map[string]any, key string, raw rawJSON) {
 	switch {
 	case len(raw) == 0 || string(raw) == "null":
 	case raw[0] == '{' || raw[0] == '[':
-		attributes[key] = string(raw)
+		text, _ := capString(string(raw))
+		attributes[key] = text
 	default:
 		attributes[key] = raw
 	}
@@ -355,7 +365,10 @@ func snapshot(value any) (raw rawJSON) {
 			raw = unserializable(value)
 		}
 	}()
-	encoded, err := marshalJSON(value)
+	encoded, err := marshalJSON(compactBinary(value))
+	if err == nil {
+		encoded, err = capStrings(encoded)
+	}
 	if err != nil {
 		return unserializable(value)
 	}
@@ -363,6 +376,114 @@ func snapshot(value any) (raw rawJSON) {
 		return nil
 	}
 	return encoded
+}
+
+// compactBinary replaces each []byte with "[binary N bytes]", as the other
+// clients do: raw bytes would otherwise be sent as base64, which is larger
+// than the data and unreadable. It looks inside map[string]any and []any,
+// the containers a caller builds by hand, copying them rather than changing
+// the caller's. A []byte field of a struct is still sent as base64, bounded
+// by the string cap. A nil []byte stays nil, which is sent as absent.
+func compactBinary(value any) any {
+	switch typed := value.(type) {
+	case []byte:
+		if typed == nil {
+			return value
+		}
+		return fmt.Sprintf("[binary %d bytes]", len(typed))
+	case map[string]any:
+		if typed == nil {
+			return value
+		}
+		copied := make(map[string]any, len(typed))
+		for key, item := range typed {
+			copied[key] = compactBinary(item)
+		}
+		return copied
+	case []any:
+		if typed == nil {
+			return value
+		}
+		copied := make([]any, len(typed))
+		for index, item := range typed {
+			copied[index] = compactBinary(item)
+		}
+		return copied
+	}
+	return value
+}
+
+// capStrings cuts every string in one serialized value to
+// traceStringMaxLength, object keys excepted. A value with no string that
+// long is returned as it is. Otherwise it is decoded and encoded again, which
+// keeps numbers exact but sorts object keys.
+func capStrings(body []byte) ([]byte, error) {
+	// A string longer than the cap needs more bytes than the cap.
+	if len(body) <= traceStringMaxLength {
+		return body, nil
+	}
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	decoder.UseNumber()
+	var document any
+	if err := decoder.Decode(&document); err != nil {
+		return nil, err
+	}
+	capped, changed := capValue(document)
+	if !changed {
+		return body, nil
+	}
+	return marshalJSON(capped)
+}
+
+func capValue(value any) (any, bool) {
+	switch typed := value.(type) {
+	case string:
+		return capString(typed)
+	case map[string]any:
+		changed := false
+		for key, item := range typed {
+			if capped, ok := capValue(item); ok {
+				typed[key] = capped
+				changed = true
+			}
+		}
+		return typed, changed
+	case []any:
+		changed := false
+		for index, item := range typed {
+			if capped, ok := capValue(item); ok {
+				typed[index] = capped
+				changed = true
+			}
+		}
+		return typed, changed
+	}
+	return value, false
+}
+
+// capString keeps the first traceStringMaxLength code points of value.
+func capString(value string) (string, bool) {
+	// A string of no more bytes than the cap has no more code points.
+	if len(value) <= traceStringMaxLength {
+		return value, false
+	}
+	kept := 0
+	for end := range value {
+		if kept == traceStringMaxLength {
+			dropped := utf8.RuneCountInString(value[end:])
+			return fmt.Sprintf("%s…[truncated %d chars]", value[:end], dropped), true
+		}
+		kept++
+	}
+	return value, false
+}
+
+// capText is capString for a plain text field set by the caller. Trace and
+// span names, IDs, model and provider names are short identifiers and are
+// sent as given.
+func capText(value string) string {
+	capped, _ := capString(value)
+	return capped
 }
 
 // unserializable is the same marker the Python client sends.
@@ -396,7 +517,7 @@ func failureMessage(err error) (message string) {
 		}
 	}()
 	if text := strings.TrimSpace(err.Error()); text != "" {
-		return text
+		return capText(text)
 	}
 	return genericErrorMessage
 }

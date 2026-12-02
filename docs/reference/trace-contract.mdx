@@ -128,6 +128,8 @@ The TypeScript SDK also sends binary data, such as an image passed to a model, a
 
 The TypeScript SDK also caps each string value at 65,536 UTF-16 code units, about 64 KB, so one huge field can’t push the trace past ingest’s size limit. It keeps the start of a longer string and appends `…[truncated N chars]`, where `N` is the number of code units it dropped. A long string that holds JSON text, such as a serialized attribute, is no longer valid JSON once cut.
 
+The Go client applies the same cap, counting Unicode code points as the Python SDK does. It sends a `[]byte` as `"[binary N bytes]"` when the `[]byte` is the value itself or sits inside a `map[string]any` or `[]any`.
+
 ### Delivery and retries
 
 Deliver **one complete trace** when the execution (agent turn) finishes. This is required; patching a trace over time is not currently supported. Treat `ingest` as a single delivery, not an incremental merge API.

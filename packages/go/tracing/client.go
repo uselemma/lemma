@@ -42,11 +42,13 @@ const (
 
 	ingestPath = "/traces/ingest"
 
-	// Delivery budget, the same as the TypeScript and Python clients: three
-	// sends of at most 10s each, with a jittered backoff capped at 2s between
-	// them. End returns within about 34s when Lemma is unreachable.
+	// Delivery budget for a send the caller waits on, the same as the
+	// TypeScript client's awaited trace.end(): up to three sends of at most 4s
+	// each, with a jittered backoff capped at 2s between them, all within 10s.
+	// End returns within about 10s when Lemma is unreachable.
 	ingestMaxAttempts    = 3
-	ingestRequestTimeout = 10 * time.Second
+	ingestRequestTimeout = 4 * time.Second
+	ingestTotalTimeout   = 10 * time.Second
 	ingestRetryBaseDelay = 500 * time.Millisecond
 	ingestRetryMaxDelay  = 2 * time.Second
 
@@ -165,17 +167,30 @@ func newUUID() string {
 
 // deliver sends one serialized trace, retrying failures a resend can fix.
 // The body is serialized once, so every attempt carries the same span IDs and
-// ingest skips a copy that an earlier attempt already stored.
+// ingest skips a copy that an earlier attempt already stored. No attempt
+// outlives the total budget, and none starts once its backoff would reach it.
 func (c *Client) deliver(traceID string, body []byte) error {
+	deadline := c.now().Add(ingestTotalTimeout)
 	for attempt := 1; ; attempt++ {
-		failure := c.sendOnce(body)
+		timeout := deadline.Sub(c.now())
+		if timeout > ingestRequestTimeout {
+			timeout = ingestRequestTimeout
+		}
+		failure := c.sendOnce(body, timeout)
 		if failure == nil {
 			return nil
 		}
 		if !failure.retryable || attempt >= ingestMaxAttempts {
 			return fmt.Errorf("lemma: dropped trace %s after %d attempt(s): %w", traceID, attempt, failure.err)
 		}
-		c.sleep(retryDelay(attempt, failure.retryAfter, c.jitter()))
+		delay := retryDelay(attempt, failure.retryAfter, c.jitter())
+		if !c.now().Add(delay).Before(deadline) {
+			// Named, so a shortened last attempt doesn't read as Lemma
+			// failing fast.
+			return fmt.Errorf("lemma: dropped trace %s after %d attempt(s) (%s delivery budget reached): %w",
+				traceID, attempt, ingestTotalTimeout, failure.err)
+		}
+		c.sleep(delay)
 	}
 }
 
@@ -185,8 +200,37 @@ type sendFailure struct {
 	retryAfter time.Duration
 }
 
-func (c *Client) sendOnce(body []byte) *sendFailure {
-	ctx, cancel := context.WithTimeout(context.Background(), ingestRequestTimeout)
+// IngestError is the error Lemma's ingest answered with: a non-2xx status.
+// [Trace.End] wraps it, so find it with [errors.As]. A network error or a
+// timeout is returned unchanged instead.
+type IngestError struct {
+	// Status is the HTTP status ingest answered with.
+	Status int
+	// Retryable reports whether resending the same trace can succeed: a 408,
+	// a 429, or a 5xx.
+	Retryable bool
+	// Body is the response body, often JSON with a "detail" naming the
+	// problem. At most 64 KiB is kept.
+	Body string
+}
+
+func (e *IngestError) Error() string {
+	message := fmt.Sprintf("ingest returned %d", e.Status)
+	if hint := ingestFailureHint(e.Status); hint != "" {
+		message += " (" + hint + ")"
+	}
+	if detail := strings.TrimSpace(e.Body); detail != "" {
+		message += ": " + detail
+	}
+	return message
+}
+
+func isRetryableIngestStatus(status int) bool {
+	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500
+}
+
+func (c *Client) sendOnce(body []byte, timeout time.Duration) *sendFailure {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	request, err := http.NewRequestWithContext(ctx, http.MethodPost, c.baseURL+ingestPath, bytes.NewReader(body))
 	if err != nil {
@@ -205,18 +249,14 @@ func (c *Client) sendOnce(body []byte) *sendFailure {
 	if response.StatusCode >= 200 && response.StatusCode < 300 {
 		return nil
 	}
-
-	message := fmt.Sprintf("ingest returned %d", response.StatusCode)
-	if hint := ingestFailureHint(response.StatusCode); hint != "" {
-		message += " (" + hint + ")"
+	failure := &IngestError{
+		Status:    response.StatusCode,
+		Retryable: isRetryableIngestStatus(response.StatusCode),
+		Body:      string(text),
 	}
-	if detail := strings.TrimSpace(string(text)); detail != "" {
-		message += ": " + detail
-	}
-	status := response.StatusCode
 	return &sendFailure{
-		err:        errors.New(message),
-		retryable:  status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500,
+		err:        failure,
+		retryable:  failure.Retryable,
 		retryAfter: parseRetryAfter(response.Header.Get("Retry-After")),
 	}
 }

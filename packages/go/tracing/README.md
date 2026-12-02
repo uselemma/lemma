@@ -146,14 +146,15 @@ A child still open when the trace ends is sent as failed, with the error `span w
 
 - **Once**: a trace is sent exactly once. A second `End` sends nothing and returns the first result
 - **Retries**: a network error, a timeout, a 408, a 429, or a 5xx is retried twice, waiting at most 2 seconds between tries
-- **Bounded**: each request times out after 10 seconds, so `End` returns within about 34 seconds when Lemma is unreachable
+- **Bounded**: each request times out after 4 seconds, and `End` returns within about 10 seconds when Lemma is unreachable, the same budget as an awaited `trace.end()` in the TypeScript client
+- **Typed rejection**: when Lemma answers with a non-2xx status, the returned error wraps an `*IngestError` with `Status`, `Retryable` and `Body`; find it with `errors.As`
 - **Blocking**: `End` waits for delivery. To keep that wait out of a request path, call `End` after you write the response, or in a goroutine that your shutdown waits for. This client has no background queue and no `Flush`
 
 Pass your own `*http.Client` in `Config.HTTPClient` for a proxy or custom transport.
 
-### Payloads are sent whole
+### Long strings and binary data
 
-The client never truncates, samples, or drops an input or an output, and it applies no size limit of its own. The Python client cuts strings longer than 65,536 characters; the TypeScript client and this one don't. Every value is serialized when you pass it, so later changes to a message slice don't alter a span that already captured it.
+The client cuts every string longer than 65,536 characters (Unicode code points, as the Python client counts them) and ends it with `…[truncated N chars]`, as the TypeScript and Python clients do. Lemma drops a whole trace when any one span is over 5 MiB, and the cap makes it far less likely that one huge value pushes a span past that. The cap applies to every serialized value and attribute, error messages, the prompt template and the tool description; names, IDs and model names are sent as given. A string that holds JSON text, such as a serialized attribute, is no longer valid JSON once cut. A `[]byte` passed as a value, or inside a `map[string]any` or `[]any`, is sent as `[binary N bytes]`; a `[]byte` field of a struct is still sent as base64. Every value is serialized when you pass it, so later changes to a message slice don't alter a span that already captured it.
 
 A value `encoding/json` can't serialize, such as a channel, a reference cycle, or anything that contains `NaN` or an infinity, is sent as the string `[unserializable: <type>]`, and the rest of the trace is kept. Unlike the other clients, this one doesn't turn a nested `NaN` into `null`: replace it before you trace the value. Redact secrets before you trace them.
 

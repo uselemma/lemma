@@ -3,6 +3,7 @@ package lemma
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net/http"
 	"strings"
 	"testing"
@@ -71,6 +72,40 @@ func TestDeliveryFailureReturnsAnError(t *testing.T) {
 			t.Errorf("err = %v", err)
 		}
 	})
+}
+
+func TestDeliveryStopsAtTheTenSecondBudget(t *testing.T) {
+	fake := newIngest(t, 503, 503, 503)
+	client, clock := newTestClient(t, fake)
+	// The first retry's wait lands 9.8s into the budget, so the second
+	// attempt gets the 200ms left, and the next backoff would cross it.
+	client.sleep = func(time.Duration) { clock.advance(9800 * time.Millisecond) }
+	_, trace := client.StartTrace(context.Background(), TraceOptions{ID: "trace-1", Name: "agent"})
+	err := trace.End(TraceEnd{})
+	if err == nil || !strings.Contains(err.Error(), "dropped trace trace-1 after 2 attempt(s) (10s delivery budget reached): ingest returned 503") {
+		t.Errorf("err = %v", err)
+	}
+	if len(fake.sent()) != 2 {
+		t.Errorf("got %d requests, want 2: no attempt may start once its backoff reaches the budget", len(fake.sent()))
+	}
+}
+
+func TestRejectionIsATypedIngestError(t *testing.T) {
+	for _, tc := range []struct {
+		status    int
+		retryable bool
+	}{{http.StatusUnauthorized, false}, {http.StatusServiceUnavailable, true}} {
+		fake := newIngest(t, tc.status, tc.status, tc.status)
+		client, _ := newTestClient(t, fake)
+		_, trace := client.StartTrace(context.Background(), TraceOptions{Name: "agent"})
+		var rejected *IngestError
+		if err := trace.End(TraceEnd{}); !errors.As(err, &rejected) {
+			t.Fatalf("%d: errors.As found no *IngestError in %v", tc.status, err)
+		}
+		if rejected.Status != tc.status || rejected.Retryable != tc.retryable || rejected.Body != `{"error":"nope"}` {
+			t.Errorf("%d: got %+v", tc.status, rejected)
+		}
+	}
 }
 
 type roundTripper func(*http.Request) (*http.Response, error)

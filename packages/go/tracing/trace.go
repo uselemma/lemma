@@ -253,8 +253,9 @@ func recordedTiming(opts SpanOptions, now time.Time) (startedAt, endedAt time.Ti
 // never changes the caller's result.
 //
 // End blocks until the trace is delivered or the delivery budget runs out
-// (three sends of at most 10s each). Call it after the response is written,
-// or in a goroutine, when that wait must stay out of the request path.
+// (up to three sends within 10s). Call it after the response is written, or
+// in a goroutine, when that wait must stay out of the request path. A
+// rejection by Lemma is an [*IngestError] inside the returned error.
 //
 // The trace is sent exactly once. A second End sends nothing and returns the
 // first call's result. Children still open are closed as failed, and spans
