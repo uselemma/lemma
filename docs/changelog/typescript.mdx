@@ -9,6 +9,17 @@ meta:
   audience: "Engineers using the TypeScript tracing SDK"
 ---
 
+<Update label="7.15.3" description="December 2, 2026" tags={["Improvements", "[Debug]"]} rss={{ title: "Drop warnings name the real cause" }}>
+
+  ## Debug
+
+  - **Delivery hints (behavior change):** A dropped trace's warning and the `hint` on a `trace ingest failed` line now name the cause from the status and the response body. A `404` "Project not found" says to check `LEMMA_PROJECT_ID`; a `404` from anything other than Lemma's ingest API still points at `baseUrl`. A `402` says the organization has no active subscription. A `403` no longer claims the key doesn't own the project; ingest's `detail` names the cause. Before, every `404` blamed `baseUrl`.
+  - **Response detail:** The drop warning now ends with ingest's `detail` for every rejected request, or the first 200 characters of a body that isn't ingest's JSON, such as `ingest returned 402 (the organization has no active subscription): Active subscription required`. Before, only a `400` showed it.
+  - **Network cause:** A network failure now names its cause, such as `TypeError: fetch failed (connect ECONNREFUSED 127.0.0.1:443)`. Before, the warning said only `fetch failed`.
+  - **Smoke test:** `debugSmokeTest()` uses the same hints, adds `ingest said: <detail>` to `hints` for a rejected request, and names the cause of a network error. See [Missing traces](/tracing/troubleshooting/debug-mode#missing-traces).
+
+</Update>
+
 <Update label="7.15.2" description="December 2, 2026" tags={["Improvements", "[Vercel AI]"]} rss={{ title: "Install flags AI SDK v6 releases that vercelAI() can't trace" }}>
 
   ## Vercel AI

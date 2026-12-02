@@ -46,6 +46,8 @@ from .delivery import (
     deliver,
     failed_before_sending,
     ingest_failure_hint,
+    ingest_response_summary,
+    repeats,
 )
 from . import off_loop
 from .dropped_traces import report_dropped_trace
@@ -1135,8 +1137,10 @@ class Lemma:
 
         try:
             status, text, headers = self._post_ingest(body)
-        except OSError:
-            hints.append("ingest request failed (network error)")
+        except OSError as exc:
+            hints.append(
+                f"ingest request failed (network error): {_describe_error(exc)}"
+            )
             return {
                 "ok": False,
                 "config": config,
@@ -1152,6 +1156,9 @@ class Lemma:
             hint = ingest_failure_hint(status, text)
             if hint:
                 hints.append(hint)
+            said = ingest_response_summary(text)
+            if said and not repeats(hint, said):
+                hints.append(f"ingest said: {said}")
         if "cf-ray" not in response_headers:
             hints.append(
                 "missing cf-ray response header (may not be Lemma production)"

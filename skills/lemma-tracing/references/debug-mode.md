@@ -74,8 +74,8 @@ result = lemma.debug_smoke_test()
 Read the result (in Python it's a dict with the same camelCase keys, for example `result["ingest"]["status"]`):
 
 - `ingest.status` is `201`: ingest accepted the trace. The user can find it on the project's Traces page by the ID in `ingest.traceId`.
-- Any other status: match `ingest.status` to the list in [Debug Missing Traces](#debug-missing-traces), and check `config.warnings`. The result doesn't include the response body, and its `hints` have the same caveat as the log's `hint`: for a `404`, check the project ID before `baseUrl`.
-- No `ingest` key: the request got no response (network, DNS or TLS). Read `hints`.
+- Any other status: match `ingest.status` to the list in [Debug Missing Traces](#debug-missing-traces), and check `config.warnings`. From `@uselemma/tracing` 7.15.3 and `uselemma-tracing` 7.15.3, `hints` names the cause and adds `ingest said: <detail>` from the response body. Earlier versions leave the body out, and their `hints` have the same caveat as the log's `hint`: for a `404`, check the project ID before `baseUrl`.
+- No `ingest` key: the request got no response (network, DNS or TLS). Read `hints`; from 7.15.3 its network line names the cause, such as `ECONNREFUSED` in TypeScript or `[Errno 61] Connection refused` in Python.
 - Judge by `ingest.status`, not `ok`. In `@uselemma/tracing` 7.15.0 and `uselemma-tracing` 7.15.1 and earlier, `ok` is `false` and `hints` says the ingest-status check failed even when ingest returned `201`; later versions report `ok: true` on a `201`.
 
 The smoke test prints no `sending trace` or `trace sent` lines. For ordinary traces, a `trace sent` line with status `201` is the delivery signal. `LEMMA_DEBUG_VERIFY` adds nothing; don't set it.
@@ -130,9 +130,9 @@ If the smoke test or trace succeeds but the real agent does not, credentials and
 
 1. With the user's consent, run the [smoke test](#start-with-a-smoke-test) in the target runtime. Without it, read the banner and a real request's logs.
 2. If there are no SDK logs, not even `initialized`, the process is wrong or debug mode is not enabled.
-3. If there is `trace ingest failed`, read the status and the response body in the log. Until the SDK's hints are corrected, trust those over its `hint`, which names the wrong cause for some codes, such as a `404`:
+3. If there is `trace ingest failed`, read the status and the response body in the log. From `@uselemma/tracing` 7.15.3 and `uselemma-tracing` 7.15.3, the `hint` names the cause from both and the drop warning repeats the body's `detail`. On earlier versions, trust the status and body over the `hint`, which names the wrong cause for some codes, such as a `404`:
    - `401`: the API key is missing, invalid or revoked.
-   - `404` "Project not found": the project ID is wrong, or this key can't see it (another organization's project, or a key limited to a different project). A `404` with any other body means `baseUrl` isn't a Lemma API.
+   - `404` "Project not found": the project ID is wrong, or this key can't see it (another organization's project, or a key limited to a different project). A `404` with any other body means `baseUrl` / `base_url` isn't a Lemma API.
    - `400`: ingest rejected the payload; the body's `detail` names why, such as a project ID that isn't a UUID, an empty trace or span name, a duplicate span ID, or invalid JSON.
    - `402` "Active subscription required": the organization has no active plan.
    - `403`: rare; for example a coding-agent plugin credential used for a different project. The body names the cause.

@@ -168,8 +168,10 @@ caller's application. The default transport times out a stalled socket after 10
 seconds. A network error, timeout, 408, 429, or 5xx is retried twice with
 backoff; when every attempt fails, or Lemma rejects the trace with another 4xx,
 the trace is dropped with a warning on the `uselemma_tracing` logger. The first
-drop names the trace ID and the reason, which for a 400 is what ingest
-rejected, such as `ingest returned 400 (project_id must be a UUID)`; drops in
+drop names the trace ID and the reason: the status, a hint, and what ingest
+said, such as `ingest returned 400 (project_id must be a UUID)` or
+`ingest returned 402 (the organization has no active subscription): Active
+subscription required`; drops in
 the minute after a warning are counted, the next warning says how many, and
 `LEMMA_DEBUG=1` logs each one.
 LangChain and OpenAI Agents flush through this path. `trace` and `async_trace`

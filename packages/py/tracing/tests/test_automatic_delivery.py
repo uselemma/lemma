@@ -74,7 +74,7 @@ def test_automatic_delivery_warns_once_when_every_attempt_fails(caplog):
     assert len(calls) == INGEST_MAX_ATTEMPTS
     assert _lemma_warnings(caplog) == [
         f"uselemma-tracing: dropped trace {trace_ids[0]} after "
-        f"{INGEST_MAX_ATTEMPTS} attempts: ingest returned 503. Drops in the next "
+        f"{INGEST_MAX_ATTEMPTS} attempts: ingest returned 503: nope. Drops in the next "
         "60s are counted, not logged; set LEMMA_DEBUG=1 to log each one."
     ]
 

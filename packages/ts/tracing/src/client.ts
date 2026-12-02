@@ -19,8 +19,11 @@ import {
   deliver,
   type DeliveryBudget,
   type DeliveryFailure,
+  describeSendError,
   failedBeforeSending,
   ingestFailureHint,
+  ingestResponseSummary,
+  repeats,
   STRICT_DELIVERY,
   withIngestTimeout,
 } from "./delivery";
@@ -1193,8 +1196,10 @@ export class Lemma {
       response = await withIngestTimeout((signal) =>
         this.postIngest(body, signal),
       );
-    } catch {
-      hints.push("ingest request failed (network error)");
+    } catch (error) {
+      hints.push(
+        `ingest request failed (network error): ${describeSendError(error)}`,
+      );
       return {
         ok: false,
         config,
@@ -1215,6 +1220,8 @@ export class Lemma {
       );
       const hint = ingestFailureHint(response.status, failureBody);
       if (hint) hints.push(hint);
+      const said = ingestResponseSummary(failureBody);
+      if (said && !repeats(hint, said)) hints.push(`ingest said: ${said}`);
     }
     if (!responseHeaders["cf-ray"]) {
       hints.push(

@@ -855,6 +855,36 @@ def test_debug_smoke_test_not_ok_on_2xx_other_than_201():
     assert not any(hint.startswith("ingest returned 201") for hint in result["hints"])
 
 
+def test_debug_smoke_test_names_a_wrong_project_id_and_repeats_what_ingest_said():
+    def transport(url, headers, body):
+        return 404, '{"detail":"Project not found"}', {"cf-ray": "ray-smoke"}
+
+    lemma = Lemma(api_key="key", project_id=PROJECT_ID, transport=transport)
+    result = lemma.debug_smoke_test()
+
+    assert result["ok"] is False
+    assert (
+        "check LEMMA_PROJECT_ID, and that the API key can access that project"
+        in result["hints"]
+    )
+    assert "ingest said: Project not found" in result["hints"]
+
+
+def test_debug_smoke_test_names_a_network_errors_cause():
+    def transport(url, headers, body):
+        raise ConnectionRefusedError(61, "Connection refused")
+
+    lemma = Lemma(api_key="key", project_id=PROJECT_ID, transport=transport)
+    result = lemma.debug_smoke_test()
+
+    assert result["ok"] is False
+    assert "ingest" not in result
+    assert (
+        "ingest request failed (network error): "
+        "ConnectionRefusedError: [Errno 61] Connection refused" in result["hints"]
+    )
+
+
 def test_debug_mode_logs_ingest_failure_without_raising(capsys):
     enable_debug_mode()
     try:

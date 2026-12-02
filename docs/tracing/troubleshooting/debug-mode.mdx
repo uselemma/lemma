@@ -168,7 +168,7 @@ Use the first missing log line to narrow the problem.
 
 Start with the smoke test. If it logs `trace sent`, credentials and networking are working; move to the real request path and confirm that path also logs `trace started`.
 
-If it logs `trace ingest failed`, read the `status` and `body` on that line. Trust them over its `hint` field until the SDK's hints are corrected, since the hint names the wrong cause for some codes, such as a `404`:
+If it logs `trace ingest failed`, read the `status` and `body` on that line. From `@uselemma/tracing` 7.15.3 and `uselemma-tracing` 7.15.3, the `hint` field and the drop warning name the cause from both, and the warning repeats the body’s `detail`. On earlier versions, trust the status and body over the `hint`, which names the wrong cause for some codes, such as a `404`:
 
 - `401`: the API key is missing, invalid, or revoked.
 - `404` “Project not found”: the project ID is wrong, or this key can’t see it (another organization’s project, or a key limited to a different project). A `404` with any other body means `baseUrl` / `base_url`, or `LEMMA_BASE_URL` when you pass neither, doesn’t point at a Lemma API.

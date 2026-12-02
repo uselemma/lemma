@@ -1402,6 +1402,49 @@ describe("Lemma", () => {
     expect(result.hints).toContain("span.name is required");
   });
 
+  it("debugSmokeTest names a wrong project ID and repeats what ingest said", async () => {
+    const lemma = new Lemma({
+      apiKey: "sk_test_12345678",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      fetch: (async () =>
+        new Response(JSON.stringify({ detail: "Project not found" }), {
+          status: 404,
+        })) as typeof fetch,
+    });
+
+    const result = await lemma.debugSmokeTest();
+
+    expect(result.ok).toBe(false);
+    expect(result.hints).toContain(
+      "check LEMMA_PROJECT_ID, and that the API key can access that project",
+    );
+    expect(result.hints).toContain("ingest said: Project not found");
+  });
+
+  it("debugSmokeTest names a network error's cause", async () => {
+    const lemma = new Lemma({
+      apiKey: "sk_test_12345678",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      fetch: (async () => {
+        throw new TypeError("fetch failed", {
+          cause: Object.assign(
+            new Error("connect ECONNREFUSED 127.0.0.1:443"),
+            {
+              code: "ECONNREFUSED",
+            },
+          ),
+        });
+      }) as typeof fetch,
+    });
+
+    const result = await lemma.debugSmokeTest();
+
+    expect(result.ok).toBe(false);
+    expect(result.hints).toContain(
+      "ingest request failed (network error): TypeError: fetch failed (connect ECONNREFUSED 127.0.0.1:443)",
+    );
+  });
+
   it("debugSmokeTest keeps a rejection's status when its body stalls", async () => {
     const stalledBody = new ReadableStream<Uint8Array>({ start() {} });
     const lemma = new Lemma({
