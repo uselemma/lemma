@@ -320,7 +320,7 @@ describe("wait", () => {
     const polled = run.api.requests.length - first;
     expect(polled).toBe(WAIT_BUDGET_SECONDS / 5);
     expect(printed(run)).toContain(
-      "Approval is still pending. Run `npx --yes @uselemma/setup@0.1.0 wait` again.",
+      "Approval is still pending. Run `npx --yes @uselemma/setup@0.2.0 wait` again.",
     );
     const saved = JSON.parse(
       await readFile(run.pendingPath, "utf8"),
@@ -331,7 +331,7 @@ describe("wait", () => {
       status: "pending",
     });
     expect(printed(run)).toContain(
-      "Approval is still pending. Run `npx --yes @uselemma/setup@0.1.0 wait --sign-in` again.",
+      "Approval is still pending. Run `npx --yes @uselemma/setup@0.2.0 wait --sign-in` again.",
     );
     await expect(run.wait()).resolves.toEqual({ status: "approved" });
     await expect(stat(run.pendingPath)).rejects.toThrow();

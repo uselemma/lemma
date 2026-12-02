@@ -70,7 +70,7 @@ describe("start", () => {
       existingIngestProjectId: null,
     });
     if (posix) expect((await stat(run.pendingPath)).mode & 0o777).toBe(0o600);
-    expect(printed(run)).toContain("npx --yes @uselemma/setup@0.1.0 wait");
+    expect(printed(run)).toContain("npx --yes @uselemma/setup@0.2.0 wait");
     expect(printed(run)).not.toContain(DEVICE_CODE);
   });
 

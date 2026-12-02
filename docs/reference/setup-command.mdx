@@ -18,12 +18,12 @@ Setup runs as two commands, so `start` returns at once and a pending `wait` ends
 2. `wait` checks for the approval for up to 90s. While the approval is pending it exits with `5`; run it again. Once you approve, it writes the ingest key and the coding agent’s `lemma` server, runs or prints the agent’s sign-in, and exits with `0`
 
 ```bash
-npx --yes @uselemma/setup@0.1.0 start \
+npx --yes @uselemma/setup@0.2.0 start \
   --harness claude-code \
   --project-name "Support bot" \
   --agent-name support-bot \
   --org acme-inc-x1y2
-npx --yes @uselemma/setup@0.1.0 wait
+npx --yes @uselemma/setup@0.2.0 wait
 ```
 
 Between the two, `start` keeps the approval in a file under `~/.lemma/setup/pending/` that only you can read, one per app directory. `wait` deletes it once the approval ends. The approval code expires 10 minutes after `start`. Both commands need Node.js 20 or later.

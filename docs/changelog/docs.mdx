@@ -9,11 +9,64 @@ meta:
   audience: "People reading the Lemma docs"
 ---
 
-<Update label="December 2, 2026" tags={["Improvements", "[Connections]"]} rss={{ title: "Slack explains the Urgent and Watch alerts" }}>
+<Update label="December 2, 2026" tags={["Improvements", "[Connections]", "[Tracing]", "[Integrations]", "[Reference]"]} rss={{ title: "Slack alerts, reserved metadata keys, and streamed Python traces" }}>
 
   ## Connections
 
   - **Slack:** [Slack](/connections/slack) explains when Slack sends a **Watch** or an **Urgent** alert, what each alert contains, and the evidence reply in its thread.
+
+  ## Tracing
+
+  - **Debug a Worker locally:** [Send the first trace from the Worker](/tracing/instrumentation/serverless-and-edge#send-the-first-trace-from-the-worker) shows how to run the Worker with `npx wrangler dev --var LEMMA_DEBUG:1`, or `wrangler pages dev --binding LEMMA_DEBUG=1` for a Pages project, so debug mode is on for that run only. It says not to put `LEMMA_DEBUG` under `vars` or `secrets.required`.
+  - **Streaming in Python:** [Streaming in Python](/tracing/instrumentation/traces#streaming-in-python) shows how to trace a streamed response with a `TraceHandle`, since a callback trace is sent when its callback returns, before a returned generator is read.
+  - **Go delivery:** [Understand delivery](/tracing/instrumentation/go#understand-delivery) gives the Go client’s 4-second request timeout, the 10-second limit for `End`, the 65,536-character string cap, and the `*lemma.IngestError` that `End`’s error wraps when Lemma rejects a trace. [Record failures](/tracing/instrumentation/go#record-failures) says a second `trace.End` resends a trace whose send failed.
+
+  ## Integrations
+
+  - **One turn with several AI SDK calls:** [One turn with several AI SDK calls](/integrations/vercel-ai#one-turn-with-several-ai-sdk-calls) shows how to keep a turn that makes more than one AI SDK call in one trace: wrap the turn in the callback form of `lemma.trace()`, and pass the callback’s `trace` to a new `vercelAI({ trace })` for each call.
+
+  ## Reference
+
+  - **Reserved keys:** [Reserved keys](/reference/trace-contract#reserved-keys) says Lemma reserves `lemma` and keys starting with `lemma.` in metadata and attributes, lists the keys Lemma sets, and explains why Lemma reads such a key of yours as its own.
+  - **Provenance attributes:** [Provenance attributes](/reference/analytics-telemetry#provenance-attributes) says the SDKs set `lemma.sdk.language` and `lemma.sdk.integration` on child spans, and lists `coding-agent` as an integration value. [Client fields vs ingest normalization](/reference/trace-contract#client-fields-vs-ingest-normalization) maps `trace.release` to `lemma.release`.
+
+</Update>
+
+<Update label="December 1, 2026" tags={["New releases", "Improvements", "Bug fixes", "[Tracing]", "[Integrations]", "[Reference]", "[Guides]"]} rss={{ title: "Serverless and edge runtimes, and Go instrumentation" }}>
+
+  ## Tracing
+
+  - **Serverless and edge:** [Send traces from serverless and edge runtimes](/tracing/instrumentation/serverless-and-edge) shows where to call `lemma.flush()` or an integration’s flush on Cloudflare Workers, Next.js, Vercel Functions, and AWS Lambda. It also covers [setting up Cloudflare Workers](/tracing/instrumentation/serverless-and-edge#set-up-cloudflare-workers) and [sending a Durable Object run that outlives its request](/tracing/instrumentation/serverless-and-edge#trace-a-durable-object-run-that-outlives-its-request).
+  - **Go:** [Instrument a Go agent](/tracing/instrumentation/go) shows how to install the Go client and record one run’s model calls, tool calls, nested steps, and failures. [Set up manually](/tracing/instrumentation/setup#set-up-manually) links it for a Go service.
+  - **Setup for Workers and cloud sandboxes:** [Send your first trace](/tracing/instrumentation/setup#set-up-with-the-agent-prompt) says when setup saves the key to `.dev.vars` or a private file instead of `.env`, and that a key saved in a cloud sandbox stays there. [Before you deploy](/tracing/instrumentation/setup#before-you-deploy) adds the `wrangler secret put` step for a Worker.
+  - **Delivery and retries:** [Delivery and retries](/tracing/instrumentation/traces#delivery-and-retries) lists the TypeScript timeouts for a callback trace and a trace handle, and how long a flush can wait. That section and [Recover when the sandbox exits uncleanly](/tracing/instrumentation/cross-process-turns#recover-when-the-sandbox-exits-uncleanly) show how to catch an `IngestError`, drop a trace Lemma rejected for good, and resend the rest.
+  - **Streamed responses:** [Serverless or streaming handlers](/tracing/troubleshooting/debug-mode#serverless-or-streaming-handlers) lists the returned streams that keep a callback trace open until they end, the ones that end it when the callback returns, and the debug log line for each. [Override output or record errors](/tracing/instrumentation/traces#override-output-or-record-errors) says to set the final answer with `trace.output()` while the stream runs.
+  - **Debug mode in other runtimes:** [Enable debug mode](/tracing/troubleshooting/debug-mode#enable-debug-mode) explains how to turn on debug mode in a container, a serverless function, or a Cloudflare Worker, where an exported `LEMMA_DEBUG` doesn’t reach the agent.
+  - **Workers troubleshooting:** [Cloudflare Workers drop every trace with “Illegal invocation”](/tracing/troubleshooting/common-issues#cloudflare-workers-drop-every-trace-with-illegal-invocation) explains the cause in `@uselemma/tracing` 7.14.0 and earlier, and the `fetch` option that works around it.
+  - **Missing credentials:** [No traces in Lemma](/tracing/troubleshooting/common-issues#no-traces-in-lemma) names the `can't send traces` error that `vercelAI()` and the Mastra exporter log when the API key or project ID is missing.
+  - **Python async callbacks:** The Python examples in [Attach custom metadata](/tracing/instrumentation/context#attach-custom-metadata), [Agent name is blank](/tracing/troubleshooting/common-issues#agent-name-is-blank), and [Serverless traces are delayed or missing](/tracing/troubleshooting/common-issues#serverless-traces-are-delayed-or-missing) await `lemma.async_trace()`. [The root trace](/tracing/instrumentation/traces#the-root-trace) says sync `lemma.trace()` raises a `TypeError` for an async callback.
+  - **Thread and user ids:** [Attach a user id](/tracing/instrumentation/context#attach-a-user-id) says Lemma drops a thread or user id that isn’t a string, and that the Python SDK converts an integer id for you.
+
+  ## Integrations
+
+  - **Vercel AI SDK setup:** [AI SDK v7](/integrations/vercel-ai#ai-sdk-v7) shows one `vercelAI()` integration shared across requests, with each call’s `threadId` and `userId` passed in `runtimeContext` and the flush in `finally`. The page says to create one integration per concurrent call on AI SDK v6.
+  - **Vercel AI SDK stops and errors:** [Streaming](/integrations/vercel-ai#streaming) shows how to pass the request’s signal with `withAbortSignal()`, and says to read every stream to its end so its run is sent. [How Lemma records a stopped run](/integrations/vercel-ai#how-lemma-records-a-stopped-run) explains how a stop and a timeout are recorded, and [What Lemma records](/integrations/vercel-ai#what-lemma-records) covers a model call that ends with `finishReason: "error"`.
+  - **LangChain:** The [TypeScript](/integrations/langchain#typescript) section lists the runtimes where a nested call that doesn’t receive `config` is still traced. The TypeScript and [Python](/integrations/langchain#python) sections say when to flush a handler that concurrent requests share, and [Traces whose root run never ends](/integrations/langchain#traces-whose-root-run-never-ends) explains idle-trace sending in both languages.
+  - **LangGraph on Workers:** [Cloudflare Workers and edge runtimes](/integrations/langgraph#cloudflare-workers-and-edge-runtimes) shows the Wrangler flag LangGraph needs, and how to pass `config` to each call where `AsyncLocalStorage` isn’t available.
+  - **Failed tool and model calls:** [What Lemma records](/integrations/langchain#what-lemma-records) on the LangChain and [LangGraph](/integrations/langgraph#what-lemma-records) pages lists which Python `ToolMessage` results count as failed tool calls. The LangChain and [OpenAI Agents](/integrations/openai-agents#root-input-output-user-and-thread) pages say how a model call cut short by a timeout or cancellation is recorded.
+  - **OpenAI Agents flush:** [Flush and shutdown](/integrations/openai-agents#flush-and-shutdown) says when `forceFlush()` sends a trace, why to register Lemma’s processor before other processors, and that a Python `Runner.run_sync()` caller doesn’t need to flush.
+  - **Mastra:** [Register the exporter](/integrations/mastra#register-the-exporter) says what the exporter logs when a trace can’t be sent or a credential is missing.
+
+  ## Reference
+
+  - **Values the SDK replaces:** [Values the TypeScript SDK replaces](/reference/trace-contract#values-the-typescript-sdk-replaces) lists what the TypeScript SDK sends in place of a value it can’t serialize and of binary data, and the length cap on each string.
+  - **Go in the contract:** [Nesting](/reference/trace-contract#nesting) says how a Go child gets its parent, and [Provenance attributes](/reference/analytics-telemetry#provenance-attributes) lists `go` as a `lemma.sdk.language` value.
+  - **Setup command:** [Files written to the app directory](/reference/setup-command#files-written-to-the-app-directory) explains what setup does with a `.env` that git tracks, which files and variables would override the new key, which file it writes in a Cloudflare Workers app, and what changes in a cloud sandbox.
+  - **Analytics routes:** [Analytics query API](/reference/analytics-query) corrects the catalog and preset-view routes and the preset-view parameters, and documents one `get_project_analytics` MCP tool for every view. REST and MCP query bodies use the same snake_case keys.
+
+  ## Guides
+
+  - **Querying analytics:** [Querying analytics](/guides/query-analytics) uses the corrected catalog route and snake_case keys on MCP, and [Preset views](/guides/query-analytics#preset-views) gives the corrected route and the `get_project_analytics` MCP tool.
 
 </Update>
 

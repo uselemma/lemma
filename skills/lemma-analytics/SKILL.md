@@ -12,7 +12,7 @@ description: >-
   issues (that is lemma-mcp) or for fixing missing telemetry (that is
   lemma-tracing and lemma-diagnostics).
 metadata:
-  version: 1.0.1
+  version: 1.0.2
 ---
 
 # Lemma Analytics
