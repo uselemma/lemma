@@ -26,7 +26,7 @@ import {
   textResult,
   twoStepResults,
 } from "../vercel-ai-test-helpers";
-import { Lemma } from "./client";
+import { Lemma, type TraceContext } from "./client";
 import { resetIntegrationClientErrors } from "./integration-client";
 import { CANCELLED_METADATA_KEY, vercelAI } from "./vercel-ai";
 
@@ -385,6 +385,96 @@ describe("vercelAI through real AI SDK", () => {
       expect(byInput["finish me"]).toMatchObject({ output: "done" });
       expect(byInput["finish me"].metadata).toEqual({});
     });
+  });
+
+  describe("one user turn with several AI SDK calls", () => {
+    // The documented pattern: callback-form lemma.trace() around the turn, and
+    // a new vercelAI({ trace }) on every AI SDK call in it.
+    type Call = (
+      text: string,
+      prompt: string,
+      trace: TraceContext,
+    ) => Promise<{ text: string }>;
+
+    const callV7: Call = (text, prompt, trace) =>
+      generateText({
+        model: mockModel(text),
+        prompt,
+        telemetry: {
+          isEnabled: true,
+          functionId: "support-agent",
+          integrations: [vercelAI({ trace })],
+        },
+      });
+    const callV6: Call = (text, prompt, trace) =>
+      generateTextV6({
+        model: mockModelV6(text),
+        prompt,
+        experimental_telemetry: {
+          isEnabled: true,
+          functionId: "support-agent",
+          integrations: [vercelAI({ trace })],
+        },
+      });
+
+    function expectOneTrace(
+      fetchMock: ReturnType<typeof ingestFetchMock>,
+      output: string,
+      generations: string[],
+    ) {
+      const traces = sentTraces(fetchMock);
+      expect(traces).toHaveLength(1);
+      expect(traces[0]).toMatchObject({
+        name: "support-agent",
+        input: "question",
+        output,
+      });
+      expect(
+        traces[0].spans
+          .filter((span: { type: string }) => span.type === "generation")
+          .map((span: { output?: unknown }) => span.output)
+          .sort(),
+      ).toEqual(generations);
+    }
+
+    for (const [version, call] of [
+      ["AI SDK 7", callV7],
+      ["AI SDK 6", callV6],
+    ] as const) {
+      it(`keeps sequential calls in one trace on ${version}`, async () => {
+        const fetchMock = ingestFetchMock();
+        const lemma = clientWith(fetchMock);
+
+        await lemma.trace(
+          { name: "support-agent", input: "question" },
+          async (trace) => {
+            const plan = await call("plan", "question", trace);
+            const answer = await call("answer", plan.text, trace);
+            return answer.text;
+          },
+        );
+
+        expectOneTrace(fetchMock, "answer", ["answer", "plan"]);
+      });
+
+      it(`keeps parallel calls in one trace on ${version}`, async () => {
+        const fetchMock = ingestFetchMock();
+        const lemma = clientWith(fetchMock);
+
+        await lemma.trace(
+          { name: "support-agent", input: "question" },
+          async (trace) => {
+            const [first, second] = await Promise.all([
+              call("first", "question", trace),
+              call("second", "question", trace),
+            ]);
+            return `${first.text} ${second.text}`;
+          },
+        );
+
+        expectOneTrace(fetchMock, "first second", ["first", "second"]);
+      });
+    }
   });
 
   describe("per-call identity on one shared AI SDK 7 integration", () => {
