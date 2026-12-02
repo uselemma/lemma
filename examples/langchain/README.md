@@ -7,7 +7,7 @@ Callback handler on a LangChain `createAgent` invoke. One `agent.invoke()` is on
 ```bash
 cp examples/.env.example examples/.env
 pnpm install
-pnpm --filter @lemma/example-langchain start "How do I instrument LangChain?"
+pnpm example langchain "How do I instrument LangChain?"
 ```
 
 Standalone install:

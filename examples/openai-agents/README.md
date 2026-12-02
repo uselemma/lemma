@@ -7,7 +7,7 @@ Register the Lemma processor once, then run the agent.
 ```bash
 cp examples/.env.example examples/.env
 pnpm install
-pnpm --filter @lemma/example-openai-agents start "How do I instrument OpenAI Agents?"
+pnpm example openai-agents "How do I instrument OpenAI Agents?"
 ```
 
 Standalone install:

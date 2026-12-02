@@ -5,7 +5,8 @@
     "build": "turbo run build",
     "type-check": "turbo run type-check",
     "test": "turbo run test",
-    "clean": "turbo run clean"
+    "clean": "turbo run clean",
+    "example": "node scripts/run-example.mjs"
   },
   "devDependencies": {
     "turbo": "^2"

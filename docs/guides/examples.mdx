@@ -45,10 +45,10 @@ Vercel AI SDK and Mastra are TypeScript-only.
 
 Copy [`examples/.env.example`](https://github.com/uselemma/lemma/blob/main/examples/.env.example) to `examples/.env` and set `LEMMA_API_KEY`, `LEMMA_PROJECT_ID`, and `OPENAI_API_KEY`.
 
-TypeScript, from the repo root after `pnpm install`. Each example's `start` script builds the local `@uselemma/tracing` package first, so a fresh clone runs as is:
+TypeScript, from the repo root after `pnpm install`. `pnpm example <name>` builds the local `@uselemma/tracing` package first, so a fresh clone runs as is; leave out the question for an interactive prompt:
 
 ```bash
-pnpm --filter @lemma/example-direct-sdk start "How do I instrument a Vercel AI agent?"
+pnpm example direct-sdk "How do I instrument a Vercel AI agent?"
 ```
 
 Python, after `uv sync`:

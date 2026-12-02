@@ -7,7 +7,7 @@ Pass `vercelAI()` on `generateText` telemetry.
 ```bash
 cp examples/.env.example examples/.env
 pnpm install
-pnpm --filter @lemma/example-vercel-ai start "How do I instrument a Vercel AI agent?"
+pnpm example vercel-ai "How do I instrument a Vercel AI agent?"
 ```
 
 Standalone install:
