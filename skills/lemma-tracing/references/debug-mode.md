@@ -82,19 +82,23 @@ If the smoke trace succeeds but the real agent does not, credentials and network
 | What you see | What it means | What to do |
 | --- | --- | --- |
 | No Lemma logs | Debug mode is not enabled in this process, or the traced path is not running | Confirm env/config in the running server, job worker, or route handler; add a temporary app log next to `lemma.trace(...)` |
-| `trace started`, but no `sending trace` | The callback did not finish, threw before send, or an open handle was not ended | Await `lemma.trace(...)`; call and await `trace.end(...)`; inspect thrown errors and finalization callbacks |
+| `trace started`, but no `sending trace` | The callback did not finish, threw before send, or an open handle was not ended | Await `lemma.trace(...)` ([`lemma.async_trace(...)`](direct-sdk.md#callback-trace) in Python async code); call and await `trace.end(...)`; inspect thrown errors and finalization callbacks |
 | `trace handle created`, but no `sending trace` | A TypeScript handle exists but never reaches terminal finalization | End it from the final callback, stream terminal event, queue completion, or `finally` block |
-| `sending trace`, then `trace ingest failed` | The SDK reached Lemma, but ingest rejected the request | Check status, response body, API key, project ID, `baseUrl`, and network policy |
+| `sending trace`, then `trace ingest failed` | The SDK reached Lemma, but ingest rejected the request | Match the status and body to the list in [Debug Missing Traces](#debug-missing-traces) |
 | `trace sent`, but dashboard is wrong | Delivery worked; the payload shape is wrong or incomplete | Compare child count, parent IDs, and contract fields, then fix recording calls |
 
 ## Debug Missing Traces
 
 1. Run the smoke trace in the target runtime.
 2. If there are no SDK logs, the process is wrong or debug mode is not enabled.
-3. If there is `trace ingest failed`, use the status/body:
-   - `401` / `403`: API key, auth header, or project access.
-   - `404`: wrong `baseUrl` or path.
-   - `400`: malformed payload or project ID mismatch.
+3. If there is `trace ingest failed`, read the status and the response body in the log. Until the SDK's hints are corrected, trust those over its `hint`, which names the wrong cause for some codes, such as a `404`:
+   - `401`: the API key is missing, invalid or revoked.
+   - `404` "Project not found": the project ID is wrong, or this key can't see it (another organization's project, or a key limited to a different project). A `404` with any other body means `baseUrl` isn't a Lemma API.
+   - `400`: ingest rejected the payload; the body's `detail` names why, such as a project ID that isn't a UUID, an empty trace or span name, a duplicate span ID, or invalid JSON.
+   - `402` "Active subscription required": the organization has no active plan.
+   - `403`: rare; for example a coding-agent plugin credential used for a different project. The body names the cause.
+   - `429` "Ingest rate limit exceeded": the project is sending traces faster than its ingest limit. The SDK already retries twice; if traces are still dropped, lower the trace rate.
+   - `5xx`: a Lemma-side failure the SDK retries; not a configuration problem.
    - Network/DNS errors: egress or runtime network policy.
 4. If `trace sent` appears but no dashboard trace appears, confirm the project ID and dashboard project match.
 
@@ -270,7 +274,7 @@ Symptom: traces are delayed, inconsistent, or missing only in production.
 Use debug mode like this:
 
 1. Confirm `trace sent` appears before the handler returns or the job exits.
-2. Await `lemma.trace(...)`; do not fire and forget.
+2. Await the trace; do not fire and forget. In TypeScript, `await lemma.trace(...)`. In Python, use `await lemma.async_trace(...)` for an `async def` callback; see [Callback Trace](direct-sdk.md#callback-trace).
 3. For TypeScript handles, call and await `trace.end(...)` in `finally` or the terminal callback.
 4. Avoid recording child work after the root callback has returned unless using detached recording by ID and an explicit `trace.end(...)` path.
 5. In Python async code, move a timeout that wraps `lemma.async_trace(...)` inside the callback. A cancelled `async_trace` uploads in the background, so the runtime can freeze before `trace sent` appears; a timeout inside the callback raises `TimeoutError`, and `async_trace` uploads the run before it re-raises.
