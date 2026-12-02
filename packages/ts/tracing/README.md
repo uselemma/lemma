@@ -325,7 +325,7 @@ try {
 }
 ```
 
-For AI SDK v6, pass the same helper through `experimental_telemetry`:
+For AI SDK v6, pass the same helper through `experimental_telemetry`. It needs 6.0.111 or newer; see [Version requirements](https://docs.uselemma.ai/integrations/vercel-ai#version-requirements):
 
 ```typescript
 await generateText({
