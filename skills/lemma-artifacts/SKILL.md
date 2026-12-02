@@ -13,7 +13,7 @@ description: >-
   fixing trace delivery and shape — that is lemma-tracing and
   lemma-diagnostics.
 metadata:
-  version: 3.0.1
+  version: 3.1.0
 ---
 
 # Lemma Artifacts
@@ -142,6 +142,11 @@ their `lemma` server connects:
 Then run you again. Do not ask them to paste a key to you. Do not read it back
 out of a file or the environment to check it. Do not retry the call until they
 say they signed in or replaced the key.
+
+A tool call refused with `api_key_scope_denied` means the server sends a key
+whose scope doesn't allow it: uploading or deleting an artifact needs an
+**Admin** key. A key with the default **Ingest** scope can't connect at all.
+Stop the same way and ask the user to replace the key with an Admin key.
 
 ## When this is not the right skill
 
