@@ -51,7 +51,8 @@ describe("langChain open-trace TTL", () => {
 
     expect(sentTraceNames(fetchMock)).toEqual(["stale"]);
     const stale = jsonBody(fetchMock.mock.calls[0]).trace;
-    expect(stale).toMatchObject({ input: "left hanging", error: null });
+    expect(stale).toMatchObject({ input: "left hanging" });
+    expect(stale.error).toBeUndefined();
     expect(stale.status ?? null).toBeNull();
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("stale-1"));
 

@@ -1,3 +1,12 @@
+import {
+  type CanonicalMessage,
+  type FinishReason,
+  normalizeFinishReason,
+  normalizeMessages,
+  type NormalizeMessagesOptions,
+  normalizeToolDefinitions,
+  type ToolDefinition,
+} from "./messages";
 import { normalizeTokenUsage, type TokenUsage } from "./usage";
 
 type SpanData = {
@@ -17,13 +26,6 @@ const RESPONSE_SETTING_KEYS = [
   "text",
   "service_tier",
 ] as const;
-
-const HISTORY_ITEM_ROLES: Record<string, string> = {
-  function_call: "assistant",
-  reasoning: "assistant",
-  function_call_result: "tool",
-  function_call_output: "tool",
-};
 
 /**
  * A response object as a plain record. Live SDK objects that serialize
@@ -93,58 +95,56 @@ function isSameSystemMessage(message: unknown, instructions: string): boolean {
   return record.role === "system" && record.content === instructions;
 }
 
-function withHistoryRole(message: unknown): unknown {
-  if (!message || typeof message !== "object" || Array.isArray(message)) {
-    return message;
-  }
-  const record = message as Record<string, unknown>;
-  if (typeof record.role === "string" && record.role) return message;
-  const role =
-    typeof record.type === "string"
-      ? HISTORY_ITEM_ROLES[record.type]
-      : undefined;
-  if (!role) return message;
-  return { ...record, role };
-}
-
-function historyMessages(messages: unknown[]): unknown[] {
-  return messages.map(withHistoryRole);
-}
-
-function inputMessages(
+function rawInputMessages(
   input: unknown,
   response: Record<string, unknown> | undefined,
 ): unknown[] | undefined {
   const instructions = instructionsText(response?.instructions);
   const messages = Array.isArray(input) ? input : undefined;
-  if (!instructions) return messages ? historyMessages(messages) : undefined;
+  if (!instructions) {
+    if (messages) return messages;
+    if (typeof input === "string" && input) {
+      return [{ role: "user", content: input }];
+    }
+    return undefined;
+  }
   if (messages?.some((message) => isSameSystemMessage(message, instructions))) {
-    return historyMessages(messages);
+    return messages;
   }
   const system = { role: "system", content: instructions };
   if (!messages) {
     if (typeof input === "string" && input) {
-      return historyMessages([system, { role: "user", content: input }]);
+      return [system, { role: "user", content: input }];
     }
-    return historyMessages([system]);
+    return [system];
   }
-  return historyMessages([system, ...messages]);
+  return [system, ...messages];
 }
 
 function generationTools(
   data: SpanData,
   response: Record<string, unknown> | undefined,
-): unknown {
-  if (response && response.tools != null) return response.tools;
-  if (data["tools"] != null) return data["tools"];
-  return undefined;
+): ToolDefinition[] | undefined {
+  const raw =
+    response && response.tools != null
+      ? response.tools
+      : data["tools"] != null
+        ? data["tools"]
+        : undefined;
+  return normalizeToolDefinitions(raw);
 }
 
 function invocationParameters(
   data: SpanData,
   response: Record<string, unknown> | undefined,
-): unknown {
-  if (data["model_config"] != null) return data["model_config"];
+): Record<string, unknown> | undefined {
+  if (
+    data["model_config"] &&
+    typeof data["model_config"] === "object" &&
+    !Array.isArray(data["model_config"])
+  ) {
+    return data["model_config"] as Record<string, unknown>;
+  }
   if (!response) return undefined;
   const settings: Record<string, unknown> = {};
   for (const key of RESPONSE_SETTING_KEYS) {
@@ -154,7 +154,7 @@ function invocationParameters(
   return Object.keys(settings).length > 0 ? settings : undefined;
 }
 
-function outputMessages(
+function rawOutputItems(
   data: SpanData,
   response: Record<string, unknown> | undefined,
 ): unknown[] | undefined {
@@ -169,6 +169,60 @@ function outputMessages(
   return undefined;
 }
 
+function hasToolCalls(messages: CanonicalMessage[] | undefined): boolean {
+  if (!messages) return false;
+  return messages.some(
+    (msg) =>
+      msg.role === "assistant" &&
+      Array.isArray(msg.tool_calls) &&
+      msg.tool_calls.length > 0,
+  );
+}
+
+function resolveFinishReason(
+  data: SpanData,
+  response: Record<string, unknown> | undefined,
+  rawItems: unknown[] | undefined,
+  canonicalOutput: CanonicalMessage[] | undefined,
+): FinishReason | undefined {
+  const direct = normalizeFinishReason(
+    data["finish_reason"] ?? data["finishReason"],
+  );
+  if (direct) return direct;
+
+  if (Array.isArray(rawItems)) {
+    for (const item of rawItems) {
+      const record = asResponseRecord(item);
+      if (!record || !Array.isArray(record.choices)) continue;
+      for (const choice of record.choices) {
+        const choiceRecord = asResponseRecord(choice);
+        const reason = normalizeFinishReason(
+          choiceRecord?.finish_reason ?? choiceRecord?.finishReason,
+        );
+        if (reason) return reason;
+      }
+    }
+  }
+
+  if (response) {
+    const incompleteDetails = asResponseRecord(response.incomplete_details);
+    if (incompleteDetails?.reason) {
+      return normalizeFinishReason(incompleteDetails.reason);
+    }
+    const status =
+      typeof response.status === "string"
+        ? response.status.toLowerCase()
+        : undefined;
+    if (status === "failed") return "error";
+    if (status === "incomplete") return "length";
+    if (status === "completed") {
+      return hasToolCalls(canonicalOutput) ? "tool_calls" : "stop";
+    }
+  }
+
+  return undefined;
+}
+
 function usageFor(
   data: SpanData,
   response: Record<string, unknown> | undefined,
@@ -180,15 +234,17 @@ function usageFor(
 }
 
 export type GenerationFields = {
-  llmInputMessages?: unknown[];
-  llmInvocationParameters?: unknown;
-  llmTools?: unknown;
+  llmInputMessages?: CanonicalMessage[];
+  invocationParameters?: Record<string, unknown>;
+  tools?: ToolDefinition[];
+  finishReason?: FinishReason;
 };
 
 export type GenerationSnapshot = {
   response: Record<string, unknown> | undefined;
   fields: GenerationFields;
-  outputMessages?: unknown[];
+  rawOutputItems?: unknown[];
+  outputMessages?: CanonicalMessage[];
   usage?: TokenUsage;
 };
 
@@ -196,21 +252,49 @@ export type GenerationSnapshot = {
 export function generationSnapshot(
   data: SpanData,
   input: unknown,
+  normalizerOptions?: NormalizeMessagesOptions,
 ): GenerationSnapshot {
   const response = responseRecord(data);
-  const messages = inputMessages(input, response);
+  const rawInput = rawInputMessages(input, response);
+  const inputMessages = rawInput
+    ? normalizeMessages(rawInput, normalizerOptions)
+    : undefined;
   const parameters = invocationParameters(data, response);
   const tools = generationTools(data, response);
+  const rawOutput = rawOutputItems(data, response);
+  const outputNormalizerOptions: NormalizeMessagesOptions = {
+    ...normalizerOptions,
+    defaultRole: "assistant",
+  };
+  const canonicalOutput = rawOutput
+    ? normalizeMessages(rawOutput, outputNormalizerOptions)
+    : typeof response?.output_text === "string" && response.output_text
+      ? normalizeMessages(
+          [{ role: "assistant", content: response.output_text }],
+          outputNormalizerOptions,
+        )
+      : undefined;
+  const finishReason = resolveFinishReason(
+    data,
+    response,
+    rawOutput,
+    canonicalOutput,
+  );
   return {
     response,
     fields: {
-      ...(messages ? { llmInputMessages: messages } : {}),
-      ...(parameters !== undefined
-        ? { llmInvocationParameters: parameters }
+      ...(inputMessages && inputMessages.length > 0
+        ? { llmInputMessages: inputMessages }
         : {}),
-      ...(tools !== undefined ? { llmTools: tools } : {}),
+      ...(parameters !== undefined ? { invocationParameters: parameters } : {}),
+      ...(tools !== undefined ? { tools } : {}),
+      ...(finishReason !== undefined ? { finishReason } : {}),
     },
-    outputMessages: outputMessages(data, response),
+    rawOutputItems: rawOutput,
+    outputMessages:
+      canonicalOutput && canonicalOutput.length > 0
+        ? canonicalOutput
+        : undefined,
     usage: usageFor(data, response),
   };
 }

@@ -161,7 +161,6 @@ describe("vercelAI through real AI SDK", () => {
     const failure = {
       status: "ERROR",
       error: 'Model call ended with finishReason "error"',
-      output: "partial ",
     };
 
     function integrationFor(fetchMock: ReturnType<typeof ingestFetchMock>) {
@@ -198,8 +197,15 @@ describe("vercelAI through real AI SDK", () => {
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const trace = jsonBody(fetchMock.mock.calls[0]).trace;
       expect(trace).toMatchObject(failure);
+      expect(trace).not.toHaveProperty("output");
       expect(trace.spans).toHaveLength(1);
-      expect(trace.spans[0]).toMatchObject({ type: "generation", ...failure });
+      expect(trace.spans[0]).toMatchObject({
+        type: "generation",
+        finish_reason: "error",
+        llm_output_messages: [{ role: "assistant", content: "partial " }],
+        ...failure,
+      });
+      expect(trace.spans[0]).not.toHaveProperty("output");
     }
 
     it("is sent as failed with its partial output on AI SDK 7", async () => {
@@ -296,7 +302,10 @@ describe("vercelAI through real AI SDK", () => {
         .map((trace) => [
           trace.input,
           trace.output,
-          trace.spans.map((span: { output?: unknown }) => span.output),
+          trace.spans.map(
+            (span: { llm_output_messages?: Array<{ content?: unknown }> }) =>
+              span.llm_output_messages?.[0]?.content,
+          ),
         ])
         .sort();
     }
@@ -465,7 +474,10 @@ describe("vercelAI through real AI SDK", () => {
       expect(
         traces[0].spans
           .filter((span: { type: string }) => span.type === "generation")
-          .map((span: { output?: unknown }) => span.output)
+          .map(
+            (span: { llm_output_messages?: Array<{ content?: unknown }> }) =>
+              span.llm_output_messages?.[0]?.content,
+          )
           .sort(),
       ).toEqual(generations);
     }
@@ -549,7 +561,10 @@ describe("vercelAI through real AI SDK", () => {
         const traces = sentTraces(fetchMock);
         expect(traces).toHaveLength(1);
         expect(
-          traces[0].spans.map((span: { output?: unknown }) => span.output),
+          traces[0].spans.map(
+            (span: { llm_output_messages?: Array<{ content?: unknown }> }) =>
+              span.llm_output_messages?.[0]?.content,
+          ),
         ).toEqual(["first"]);
       });
     }

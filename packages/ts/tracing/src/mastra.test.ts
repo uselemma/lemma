@@ -109,13 +109,13 @@ describe("mastra / LemmaMastraExporter", () => {
         id: "gen_1",
         name: "model-generation",
         type: "generation",
-        input: messages,
-        output: { role: "assistant", content: "It arrives Friday." },
         model: "gpt-4o",
+        provider: "openai",
+        llm_input_messages: messages,
+        llm_output_messages: [
+          { role: "assistant", content: "It arrives Friday." },
+        ],
         attributes: {
-          "llm.provider": "openai",
-          "llm.input_messages.0.message.role": "system",
-          "llm.input_messages.1.message.role": "user",
           "mastra.span_type": "model_generation",
         },
       },
@@ -349,13 +349,12 @@ describe("mastra / LemmaMastraExporter", () => {
     const body = jsonBody(fetchMock.mock.calls[0]);
     expect(body.trace.input).toBe("secret");
     expect(body.trace.output).toBe("secret-out");
-    expect(body.trace.spans[0].input).toEqual([
+    expect(body.trace.spans[0].llm_input_messages).toEqual([
       { role: "user", content: "secret" },
     ]);
-    expect(body.trace.spans[0].output).toEqual({
-      role: "assistant",
-      content: "secret-out",
-    });
+    expect(body.trace.spans[0].llm_output_messages).toEqual([
+      { role: "assistant", content: "secret-out" },
+    ]);
     expect(body.trace.spans[0].model).toBe("gpt-4o");
   });
 
@@ -598,15 +597,14 @@ describe("mastra / LemmaMastraExporter", () => {
     expect(body.trace.input).toBe("where is my order?");
     expect(body.trace.spans[0]).toMatchObject({
       type: "generation",
-      input: { messages },
-      attributes: {
-        "llm.input_messages.0.message.role": "system",
-        "llm.input_messages.0.message.content": "You are helpful.",
-        "llm.input_messages.1.message.role": "user",
-        "llm.input_messages.1.message.content": "where is my order?",
-        "llm.output_messages.0.message.role": "assistant",
-        "llm.output_messages.0.message.content": "It arrives Friday.",
-      },
+      provider: "openai",
+      llm_input_messages: [
+        { role: "system", content: "You are helpful." },
+        { role: "user", content: "where is my order?" },
+      ],
+      llm_output_messages: [
+        { role: "assistant", content: "It arrives Friday." },
+      ],
     });
     // totalTokens alone is not enough — do not invent an input/output split.
     expect(body.trace.spans[0]).not.toHaveProperty("usage");
@@ -652,16 +650,14 @@ describe("mastra / LemmaMastraExporter", () => {
     const body = jsonBody(fetchMock.mock.calls[0]);
     expect(body.trace.spans[0]).toMatchObject({
       type: "generation",
+      provider: "openai",
       usage: {
         input_tokens: 10,
         output_tokens: 4,
         cache_read_input_tokens: 2,
       },
       attributes: {
-        "llm.provider": "openai",
         "lemma.sdk.integration": "mastra",
-        "gen_ai.usage.input_tokens": 10,
-        "gen_ai.usage.output_tokens": 4,
       },
     });
   });
@@ -1152,11 +1148,6 @@ describe("mastra / LemmaMastraExporter", () => {
     expect(jsonBody(fetchMock.mock.calls[0]).trace.spans[0]).toMatchObject({
       type: "generation",
       model: "gpt-4o-mini",
-      attributes: {
-        "llm.model_name": "gpt-4o-mini",
-        "gen_ai.request.model": "gpt-4o-mini",
-        "ai.model.id": "gpt-4o-mini",
-      },
     });
   });
 

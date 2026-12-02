@@ -1,5 +1,5 @@
 /**
- * Token usage for a generation span (TypeScript DX — camelCase).
+ * Token usage for a generation or embedding span (TypeScript DX — camelCase).
  *
  * Wire format uses snake_case (`input_tokens`, …). Omit fields the provider
  * did not supply; never invent zeros. Explicit zeros are emitted so Analytics
@@ -11,6 +11,8 @@ export type TokenUsage = {
   cacheReadInputTokens?: number;
   cacheCreationInputTokens?: number;
   reasoningOutputTokens?: number;
+  audioInputTokens?: number;
+  audioOutputTokens?: number;
 };
 
 /** Ingest JSON top-level `usage` object (snake_case). */
@@ -20,11 +22,15 @@ export type WireTokenUsage = {
   cache_read_input_tokens?: number;
   cache_creation_input_tokens?: number;
   reasoning_output_tokens?: number;
+  audio_input_tokens?: number;
+  audio_output_tokens?: number;
 };
 
-function asFiniteNumber(value: unknown): number | undefined {
-  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
-  return value;
+function asNonNegativeInt(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return undefined;
+  }
+  return Math.trunc(value);
 }
 
 function pickNumber(
@@ -32,7 +38,7 @@ function pickNumber(
   keys: string[],
 ): number | undefined {
   for (const key of keys) {
-    const value = asFiniteNumber(source[key]);
+    const value = asNonNegativeInt(source[key]);
     if (value !== undefined) return value;
   }
   return undefined;
@@ -167,6 +173,30 @@ export function normalizeTokenUsage(raw: unknown): TokenUsage | undefined {
     ]);
   }
 
+  let audioInputTokens = pickNumber(source, [
+    "audioInputTokens",
+    "audio_input_tokens",
+  ]);
+  if (audioInputTokens === undefined && promptDetails) {
+    audioInputTokens = pickNumber(promptDetails, [
+      "audio_tokens",
+      "audioTokens",
+      "audio",
+    ]);
+  }
+
+  let audioOutputTokens = pickNumber(source, [
+    "audioOutputTokens",
+    "audio_output_tokens",
+  ]);
+  if (audioOutputTokens === undefined && completionDetails) {
+    audioOutputTokens = pickNumber(completionDetails, [
+      "audio_tokens",
+      "audioTokens",
+      "audio",
+    ]);
+  }
+
   const usage: TokenUsage = {};
   if (inputTokens !== undefined) usage.inputTokens = inputTokens;
   if (outputTokens !== undefined) usage.outputTokens = outputTokens;
@@ -178,6 +208,12 @@ export function normalizeTokenUsage(raw: unknown): TokenUsage | undefined {
   }
   if (reasoningOutputTokens !== undefined) {
     usage.reasoningOutputTokens = reasoningOutputTokens;
+  }
+  if (audioInputTokens !== undefined) {
+    usage.audioInputTokens = audioInputTokens;
+  }
+  if (audioOutputTokens !== undefined) {
+    usage.audioOutputTokens = audioOutputTokens;
   }
 
   // totalTokens alone is not enough to populate input/output — omit rather
@@ -233,7 +269,6 @@ function spanHasUsage(span: {
 function stampSpanUsage(
   span: {
     usage?: WireTokenUsage;
-    attributes?: Record<string, unknown>;
   },
   usage: TokenUsage | undefined,
 ): boolean {
@@ -241,10 +276,6 @@ function stampSpanUsage(
   const wire = toWireTokenUsage(usage);
   if (!wire) return false;
   span.usage = wire;
-  span.attributes = {
-    ...span.attributes,
-    ...tokenUsageAttributes(usage),
-  };
   return true;
 }
 
@@ -303,34 +334,11 @@ export function toWireTokenUsage(
   if (usage.reasoningOutputTokens !== undefined) {
     wire.reasoning_output_tokens = usage.reasoningOutputTokens;
   }
+  if (usage.audioInputTokens !== undefined) {
+    wire.audio_input_tokens = usage.audioInputTokens;
+  }
+  if (usage.audioOutputTokens !== undefined) {
+    wire.audio_output_tokens = usage.audioOutputTokens;
+  }
   return Object.keys(wire).length > 0 ? wire : undefined;
-}
-
-/** Flatten TokenUsage into GenAI + OpenInference attribute keys. */
-export function tokenUsageAttributes(
-  usage: TokenUsage | undefined,
-): Record<string, number> {
-  if (!usage) return {};
-  const attributes: Record<string, number> = {};
-  if (usage.inputTokens !== undefined) {
-    attributes["gen_ai.usage.input_tokens"] = usage.inputTokens;
-    attributes["llm.token_count.prompt"] = usage.inputTokens;
-  }
-  if (usage.outputTokens !== undefined) {
-    attributes["gen_ai.usage.output_tokens"] = usage.outputTokens;
-    attributes["llm.token_count.completion"] = usage.outputTokens;
-  }
-  if (usage.cacheReadInputTokens !== undefined) {
-    attributes["gen_ai.usage.cache_read.input_tokens"] =
-      usage.cacheReadInputTokens;
-  }
-  if (usage.cacheCreationInputTokens !== undefined) {
-    attributes["gen_ai.usage.cache_creation.input_tokens"] =
-      usage.cacheCreationInputTokens;
-  }
-  if (usage.reasoningOutputTokens !== undefined) {
-    attributes["gen_ai.usage.reasoning.output_tokens"] =
-      usage.reasoningOutputTokens;
-  }
-  return attributes;
 }

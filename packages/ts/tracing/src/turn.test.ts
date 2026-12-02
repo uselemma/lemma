@@ -492,16 +492,14 @@ describe("cross-process turn journal", () => {
     expect(byId["gen-1"]).toMatchObject({
       input: "Say hi",
       output: "hello",
+      model: "gpt-4o",
+      provider: "openai",
+      prompt_template: "Say {x}",
+      prompt_template_version: "1",
+      input_mime_type: "text/plain",
     });
-    expect(byId["gen-1"]?.attributes).toMatchObject({
-      "llm.model_name": "gpt-4o-mini",
-      "llm.system": "openai",
-      "llm.prompt_template.template": "Say {x}",
-      "llm.prompt_template.version": "1",
-      "input.mime_type": "text/plain",
-    });
-    expect(byId["tool-1"]?.attributes).toMatchObject({
-      "lemma.tool.message": "Looking it up",
+    expect(byId["tool-1"]).toMatchObject({
+      user_facing_message: "Looking it up",
     });
   });
 });

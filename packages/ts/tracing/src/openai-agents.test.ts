@@ -105,14 +105,14 @@ describe("openAIAgents", () => {
         id: "span_generation_1",
         name: "openai-agents-generation",
         type: "generation",
-        input: [{ role: "user", content: "where is my order?" }],
-        output: "It arrives Friday.",
         model: "gpt-4o",
+        provider: "openai",
+        llm_input_messages: [{ role: "user", content: "where is my order?" }],
+        llm_output_messages: [
+          { role: "assistant", content: "It arrives Friday." },
+        ],
         duration_ms: 125,
         attributes: {
-          "llm.provider": "openai",
-          "llm.input_messages.0.message.role": "user",
-          "llm.input_messages.0.message.content": "where is my order?",
           "openai.agents.trace_id": "trace_openai_1",
           "openai.agents.span_id": "span_generation_1",
           "openai.agents.span_type": "generation",
@@ -196,11 +196,8 @@ describe("openAIAgents", () => {
     const [generationSpan, toolSpan] = body.trace.spans;
     expect(generationSpan).toMatchObject({
       id: "span_generation_late",
-      input: [{ role: "user", content: "push the repo" }],
-      attributes: {
-        "llm.input_messages.0.message.role": "user",
-        "llm.input_messages.0.message.content": "push the repo",
-      },
+      llm_input_messages: [{ role: "user", content: "push the repo" }],
+      llm_output_messages: [{ role: "assistant", content: "Pushed." }],
     });
     expect(
       JSON.parse(generationSpan.attributes["openai.agents.span_data"]),
@@ -291,6 +288,7 @@ describe("openAIAgents", () => {
     const body = jsonBody(fetchMock.mock.calls[0]);
     expect(body.trace.spans[0]).toMatchObject({
       type: "generation",
+      provider: "openai",
       usage: {
         input_tokens: 8,
         output_tokens: 2,
@@ -299,13 +297,7 @@ describe("openAIAgents", () => {
         reasoning_output_tokens: 2,
       },
       attributes: {
-        "llm.provider": "openai",
         "lemma.sdk.integration": "openai-agents",
-        "gen_ai.usage.input_tokens": 8,
-        "gen_ai.usage.output_tokens": 2,
-        "gen_ai.usage.cache_read.input_tokens": 3,
-        "gen_ai.usage.cache_creation.input_tokens": 1,
-        "gen_ai.usage.reasoning.output_tokens": 2,
       },
     });
   });
@@ -718,7 +710,7 @@ describe("openAIAgents", () => {
     expect(body.trace.spans[0]).toMatchObject({
       type: "generation",
       name: "openai-agents-response",
-      output: "Ships Friday.",
+      llm_output_messages: [{ role: "assistant", content: "Ships Friday." }],
     });
   });
 
@@ -1070,11 +1062,7 @@ describe("openAIAgents", () => {
     expect(jsonBody(fetchMock.mock.calls[0]).trace.spans[0]).toMatchObject({
       type: "generation",
       model: "o3-mini",
-      attributes: {
-        "llm.model_name": "o3-mini",
-        "gen_ai.request.model": "o3-mini",
-        "ai.model.id": "o3-mini",
-      },
+      provider: "openai",
     });
   });
 
@@ -1137,23 +1125,25 @@ describe("openAIAgents", () => {
     expect(recorded).toMatchObject({
       type: "generation",
       model: "gpt-4.1",
-      attributes: {
-        "llm.model_name": "gpt-4.1",
-        "gen_ai.request.model": "gpt-4.1",
-        "ai.model.id": "gpt-4.1",
-        "llm.input_messages.0.message.role": "system",
-        "llm.input_messages.0.message.content": "Answer briefly.",
-        "llm.input_messages.1.message.role": "user",
-        "llm.input_messages.1.message.content": "where is my order?",
-        "llm.output_messages.0.message.role": "assistant",
-        "llm.output_messages.0.message.type": "message",
-        "llm.tools": JSON.stringify(tools),
-        "llm.invocation_parameters": JSON.stringify({
-          temperature: 0.2,
-          top_p: 1,
-          max_output_tokens: 256,
-          tool_choice: "auto",
-        }),
+      provider: "openai",
+      llm_input_messages: [
+        { role: "system", content: "Answer briefly." },
+        { role: "user", content: "where is my order?" },
+      ],
+      llm_output_messages: [
+        { role: "assistant", content: "It arrives Friday." },
+      ],
+      tools: [
+        {
+          name: "lookup_order",
+          parameters: { type: "object" },
+        },
+      ],
+      invocation_parameters: {
+        temperature: 0.2,
+        top_p: 1,
+        max_output_tokens: 256,
+        tool_choice: "auto",
       },
     });
     expect(

@@ -68,7 +68,16 @@ describe("langChain root trace.output", () => {
     await h.flush();
     const body = jsonBody(fetchMock.mock.calls[0]);
     expect(body.trace.output).toBe("Your cortisol is elevated.");
-    expect(body.trace.spans[0].output).toEqual(bedrockReasoningBlocks);
+    expect(body.trace.spans[0].output).toBeUndefined();
+    expect(body.trace.spans[0].llm_output_messages).toEqual([
+      {
+        role: "assistant",
+        content: [
+          { type: "reasoning", text: "internal chain of thought" },
+          { type: "text", text: "Your cortisol is elevated." },
+        ],
+      },
+    ]);
   });
 
   it("flattens thinking / reasoning lists and dict fallbacks", async () => {

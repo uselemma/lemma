@@ -7,6 +7,7 @@ import {
   startCodingAgentTurn,
 } from "@uselemma/tracing";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { assertValidV1TracePayload } from "../../../test-support/trace-contract-validator.js";
 
 import { flushPendingTurns, startupNotice } from "./flush.js";
 import { writePendingTurn } from "./pending.js";
@@ -88,6 +89,10 @@ describe("OpenCode pending delivery", () => {
     expect(headers.get("authorization")).toBe("Bearer lemma_ci_scoped-secret");
     expect(headers.get("user-agent")).toMatch(
       /^@uselemma\/opencode\/\d+\.\d+\.\d+$/,
+    );
+    assertValidV1TracePayload(
+      JSON.parse(String(init?.body)),
+      "lemma-opencode",
     );
   });
 

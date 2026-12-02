@@ -28,25 +28,83 @@ import {
 import { reportDroppedTrace } from "./dropped-traces";
 import { readEnv } from "./env";
 import { describeError, failureMessage } from "./error-message";
-import { normalizeRelease } from "./release";
+import {
+  type CanonicalDocument,
+  type CanonicalMessage,
+  type CanonicalToolCall,
+  type ContentBlock,
+  type FinishReason,
+  type MessageContent,
+  normalizeDocuments,
+  normalizeFinishReason,
+  normalizeMessages,
+  normalizeToolDefinitions,
+  type ToolDefinition,
+} from "./messages";
+import {
+  applyBeforeSend,
+  applyPayloadCap,
+  applySpanContentDedup,
+  type DeduplicationSentinel,
+  STRUCTURAL_PAYLOAD_KEYS,
+  type TruncationSentinel,
+} from "./payload";
+import {
+  normalizeEnvironment,
+  normalizeRelease,
+  normalizeTags,
+} from "./release";
 import { stringifyTraceJson } from "./serialize";
 import { holdTraceForStream } from "./stream-result";
 import {
+  normalizeSingleLineTrimmed,
+  normalizeToolCallId,
+} from "./tool-call-id";
+import {
   attachResultUsage,
   normalizeTokenUsage,
-  tokenUsageAttributes,
   toWireTokenUsage,
   type TokenUsage,
   type WireTokenUsage,
 } from "./usage";
 import { SDK_USER_AGENT } from "./version";
 
+export { normalizeToolCallId } from "./tool-call-id";
 export type { OperationUsageResult, TokenUsage, WireTokenUsage } from "./usage";
 export {
   attachResultUsage,
   normalizeTokenUsage,
   toWireTokenUsage,
 } from "./usage";
+export type {
+  AssistantMessage,
+  CanonicalDocument,
+  CanonicalMessage,
+  CanonicalToolCall,
+  ContentBlock,
+  FinishReason,
+  ImageContentBlock,
+  InputRoleMessage,
+  MediaContentBlock,
+  MessageContent,
+  NormalizeMessagesOptions,
+  TextContentBlock,
+  ToolDefinition,
+  ToolResultMessage,
+} from "./messages";
+export {
+  normalizeDocuments,
+  normalizeFinishReason,
+  normalizeMessages,
+  normalizeToolDefinitions,
+} from "./messages";
+export {
+  DEDUP_MARKER_KEY,
+  STRUCTURAL_PAYLOAD_KEYS,
+  TRUNCATION_MARKER_KEY,
+  type DeduplicationSentinel,
+  type TruncationSentinel,
+} from "./payload";
 
 export type JsonValue =
   | string
@@ -55,6 +113,10 @@ export type JsonValue =
   | null
   | JsonValue[]
   | { [key: string]: JsonValue };
+
+export const TRACE_CONTRACT_SCHEMA_VERSION = 1 as const;
+
+export type BeforeSend = (payload: SdkTracePayload) => SdkTracePayload | null;
 
 export type LemmaClientOptions = {
   apiKey?: string;
@@ -76,6 +138,18 @@ export type LemmaClientOptions = {
   userAgent?: string;
   /** Deployed app version stamped on every ingest payload. */
   release?: string;
+  /** Deployment environment stamped on every ingest payload (e.g. `"production"`). */
+  environment?: string;
+  /** Flat filter tags stamped on every ingest payload. */
+  tags?: string[];
+  /** Send ingest payloads compressed with `Content-Encoding: gzip`. */
+  gzip?: boolean;
+  /** Hook to inspect, redact, or drop (by returning `null`) each trace payload before send. */
+  beforeSend?: BeforeSend;
+  /** Optional byte budget for each serialized trace payload; oversized content fields are replaced with truncation sentinels. */
+  maxPayloadBytes?: number;
+  /** Replace child span inputs byte-identical to their parent's input with deduplication sentinels. */
+  deduplicateSpanInputs?: boolean;
 };
 
 export type DebugSmokeTestResult = {
@@ -111,9 +185,13 @@ export type TraceOptions = {
   durationMs?: number;
   input?: unknown;
   output?: unknown;
+  status?: "OK" | "ERROR";
+  error?: unknown;
   metadata?: Record<string, unknown>;
   threadId?: string;
   userId?: string;
+  environment?: string;
+  tags?: string[];
   /** Wall-clock start for the root; defaults to construction time. */
   startedAt?: Date | string;
 };
@@ -127,7 +205,14 @@ export type TraceEndOptions = {
   endedAt?: Date | string;
 };
 
-export type SpanType = "span" | "generation" | "tool";
+export type SpanType =
+  | "generation"
+  | "tool"
+  | "retrieval"
+  | "embedding"
+  | "reranker"
+  | "guardrail"
+  | "span";
 
 export type SpanOptions = {
   id?: string;
@@ -146,46 +231,70 @@ export type SpanOptions = {
   durationMs?: number;
   status?: "OK" | "ERROR";
   error?: unknown;
-  model?: string;
-  toolName?: string;
   inputMimeType?: string;
   outputMimeType?: string;
+  // Generation / embedding / reranker fields
+  model?: string;
+  /** Canonical provider identifier (e.g. `"openai"`, `"anthropic"`, `"google"`). */
+  provider?: string;
+  invocationParameters?: unknown;
+  tools?: unknown;
+  llmInputMessages?: unknown[];
+  llmOutputMessages?: unknown[];
+  finishReason?: FinishReason | string;
+  timeToFirstTokenMs?: number;
+  promptTemplate?: string;
+  promptTemplateVariables?: unknown;
+  promptTemplateVersion?: string;
+  // Backward-compatible generation aliases (mapped to canonical v1 wire fields)
   llmModelName?: string;
   llmProvider?: string;
   llmSystem?: string;
   llmInvocationParameters?: unknown;
-  llmInputMessages?: unknown[];
-  llmOutputMessages?: unknown[];
   llmTools?: unknown;
   llmPromptTemplate?: string;
   llmPromptTemplateVariables?: unknown;
   llmPromptTemplateVersion?: string;
+  // Tool fields
+  toolName?: string;
+  toolCallId?: string;
   toolDescription?: string;
   toolParameters?: unknown;
+  /** Exact text this tool delivered to the end user. */
+  userFacingMessage?: string;
+  // Retrieval fields
+  retrievalDocuments?: unknown[];
+  // Embedding aliases
   embeddingModelName?: string;
   embeddingInvocationParameters?: unknown;
   embeddingEmbeddings?: unknown;
+  // Reranker fields
   rerankerModelName?: string;
   rerankerInputDocuments?: unknown[];
   rerankerOutputDocuments?: unknown[];
+  // Guardrail fields
+  guardrailTriggered?: boolean;
   /**
-   * Token usage for generations. CamelCase DX; converted to snake_case on the
-   * wire. Omit when the provider did not supply usage — do not invent zeros.
-   * Explicit zeros are emitted so Analytics can distinguish healthy zero from
-   * missing instrumentation.
+   * Token usage for generations and embeddings. CamelCase DX; converted to
+   * snake_case on the wire. Omit when the provider did not supply usage — do
+   * not invent zeros. Explicit zeros are emitted so Analytics can distinguish
+   * healthy zero from missing instrumentation.
    */
   usage?: TokenUsage;
 };
 
-export type GenerationOptions = Omit<SpanOptions, "type" | "toolName">;
+export type GenerationOptions = Omit<
+  SpanOptions,
+  "type" | "toolName" | "toolCallId"
+>;
 export type ToolOptions = Omit<SpanOptions, "type" | "model"> & {
   /** Exact text this tool delivered to the end user. */
   userFacingMessage?: string;
 };
-
-type NormalizedSpanOptions = SpanOptions & {
-  userFacingMessage?: string;
-};
+export type RetrievalOptions = Omit<SpanOptions, "type" | "toolName" | "toolCallId">;
+export type EmbeddingOptions = Omit<SpanOptions, "type" | "toolName" | "toolCallId">;
+export type RerankerOptions = Omit<SpanOptions, "type" | "toolName" | "toolCallId">;
+export type GuardrailOptions = Omit<SpanOptions, "type" | "toolName" | "toolCallId">;
 
 export type DetachedSpanOptions = Partial<SpanOptions> & { traceId?: string };
 export type DetachedGenerationOptions = Partial<GenerationOptions> & {
@@ -197,23 +306,48 @@ export type DetachedToolOptions = Partial<ToolOptions> & {
   parentSpanId?: string | null;
 };
 
-type SdkTraceSpanPayload = {
+export type SdkTraceSpanPayload = {
   id?: string;
   parent_id?: string | null;
   name: string;
   type: SpanType;
   input?: unknown;
   output?: unknown;
-  metadata?: Record<string, unknown>;
-  attributes?: Record<string, unknown>;
   started_at?: string;
-  ended_at?: string | null;
+  ended_at?: string;
   duration_ms?: number;
   status?: "OK" | "ERROR";
-  error?: string | null;
+  error?: string;
+  input_mime_type?: string;
+  output_mime_type?: string;
+  metadata?: Record<string, unknown>;
+  attributes?: Record<string, unknown>;
+  // Generation / embedding / reranker
   model?: string;
-  tool_name?: string;
+  provider?: string;
+  invocation_parameters?: Record<string, unknown>;
+  tools?: ToolDefinition[];
+  llm_input_messages?: CanonicalMessage[];
+  llm_output_messages?: CanonicalMessage[];
   usage?: WireTokenUsage;
+  finish_reason?: FinishReason;
+  time_to_first_token_ms?: number;
+  prompt_template?: string;
+  prompt_template_variables?: Record<string, unknown>;
+  prompt_template_version?: string;
+  // Tool
+  tool_name?: string;
+  tool_call_id?: string;
+  tool_description?: string;
+  tool_parameters?: Record<string, unknown>;
+  user_facing_message?: string;
+  // Retrieval
+  retrieval_documents?: CanonicalDocument[];
+  // Reranker
+  reranker_input_documents?: CanonicalDocument[];
+  reranker_output_documents?: CanonicalDocument[];
+  // Guardrail
+  guardrail_triggered?: boolean;
 };
 
 /** Lemma SDK provenance — lets Analytics attribute coverage gaps. */
@@ -229,22 +363,25 @@ const SDK_LANGUAGE = "typescript" as const;
 const SDK_INTEGRATION_ATTR = "lemma.sdk.integration";
 const SDK_LANGUAGE_ATTR = "lemma.sdk.language";
 
-type SdkTracePayload = {
+export type SdkTracePayload = {
+  schema_version: typeof TRACE_CONTRACT_SCHEMA_VERSION;
   project_id: string;
   trace: {
     id?: string;
     name: string;
     input?: unknown;
     output?: unknown;
-    metadata?: Record<string, unknown>;
+    status?: "OK" | "ERROR";
+    error?: string;
     thread_id?: string;
     user_id?: string;
     release?: string;
+    environment?: string;
+    tags?: string[];
     started_at: string;
-    ended_at?: string | null;
+    ended_at?: string;
     duration_ms?: number;
-    status?: "OK" | "ERROR";
-    error?: string | null;
+    metadata?: Record<string, unknown>;
     spans: SdkTraceSpanPayload[];
   };
 };
@@ -263,9 +400,31 @@ type DebugSpanSummary = {
   hasError: boolean;
 };
 
+const FINISH_REASON_ERROR_MESSAGE =
+  'Model call ended with finishReason "error"';
+
 function required(value: string | undefined, envName: string): string {
   if (value?.trim()) return value.trim();
   throw new Error(`@uselemma/tracing: Missing ${envName}`);
+}
+
+function nonBlankString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  return value.trim().length > 0 ? value : undefined;
+}
+
+function nonNegativeNumber(value: unknown): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+    return undefined;
+  }
+  return value;
+}
+
+function asPlainObject(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  return value as Record<string, unknown>;
 }
 
 function iso(
@@ -306,207 +465,290 @@ function summarizeSpanForDebug(
       status: span.status,
       durationMs: span.duration_ms,
       model: span.model,
-      hasInput: span.input !== undefined,
-      hasOutput: span.output !== undefined,
+      hasInput: span.input !== undefined || span.llm_input_messages !== undefined,
+      hasOutput:
+        span.output !== undefined || span.llm_output_messages !== undefined,
       hasError: Boolean(span.error),
     }).filter(([, value]) => value !== undefined),
   ) as DebugSpanSummary;
 }
 
-function serializeAttribute(value: unknown): unknown {
-  if (value == null) return value;
-  if (
-    typeof value === "string" ||
-    typeof value === "number" ||
-    typeof value === "boolean"
-  )
-    return value;
-  return stringifyTraceJson(value);
-}
-
-function addDefined(
-  attributes: Record<string, unknown>,
-  key: string,
-  value: unknown,
-) {
-  if (value !== undefined) attributes[key] = value;
-}
-
-function flattenMessage(
-  attributes: Record<string, unknown>,
-  prefix: string,
-  message: unknown,
-) {
-  if (message && typeof message === "object" && !Array.isArray(message)) {
-    for (const [key, value] of Object.entries(
-      message as Record<string, unknown>,
-    )) {
-      addDefined(
-        attributes,
-        `${prefix}.message.${key}`,
-        serializeAttribute(value),
-      );
-    }
-    return;
-  }
-  addDefined(
-    attributes,
-    `${prefix}.message.content`,
-    serializeAttribute(message),
-  );
-}
-
-function flattenDocument(
-  attributes: Record<string, unknown>,
-  prefix: string,
-  document: unknown,
-) {
-  if (document && typeof document === "object" && !Array.isArray(document)) {
-    for (const [key, value] of Object.entries(
-      document as Record<string, unknown>,
-    )) {
-      addDefined(
-        attributes,
-        `${prefix}.document.${key}`,
-        serializeAttribute(value),
-      );
-    }
-    return;
-  }
-  addDefined(
-    attributes,
-    `${prefix}.document.content`,
-    serializeAttribute(document),
-  );
-}
-
-function resolveUsage(options: NormalizedSpanOptions): TokenUsage | undefined {
+function resolveUsage(options: SpanOptions): TokenUsage | undefined {
   return normalizeTokenUsage(options.usage);
 }
 
-function contractAttributes(
-  options: NormalizedSpanOptions,
-): Record<string, unknown> {
-  const attributes: Record<string, unknown> = {};
-  addDefined(attributes, "input.mime_type", options.inputMimeType);
-  addDefined(attributes, "output.mime_type", options.outputMimeType);
-  const modelIdentity = options.llmModelName ?? options.model;
-  addDefined(attributes, "llm.model_name", modelIdentity);
-  addDefined(attributes, "gen_ai.request.model", modelIdentity);
-  addDefined(attributes, "ai.model.id", modelIdentity);
-  addDefined(attributes, "llm.provider", options.llmProvider);
-  // llm.system from explicit llmSystem; gen_ai.system from llmSystem or llmProvider.
-  addDefined(attributes, "llm.system", options.llmSystem);
-  addDefined(
-    attributes,
-    "gen_ai.system",
-    options.llmSystem ?? options.llmProvider,
-  );
-  Object.assign(attributes, tokenUsageAttributes(resolveUsage(options)));
-  addDefined(
-    attributes,
-    "llm.invocation_parameters",
-    serializeAttribute(options.llmInvocationParameters),
-  );
-  addDefined(attributes, "llm.tools", serializeAttribute(options.llmTools));
-  addDefined(
-    attributes,
-    "llm.prompt_template.template",
-    options.llmPromptTemplate,
-  );
-  addDefined(
-    attributes,
-    "llm.prompt_template.variables",
-    serializeAttribute(options.llmPromptTemplateVariables),
-  );
-  addDefined(
-    attributes,
-    "llm.prompt_template.version",
-    options.llmPromptTemplateVersion,
-  );
-  addDefined(attributes, "tool.description", options.toolDescription);
-  addDefined(
-    attributes,
-    "tool.parameters",
-    serializeAttribute(options.toolParameters),
-  );
-  if (options.userFacingMessage !== undefined) {
-    attributes["lemma.tool.kind"] = "user_message";
-    attributes["lemma.tool.message"] = options.userFacingMessage;
-  }
-  addDefined(attributes, "embedding.model_name", options.embeddingModelName);
-  addDefined(
-    attributes,
-    "embedding.invocation_parameters",
-    serializeAttribute(options.embeddingInvocationParameters),
-  );
-  addDefined(
-    attributes,
-    "embedding.embeddings",
-    serializeAttribute(options.embeddingEmbeddings),
-  );
-  addDefined(attributes, "reranker.model_name", options.rerankerModelName);
-
-  options.llmInputMessages?.forEach((message, index) => {
-    flattenMessage(attributes, `llm.input_messages.${index}`, message);
-  });
-  options.llmOutputMessages?.forEach((message, index) => {
-    flattenMessage(attributes, `llm.output_messages.${index}`, message);
-  });
-  options.rerankerInputDocuments?.forEach((document, index) => {
-    flattenDocument(attributes, `reranker.input_documents.${index}`, document);
-  });
-  options.rerankerOutputDocuments?.forEach((document, index) => {
-    flattenDocument(attributes, `reranker.output_documents.${index}`, document);
-  });
-
-  return attributes;
-}
-
 function spanAttributes(
-  options: NormalizedSpanOptions,
-): Record<string, unknown> | undefined {
+  options: SpanOptions,
+): Record<string, unknown> {
   const callerAttributes = options.attributes ?? {};
   const integration =
-    typeof callerAttributes[SDK_INTEGRATION_ATTR] === "string"
+    typeof callerAttributes[SDK_INTEGRATION_ATTR] === "string" &&
+    callerAttributes[SDK_INTEGRATION_ATTR].trim()
       ? callerAttributes[SDK_INTEGRATION_ATTR]
       : ("manual" as SdkIntegration);
-  const attributes = {
+  return {
     ...callerAttributes,
-    ...contractAttributes(options),
     [SDK_LANGUAGE_ATTR]: SDK_LANGUAGE,
     [SDK_INTEGRATION_ATTR]: integration,
   };
-  return Object.keys(attributes).length > 0 ? attributes : undefined;
+}
+
+function isSameJson(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  return stringifyTraceJson(a) === stringifyTraceJson(b);
+}
+
+function isRedundantGenerationInput(
+  rawInput: unknown,
+  rawMessages: unknown[] | undefined,
+  canonicalMessages: CanonicalMessage[] | undefined,
+): boolean {
+  if (rawInput === undefined) return true;
+  if (!canonicalMessages) return false;
+  if (isSameJson(rawInput, rawMessages) || isSameJson(rawInput, canonicalMessages)) {
+    return true;
+  }
+  if (
+    canonicalMessages.length === 1 &&
+    canonicalMessages[0]!.role === "user" &&
+    typeof canonicalMessages[0]!.content === "string" &&
+    rawInput === canonicalMessages[0]!.content
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isRedundantGenerationOutput(
+  rawOutput: unknown,
+  rawMessages: unknown[] | undefined,
+  canonicalMessages: CanonicalMessage[] | undefined,
+): boolean {
+  if (rawOutput === undefined) return true;
+  if (!canonicalMessages) return false;
+  if (
+    isSameJson(rawOutput, rawMessages) ||
+    isSameJson(rawOutput, canonicalMessages)
+  ) {
+    return true;
+  }
+  if (
+    canonicalMessages.length === 1 &&
+    canonicalMessages[0]!.role === "assistant" &&
+    !canonicalMessages[0]!.tool_calls?.length &&
+    typeof canonicalMessages[0]!.content === "string" &&
+    rawOutput === canonicalMessages[0]!.content
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function normalizeSpan(
-  options: NormalizedSpanOptions,
+  options: SpanOptions,
   fallbackType: SpanType,
 ): SdkTraceSpanPayload {
+  const type: SpanType = options.type ?? fallbackType;
   const startedAt =
     options.startedAt === undefined ? new Date() : options.startedAt;
   const endedAt = options.endedAt === undefined ? new Date() : options.endedAt;
-  const error = failureMessage(options.error);
-  const usage = toWireTokenUsage(resolveUsage(options));
-  return {
-    id: options.id,
-    parent_id: options.parentId ?? options.parentSpanId,
-    name: options.name,
-    type: options.type ?? fallbackType,
-    input: options.input,
-    output: options.output,
-    metadata: options.metadata,
+
+  const finishReason =
+    type === "generation"
+      ? normalizeFinishReason(options.finishReason)
+      : undefined;
+
+  const rawError = failureMessage(options.error) ?? undefined;
+  const error =
+    rawError ??
+    (finishReason === "error" ? FINISH_REASON_ERROR_MESSAGE : undefined);
+  const status: "OK" | "ERROR" | undefined = error
+    ? "ERROR"
+    : options.status === "OK" || options.status === "ERROR"
+      ? options.status
+      : undefined;
+  const isError = status === "ERROR" || error !== undefined;
+
+  const span: SdkTraceSpanPayload = {
+    name: nonBlankString(options.name) ?? type,
+    type,
     attributes: spanAttributes(options),
-    ...(startedAt === null ? {} : { started_at: iso(startedAt)! }),
-    ...(endedAt === null ? {} : { ended_at: iso(endedAt)! }),
-    duration_ms: options.durationMs,
-    status: options.status ?? (error ? "ERROR" : undefined),
-    error,
-    model: options.model,
-    tool_name: options.toolName,
-    ...(usage ? { usage } : {}),
   };
+
+  const id = nonBlankString(options.id);
+  if (id !== undefined) span.id = id;
+
+  const rawParentId =
+    options.parentId !== undefined ? options.parentId : options.parentSpanId;
+  if (rawParentId === null) {
+    span.parent_id = null;
+  } else {
+    const parentId = nonBlankString(rawParentId);
+    if (parentId !== undefined) span.parent_id = parentId;
+  }
+
+  if (startedAt !== null && startedAt !== undefined) {
+    const startedIso = iso(startedAt);
+    if (startedIso) span.started_at = startedIso;
+  }
+  if (endedAt !== null && endedAt !== undefined) {
+    const endedIso = iso(endedAt);
+    if (endedIso) span.ended_at = endedIso;
+  }
+
+  const durationMs = nonNegativeNumber(options.durationMs);
+  if (durationMs !== undefined) span.duration_ms = durationMs;
+
+  if (status !== undefined) span.status = status;
+  if (error !== undefined) span.error = error;
+
+  const inputMimeType = normalizeSingleLineTrimmed(options.inputMimeType);
+  if (inputMimeType !== undefined) span.input_mime_type = inputMimeType;
+  const outputMimeType = normalizeSingleLineTrimmed(options.outputMimeType);
+  if (outputMimeType !== undefined) span.output_mime_type = outputMimeType;
+
+  const metadata = asPlainObject(options.metadata);
+  if (metadata !== undefined) span.metadata = metadata;
+
+  const provider = normalizeSingleLineTrimmed(
+    options.provider ?? options.llmProvider ?? options.llmSystem,
+  );
+  const usage = toWireTokenUsage(resolveUsage(options));
+
+  if (type === "generation") {
+    const model = nonBlankString(options.model ?? options.llmModelName);
+    if (model !== undefined) span.model = model;
+    if (provider !== undefined) span.provider = provider;
+
+    const invocationParameters = asPlainObject(
+      options.invocationParameters ?? options.llmInvocationParameters,
+    );
+    if (invocationParameters !== undefined) {
+      span.invocation_parameters = invocationParameters;
+    }
+
+    const tools = normalizeToolDefinitions(options.tools ?? options.llmTools);
+    if (tools !== undefined) span.tools = tools;
+
+    const llmInputMessages = Array.isArray(options.llmInputMessages)
+      ? normalizeMessages(options.llmInputMessages)
+      : undefined;
+    if (llmInputMessages !== undefined) {
+      span.llm_input_messages = llmInputMessages;
+    }
+
+    const llmOutputMessages = Array.isArray(options.llmOutputMessages)
+      ? normalizeMessages(options.llmOutputMessages, {
+          defaultRole: "assistant",
+        })
+      : undefined;
+    if (llmOutputMessages !== undefined) {
+      span.llm_output_messages = llmOutputMessages;
+    }
+
+    if (usage !== undefined) span.usage = usage;
+    if (finishReason !== undefined) span.finish_reason = finishReason;
+
+    const ttft = nonNegativeNumber(options.timeToFirstTokenMs);
+    if (ttft !== undefined) span.time_to_first_token_ms = ttft;
+
+    const promptTemplate = options.promptTemplate ?? options.llmPromptTemplate;
+    if (typeof promptTemplate === "string") {
+      span.prompt_template = promptTemplate;
+    }
+
+    const promptTemplateVariables = asPlainObject(
+      options.promptTemplateVariables ?? options.llmPromptTemplateVariables,
+    );
+    if (promptTemplateVariables !== undefined) {
+      span.prompt_template_variables = promptTemplateVariables;
+    }
+
+    const promptTemplateVersion = normalizeSingleLineTrimmed(
+      options.promptTemplateVersion ?? options.llmPromptTemplateVersion,
+    );
+    if (promptTemplateVersion !== undefined) {
+      span.prompt_template_version = promptTemplateVersion;
+    }
+
+    if (
+      !isRedundantGenerationInput(
+        options.input,
+        options.llmInputMessages,
+        llmInputMessages,
+      )
+    ) {
+      span.input = options.input;
+    }
+    if (
+      !isError &&
+      !isRedundantGenerationOutput(
+        options.output,
+        options.llmOutputMessages,
+        llmOutputMessages,
+      )
+    ) {
+      span.output = options.output;
+    }
+  } else {
+    if (options.input !== undefined) span.input = options.input;
+    if (!isError && options.output !== undefined) span.output = options.output;
+
+    if (type === "tool") {
+      const toolName = normalizeSingleLineTrimmed(options.toolName);
+      if (toolName !== undefined) span.tool_name = toolName;
+      const toolCallId = normalizeToolCallId(options.toolCallId);
+      if (toolCallId !== undefined) span.tool_call_id = toolCallId;
+      if (typeof options.toolDescription === "string") {
+        span.tool_description = options.toolDescription;
+      }
+      const toolParameters = asPlainObject(options.toolParameters);
+      if (toolParameters !== undefined) span.tool_parameters = toolParameters;
+      if (typeof options.userFacingMessage === "string") {
+        span.user_facing_message = options.userFacingMessage;
+      }
+    } else if (type === "retrieval") {
+      const docs = normalizeDocuments(options.retrievalDocuments);
+      if (docs !== undefined) span.retrieval_documents = docs;
+    } else if (type === "embedding") {
+      const model = nonBlankString(options.model ?? options.embeddingModelName);
+      if (model !== undefined) span.model = model;
+      if (provider !== undefined) span.provider = provider;
+      const invocationParameters = asPlainObject(
+        options.invocationParameters ?? options.embeddingInvocationParameters,
+      );
+      if (invocationParameters !== undefined) {
+        span.invocation_parameters = invocationParameters;
+      }
+      if (usage !== undefined) span.usage = usage;
+    } else if (type === "reranker") {
+      const model = nonBlankString(options.model ?? options.rerankerModelName);
+      if (model !== undefined) span.model = model;
+      if (provider !== undefined) span.provider = provider;
+      const inputDocs = normalizeDocuments(options.rerankerInputDocuments);
+      if (inputDocs !== undefined) span.reranker_input_documents = inputDocs;
+      const outputDocs = normalizeDocuments(options.rerankerOutputDocuments);
+      if (outputDocs !== undefined) span.reranker_output_documents = outputDocs;
+    } else if (type === "guardrail") {
+      if (typeof options.guardrailTriggered === "boolean") {
+        span.guardrail_triggered = options.guardrailTriggered;
+      }
+    }
+  }
+
+  return span;
+}
+
+/** Replace all own enumerable properties of `target` with `source`. */
+function replaceSpanPayload(
+  target: SdkTraceSpanPayload,
+  source: SdkTraceSpanPayload,
+) {
+  for (const key of Object.keys(target)) {
+    delete (target as Record<string, unknown>)[key];
+  }
+  Object.assign(target, source);
 }
 
 /** JSON for a built payload, which is a plain object and always serializes. */
@@ -514,6 +756,19 @@ function payloadBody(payload: SdkTracePayload): string {
   const body = stringifyTraceJson(payload);
   if (body === undefined) throw new Error("trace payload is empty");
   return body;
+}
+
+async function gzipString(body: string): Promise<Uint8Array> {
+  const bytes = new TextEncoder().encode(body);
+  if (typeof CompressionStream === "undefined") {
+    throw new Error(
+      "@uselemma/tracing: gzip compression requires CompressionStream support in this runtime",
+    );
+  }
+  const stream = new Blob([bytes])
+    .stream()
+    .pipeThrough(new CompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
 }
 
 function warnNoop(message: string) {
@@ -546,7 +801,7 @@ export class SpanHandle {
 
   constructor(
     private readonly trace: TraceContext,
-    private readonly options: NormalizedSpanOptions,
+    private readonly options: SpanOptions,
     payload?: SdkTraceSpanPayload,
     private ended = false,
   ) {
@@ -565,22 +820,35 @@ export class SpanHandle {
   end(options: Omit<SpanOptions, "id" | "name" | "type" | "startedAt"> = {}) {
     if (this.ended) return;
     this.ended = true;
-    Object.assign(
-      this.payload,
-      normalizeSpan(
-        {
-          ...this.options,
-          ...options,
-          id: this.id,
-          startedAt: this.options.startedAt,
-          endedAt: options.endedAt ?? new Date(),
-          // Keep a start-time model when end() omits it or would overwrite
-          // with undefined. Fill in from the response only when unset.
-          model: this.options.model ?? options.model,
-        },
-        this.options.type ?? "span",
-      ),
+    const next = normalizeSpan(
+      {
+        ...this.options,
+        ...options,
+        id: this.id,
+        startedAt: this.options.startedAt,
+        endedAt: options.endedAt ?? new Date(),
+        // Keep a start-time model when end() omits it or would overwrite
+        // with undefined. Fill in from the response only when unset.
+        model: this.options.model ?? options.model,
+        // Keep a start-time provider when end() omits or blanks it.
+        provider:
+          normalizeSingleLineTrimmed(
+            options.provider ?? options.llmProvider ?? options.llmSystem,
+          ) ??
+          normalizeSingleLineTrimmed(
+            this.options.provider ??
+              this.options.llmProvider ??
+              this.options.llmSystem,
+          ),
+        // Keep a start-time toolCallId when end() omits or blanks it; fill in
+        // at end when unset (e.g. OpenAI Agents recovering call_id on span end).
+        toolCallId:
+          normalizeToolCallId(this.options.toolCallId) ??
+          normalizeToolCallId(options.toolCallId),
+      },
+      this.options.type ?? "span",
     );
+    replaceSpanPayload(this.payload, next);
     this.trace.spanEnded(this.payload);
     this.trace.changed();
   }
@@ -604,14 +872,16 @@ export class SpanHandle {
   /**
    * Fill input or output after end() when a child model call finishes later.
    * Input is written only while this span still has none. Output is replaced
-   * when the span did not carry its own output.
+   * when the span did not carry its own output and did not fail.
    */
   fillContainerIo(input: unknown, output: unknown, ownOutput: boolean) {
     if (!this.ended) return;
     if (this.payload.input === undefined && input !== undefined) {
       this.payload.input = input;
     }
-    if (!ownOutput && output !== undefined) {
+    const isError =
+      this.payload.status === "ERROR" || this.payload.error !== undefined;
+    if (!ownOutput && !isError && output !== undefined) {
       this.payload.output = output;
     }
     this.trace.changed();
@@ -673,6 +943,66 @@ export class SpanHandle {
     });
   }
 
+  startRetrieval(name: string): SpanHandle;
+  startRetrieval(
+    options: Omit<RetrievalOptions, "endedAt" | "type">,
+  ): SpanHandle;
+  startRetrieval(
+    options: string | Omit<RetrievalOptions, "endedAt" | "type">,
+  ): SpanHandle {
+    const retrievalOptions =
+      typeof options === "string" ? { name: options } : options;
+    return this.trace.startRetrieval({
+      ...retrievalOptions,
+      parentId: retrievalOptions.parentId ?? this.id,
+    });
+  }
+
+  startEmbedding(name: string): SpanHandle;
+  startEmbedding(
+    options: Omit<EmbeddingOptions, "endedAt" | "type">,
+  ): SpanHandle;
+  startEmbedding(
+    options: string | Omit<EmbeddingOptions, "endedAt" | "type">,
+  ): SpanHandle {
+    const embeddingOptions =
+      typeof options === "string" ? { name: options } : options;
+    return this.trace.startEmbedding({
+      ...embeddingOptions,
+      parentId: embeddingOptions.parentId ?? this.id,
+    });
+  }
+
+  startReranker(name: string): SpanHandle;
+  startReranker(
+    options: Omit<RerankerOptions, "endedAt" | "type">,
+  ): SpanHandle;
+  startReranker(
+    options: string | Omit<RerankerOptions, "endedAt" | "type">,
+  ): SpanHandle {
+    const rerankerOptions =
+      typeof options === "string" ? { name: options } : options;
+    return this.trace.startReranker({
+      ...rerankerOptions,
+      parentId: rerankerOptions.parentId ?? this.id,
+    });
+  }
+
+  startGuardrail(name: string): SpanHandle;
+  startGuardrail(
+    options: Omit<GuardrailOptions, "endedAt" | "type">,
+  ): SpanHandle;
+  startGuardrail(
+    options: string | Omit<GuardrailOptions, "endedAt" | "type">,
+  ): SpanHandle {
+    const guardrailOptions =
+      typeof options === "string" ? { name: options } : options;
+    return this.trace.startGuardrail({
+      ...guardrailOptions,
+      parentId: guardrailOptions.parentId ?? this.id,
+    });
+  }
+
   recordSpan(name: string): SpanHandle;
   recordSpan(options: SpanOptions): SpanHandle;
   recordSpan(options: string | SpanOptions): SpanHandle {
@@ -699,6 +1029,42 @@ export class SpanHandle {
     this.trace.recordTool({
       ...toolOptions,
       parentId: toolOptions.parentId ?? this.id,
+    });
+  }
+
+  recordRetrieval(options: string | RetrievalOptions) {
+    const retrievalOptions =
+      typeof options === "string" ? { name: options } : options;
+    this.trace.recordRetrieval({
+      ...retrievalOptions,
+      parentId: retrievalOptions.parentId ?? this.id,
+    });
+  }
+
+  recordEmbedding(options: string | EmbeddingOptions) {
+    const embeddingOptions =
+      typeof options === "string" ? { name: options } : options;
+    this.trace.recordEmbedding({
+      ...embeddingOptions,
+      parentId: embeddingOptions.parentId ?? this.id,
+    });
+  }
+
+  recordReranker(options: string | RerankerOptions) {
+    const rerankerOptions =
+      typeof options === "string" ? { name: options } : options;
+    this.trace.recordReranker({
+      ...rerankerOptions,
+      parentId: rerankerOptions.parentId ?? this.id,
+    });
+  }
+
+  recordGuardrail(options: string | GuardrailOptions) {
+    const guardrailOptions =
+      typeof options === "string" ? { name: options } : options;
+    this.trace.recordGuardrail({
+      ...guardrailOptions,
+      parentId: guardrailOptions.parentId ?? this.id,
     });
   }
 
@@ -744,6 +1110,22 @@ export class NoopSpanHandle {
     return this;
   }
 
+  startRetrieval(): NoopSpanHandle {
+    return this;
+  }
+
+  startEmbedding(): NoopSpanHandle {
+    return this;
+  }
+
+  startReranker(): NoopSpanHandle {
+    return this;
+  }
+
+  startGuardrail(): NoopSpanHandle {
+    return this;
+  }
+
   recordSpan(): NoopSpanHandle {
     return this;
   }
@@ -751,6 +1133,14 @@ export class NoopSpanHandle {
   recordGeneration() {}
 
   recordTool() {}
+
+  recordRetrieval() {}
+
+  recordEmbedding() {}
+
+  recordReranker() {}
+
+  recordGuardrail() {}
 
   span(): NoopSpanHandle {
     return this;
@@ -766,7 +1156,8 @@ export class TraceContext {
   private readonly spanHandles = new Map<string, SpanHandle>();
   /** Boxed, so an output set to undefined still counts as set. */
   private rootOutput: { value: unknown } | undefined;
-  private traceError: string | null = null;
+  private traceError: string | undefined;
+  private traceStatus: "OK" | "ERROR" | undefined;
   /** Set by {@link markPayloadFinal}; cleared by the first change after it. */
   private sent = false;
   readonly id: string;
@@ -780,6 +1171,8 @@ export class TraceContext {
     this.id = this.options.id;
     this.rootOutput =
       options.output === undefined ? undefined : { value: options.output };
+    this.traceError = failureMessage(options.error) ?? undefined;
+    this.traceStatus = options.status;
   }
 
   input(value: unknown) {
@@ -811,13 +1204,23 @@ export class TraceContext {
     this.changed();
   }
 
+  environment(value: string | undefined) {
+    this.options.environment = value;
+    this.changed();
+  }
+
+  tags(value: string[] | undefined) {
+    this.options.tags = value;
+    this.changed();
+  }
+
   duration(durationMs: number) {
     this.options.durationMs = durationMs;
     this.changed();
   }
 
   fail(error: unknown) {
-    this.traceError = failureMessage(error);
+    this.traceError = failureMessage(error) ?? undefined;
     this.changed();
   }
 
@@ -937,6 +1340,54 @@ export class TraceContext {
     this.changed();
   }
 
+  recordRetrieval(options: string | RetrievalOptions) {
+    const retrievalOptions =
+      typeof options === "string" ? { name: options } : options;
+    const span = normalizeSpan(
+      { ...retrievalOptions, type: "retrieval" },
+      "retrieval",
+    );
+    this.spans.push(span);
+    this.debugSpan("span recorded", span);
+    this.changed();
+  }
+
+  recordEmbedding(options: string | EmbeddingOptions) {
+    const embeddingOptions =
+      typeof options === "string" ? { name: options } : options;
+    const span = normalizeSpan(
+      { ...embeddingOptions, type: "embedding" },
+      "embedding",
+    );
+    this.spans.push(span);
+    this.debugSpan("span recorded", span);
+    this.changed();
+  }
+
+  recordReranker(options: string | RerankerOptions) {
+    const rerankerOptions =
+      typeof options === "string" ? { name: options } : options;
+    const span = normalizeSpan(
+      { ...rerankerOptions, type: "reranker" },
+      "reranker",
+    );
+    this.spans.push(span);
+    this.debugSpan("span recorded", span);
+    this.changed();
+  }
+
+  recordGuardrail(options: string | GuardrailOptions) {
+    const guardrailOptions =
+      typeof options === "string" ? { name: options } : options;
+    const span = normalizeSpan(
+      { ...guardrailOptions, type: "guardrail" },
+      "guardrail",
+    );
+    this.spans.push(span);
+    this.debugSpan("span recorded", span);
+    this.changed();
+  }
+
   startSpan(name: string): SpanHandle;
   startSpan(options: Omit<SpanOptions, "endedAt">): SpanHandle;
   startSpan(options: string | Omit<SpanOptions, "endedAt">): SpanHandle {
@@ -962,6 +1413,30 @@ export class TraceContext {
       id: options.id ?? crypto.randomUUID(),
       startedAt: options.startedAt ?? new Date(),
     });
+  }
+
+  startRetrieval(
+    options: Omit<RetrievalOptions, "endedAt" | "type">,
+  ): SpanHandle {
+    return this.startSpan({ ...options, type: "retrieval" });
+  }
+
+  startEmbedding(
+    options: Omit<EmbeddingOptions, "endedAt" | "type">,
+  ): SpanHandle {
+    return this.startSpan({ ...options, type: "embedding" });
+  }
+
+  startReranker(
+    options: Omit<RerankerOptions, "endedAt" | "type">,
+  ): SpanHandle {
+    return this.startSpan({ ...options, type: "reranker" });
+  }
+
+  startGuardrail(
+    options: Omit<GuardrailOptions, "endedAt" | "type">,
+  ): SpanHandle {
+    return this.startSpan({ ...options, type: "guardrail" });
   }
 
   /** @deprecated Use startSpan() or recordSpan(). */
@@ -999,23 +1474,44 @@ export class TraceContext {
     startedAt: Date,
     endedAt: Date,
   ): SdkTracePayload {
+    const error = this.traceError;
+    const status = error ? ("ERROR" as const) : this.traceStatus;
+    const isError = status === "ERROR" || error !== undefined;
+    const threadId = nonBlankString(this.options.threadId);
+    const userId = nonBlankString(this.options.userId);
+    const environment = normalizeEnvironment(this.options.environment);
+    const tags = normalizeTags(this.options.tags);
+    const durationMs =
+      nonNegativeNumber(this.options.durationMs) ??
+      elapsedMs(startedAt, endedAt);
+    const metadata = asPlainObject(this.options.metadata);
+
+    const trace: SdkTracePayload["trace"] = {
+      name: nonBlankString(this.options.name) ?? "trace",
+      started_at: startedAt.toISOString(),
+      ended_at: endedAt.toISOString(),
+      spans: this.spans,
+    };
+
+    const id = nonBlankString(this.options.id);
+    if (id !== undefined) trace.id = id;
+    if (this.options.input !== undefined) trace.input = this.options.input;
+    if (!isError && this.rootOutput?.value !== undefined) {
+      trace.output = this.rootOutput.value;
+    }
+    if (status !== undefined) trace.status = status;
+    if (error !== undefined) trace.error = error;
+    if (threadId !== undefined) trace.thread_id = threadId;
+    if (userId !== undefined) trace.user_id = userId;
+    if (environment !== undefined) trace.environment = environment;
+    if (tags !== undefined) trace.tags = tags;
+    if (durationMs !== undefined) trace.duration_ms = durationMs;
+    if (metadata !== undefined) trace.metadata = metadata;
+
     return {
+      schema_version: TRACE_CONTRACT_SCHEMA_VERSION,
       project_id: projectId,
-      trace: {
-        id: this.options.id,
-        name: this.options.name ?? "trace",
-        input: this.options.input,
-        output: this.rootOutput?.value,
-        metadata: this.options.metadata,
-        thread_id: this.options.threadId,
-        user_id: this.options.userId,
-        started_at: startedAt.toISOString(),
-        ended_at: endedAt.toISOString(),
-        duration_ms: this.options.durationMs ?? elapsedMs(startedAt, endedAt),
-        status: this.traceError ? "ERROR" : undefined,
-        error: this.traceError,
-        spans: this.spans,
-      },
+      trace,
     };
   }
 }
@@ -1038,30 +1534,17 @@ export class TraceHandle extends TraceContext {
   ) {
     super(options);
     this.startedAt = startedAt ?? coerceDate(options.startedAt) ?? new Date();
-    // A trace is delivered only when it is explicitly ended (`end()`). We
-    // deliberately do NOT auto-send on construction or on every recorded span:
-    // the ingest API is append-only and treats each submission's spans as new,
-    // so streaming partial snapshots re-sends every prior span and accumulates
-    // duplicates. Recording mutates the in-memory trace only; the single
-    // terminal send from `end()` carries the complete trace.
   }
 
   end(): Promise<void>;
   end(output: unknown): Promise<void>;
   end(options: TraceEndOptions): Promise<void>;
   end(outputOrOptions?: unknown | TraceEndOptions): Promise<void> {
-    // A second end() returns the first send, so a delivered trace's spans
-    // are never sent twice. Only a failed strict send lets end() send again.
     if (this.sending) return this.sending;
     this.rootTiming ??= this.applyEnd(outputOrOptions, arguments.length > 0);
     const { startedAt, endedAt } = this.rootTiming;
-    // Started now, not on a later tick, so a flush() called right after
-    // end() already waits for this send.
     const sending = this.startSend(startedAt, endedAt);
     this.sending = sending;
-    // Registered before the caller's own handler, so a caller that catches
-    // the failure can call end() again at once. It also observes the
-    // rejection, so an end() nobody awaits is not an unhandled rejection.
     sending.catch(() => {
       this.sending = undefined;
     });
@@ -1123,6 +1606,12 @@ export class Lemma {
   /** Identity and credentials on every request; spread last so nothing overrides them. */
   private readonly baseHeaders: Readonly<Record<string, string>>;
   private readonly release?: string;
+  private readonly environment?: string;
+  private readonly tags?: string[];
+  private readonly gzip: boolean;
+  private readonly beforeSend?: BeforeSend;
+  private readonly maxPayloadBytes?: number;
+  private readonly deduplicateSpanInputs: boolean;
   private readonly traces = new Map<string, TraceHandle>();
   /** Sends in flight, and callback traces held open by a returned stream. */
   private readonly pending = new Set<Promise<unknown>>();
@@ -1141,11 +1630,6 @@ export class Lemma {
       options.baseUrl ??
       (readEnv(() => process.env.LEMMA_BASE_URL)?.trim() || PRODUCTION_BASE_URL)
     ).replace(/\/+$/, "");
-    // Workers' fetch throws "Illegal invocation" when it is called with a
-    // receiver other than the global object, so neither the global nor a
-    // passed-in fetch is called as a method of this client. The global is
-    // read per call, so a fetch that instrumentation installs after the
-    // client is built is the one used.
     const customFetch = options.fetch;
     this.fetchImpl = (input, init) => (customFetch ?? fetch)(input, init);
     this.baseHeaders = {
@@ -1155,6 +1639,22 @@ export class Lemma {
     this.release = normalizeRelease(
       options.release ?? readEnv(() => process.env.LEMMA_RELEASE),
     );
+    this.environment = normalizeEnvironment(
+      options.environment ?? readEnv(() => process.env.LEMMA_ENVIRONMENT),
+    );
+    this.tags = normalizeTags(options.tags);
+    this.gzip = options.gzip === true;
+    this.beforeSend = options.beforeSend;
+    if (options.maxPayloadBytes !== undefined) {
+      if (
+        !Number.isFinite(options.maxPayloadBytes) ||
+        options.maxPayloadBytes <= 0
+      ) {
+        throw new Error("@uselemma/tracing: maxPayloadBytes must be > 0");
+      }
+      this.maxPayloadBytes = options.maxPayloadBytes;
+    }
+    this.deduplicateSpanInputs = options.deduplicateSpanInputs === true;
     this.logInitConfigOnce();
   }
 
@@ -1183,16 +1683,17 @@ export class Lemma {
     });
     context.output("ok");
     const startedAt = new Date();
-    const payload = this.stampRelease(
+    const payload = this.stampClientDefaults(
       context.toPayload(this.projectId, startedAt, new Date()),
     );
     const body = payloadBody(payload);
+    const wireBody = this.gzip ? await gzipString(body) : body;
     const url = `${this.baseUrl}${INGEST_PATH}`;
 
     let response: Response;
     try {
       response = await withIngestTimeout((signal) =>
-        this.postIngest(body, signal),
+        this.postIngest(wireBody, signal),
       );
     } catch (error) {
       hints.push(
@@ -1211,8 +1712,6 @@ export class Lemma {
       ingestWarnings.push(
         `expected status ${EXPECTED_INGEST_SUCCESS_STATUS}, got ${response.status}`,
       );
-      // Best effort under its own timeout: a stalled body must neither hang
-      // the smoke test nor hide the status Lemma returned.
       const failureBody = await withIngestTimeout(() => response.text()).catch(
         () => "",
       );
@@ -1286,7 +1785,6 @@ export class Lemma {
       try {
         result = await fn(context);
       } catch (error) {
-        // Only the agent's own failure belongs in this branch.
         context.fail(error);
         await this.flushTraceAutomatic(
           context,
@@ -1306,17 +1804,12 @@ export class Lemma {
         ),
       );
       if (held) {
-        // Tracked from now, so a flush() called while the stream is still
-        // being read waits for its trace.
         this.track(held.sent);
         return held.stream;
       }
       if (!context.hasOutput) {
         context.output(result);
       }
-      // Automatic delivery is outside the agent's try: a transport failure
-      // must not be recorded as an agent failure. Fail-open so Lemma being
-      // down cannot fail the caller's app; ingest() stays strict for retries.
       await this.flushTraceAutomatic(
         context,
         startedAt,
@@ -1332,11 +1825,6 @@ export class Lemma {
    * dropped, including each callback trace whose returned stream is still
    * being read. Never rejects. A trace handle that hasn't been ended yet is
    * not waited for.
-   *
-   * Pass it to the runtime so delivery outlives the response:
-   * `ctx.waitUntil(lemma.flush())` on Cloudflare Workers,
-   * `after(() => lemma.flush())` in Next.js. On AWS Lambda, await it before
-   * the handler returns.
    */
   async flush(): Promise<void> {
     await Promise.allSettled(Array.from(this.pending));
@@ -1363,8 +1851,6 @@ export class Lemma {
         try {
           await this.flushTraceAutomatic(trace, startedAt, endedAt, budget);
         } finally {
-          // Drop the handle once ended so long-lived clients don't retain
-          // every historical TraceHandle (and its spans/payloads) forever.
           this.traces.delete(trace.id);
         }
       },
@@ -1379,22 +1865,6 @@ export class Lemma {
 
   /**
    * Deliver a trace you assembled yourself, in a single request.
-   *
-   * This is the manual counterpart to {@link Lemma.trace}: instead of the client
-   * owning the lifecycle, you build a {@link TraceContext} — recording spans,
-   * output, and status on it — and hand it back to be sent. Use it for producers
-   * that live outside a single process (cross-process buffers, queues, batch
-   * backfills) where a long-lived handle can't be held.
-   *
-   * Deliver **one complete trace** when the execution (agent turn) finishes:
-   * root input/output, thread/user, and all child spans in a single call. This
-   * is required — patching a trace over time is not supported. Omitted root
-   * fields do not preserve prior values, and after Lemma processes the trace
-   * once, a later re-delivery does not re-run issue extraction (late new span
-   * IDs may still append for display). Retries of the same complete payload are
-   * safe: already-stored span IDs are skipped. Throws an `IngestError` on
-   * a non-2xx response, and never mutates the trace's status, so a failed send
-   * can be retried as-is.
    */
   async ingest(
     context: TraceContext,
@@ -1559,14 +2029,6 @@ export class Lemma {
     this.recordTool(options);
   }
 
-  private traceFor(traceId: string): TraceContext {
-    const trace = this.traces.get(traceId);
-    if (!trace) {
-      throw new Error(`@uselemma/tracing: unknown trace id "${traceId}"`);
-    }
-    return trace;
-  }
-
   private detachedTraceFor(
     traceId: string | undefined,
     kind: string,
@@ -1597,16 +2059,24 @@ export class Lemma {
     });
   }
 
-  private stampRelease(payload: SdkTracePayload): SdkTracePayload {
+  private stampClientDefaults(payload: SdkTracePayload): SdkTracePayload {
     if (this.release) payload.trace.release = this.release;
+    if (this.environment && !payload.trace.environment) {
+      payload.trace.environment = this.environment;
+    }
+    if (this.tags) {
+      const merged = normalizeTags([
+        ...this.tags,
+        ...(payload.trace.tags ?? []),
+      ]);
+      if (merged) payload.trace.tags = merged;
+    }
     return payload;
   }
 
   /**
    * Automatic SDK delivery. Retries transient failures, then fails open with
    * a rate-limited warning so Lemma being down cannot fail the caller's app.
-   * {@link Lemma.ingest} sends once and throws, because queue/plugin producers
-   * keep their own retry backlog.
    */
   private async flushTraceAutomatic(
     context: TraceContext,
@@ -1615,7 +2085,6 @@ export class Lemma {
     budget: DeliveryBudget,
   ) {
     const sending = this.sendTrace(context, startedAt, endedAt, budget);
-    // Built by now, and never resent, so a later change isn't delivered.
     context.markPayloadFinal();
     const failure = await sending;
     if (failure) reportDroppedTrace(context.id, failure.cause);
@@ -1632,9 +2101,8 @@ export class Lemma {
   }
 
   /**
-   * Build, send, and check one trace; undefined when it was delivered. A
-   * payload that cannot be built comes back as a failure, so strict and
-   * automatic delivery handle it once.
+   * Build, send, and check one trace; undefined when it was delivered or
+   * intentionally dropped by `beforeSend`.
    */
   private async buildAndSend(
     context: TraceContext,
@@ -1642,16 +2110,15 @@ export class Lemma {
     endedAt: Date,
     budget: DeliveryBudget,
   ): Promise<DeliveryFailure | undefined> {
-    const built = this.buildIngestBody(context, startedAt, endedAt);
+    const built = await this.buildIngestBody(context, startedAt, endedAt);
     if (!built.ok) return built;
+    if (built.dropped) return undefined;
     const result = await deliver(
-      (signal) => this.postIngest(built.body, signal),
+      (signal) => this.postIngest(built.wireBody, signal),
       { traceId: context.id, projectId: this.projectId },
       budget,
     );
     if (!result.ok) return result;
-    // Debug-only checks; the trace is already stored, so a failure here
-    // must neither fail the caller nor count as a dropped trace.
     try {
       await this.afterTraceSent(built.payload, result.response);
     } catch (error) {
@@ -1663,29 +2130,60 @@ export class Lemma {
   }
 
   /**
-   * Serialize once, so every attempt resends the same span IDs and ingest
-   * dedupes an earlier attempt that landed unseen.
+   * Build, shape (`deduplicateSpanInputs`, `beforeSend`, `maxPayloadBytes`),
+   * and serialize once so retries send identical bytes.
    */
-  private buildIngestBody(
+  private async buildIngestBody(
     context: TraceContext,
     startedAt: Date,
     endedAt: Date,
-  ): { ok: true; payload: SdkTracePayload; body: string } | DeliveryFailure {
+  ): Promise<
+    | { ok: true; dropped: true }
+    | {
+        ok: true;
+        dropped: false;
+        payload: SdkTracePayload;
+        wireBody: string | Uint8Array;
+      }
+    | DeliveryFailure
+  > {
     try {
-      const payload = this.stampRelease(
+      let payload = this.stampClientDefaults(
         context.toPayload(this.projectId, startedAt, endedAt),
       );
+      if (this.deduplicateSpanInputs) {
+        payload = applySpanContentDedup(payload);
+      }
+      if (this.beforeSend) {
+        const next = applyBeforeSend(payload, this.beforeSend);
+        if (next === null) {
+          lemmaDebug("client", "trace dropped by beforeSend", {
+            traceId: context.id,
+            projectId: this.projectId,
+          });
+          return { ok: true, dropped: true };
+        }
+        payload = next;
+      }
+      if (this.maxPayloadBytes !== undefined) {
+        payload = applyPayloadCap(payload, this.maxPayloadBytes);
+      }
       const body = payloadBody(payload);
+      const wireBody = this.gzip ? await gzipString(body) : body;
       lemmaDebug("client", "sending trace", {
         traceId: payload.trace.id,
         name: payload.trace.name,
         spanCount: payload.trace.spans.length,
         projectId: payload.project_id,
-        bodyBytes: new TextEncoder().encode(body).length,
+        bodyBytes:
+          typeof wireBody === "string"
+            ? new TextEncoder().encode(wireBody).length
+            : wireBody.byteLength,
+        ...(this.gzip ? { contentEncoding: "gzip" } : {}),
         requestedAt: new Date().toISOString(),
         url: `${this.baseUrl}${INGEST_PATH}`,
       });
-      return { ok: true, payload, body };
+      return { ok: true, dropped: false, payload, wireBody };
     } catch (error) {
       lemmaDebug("client", "trace ingest failed", {
         traceId: context.id,
@@ -1696,11 +2194,19 @@ export class Lemma {
     }
   }
 
-  private postIngest(body: string, signal: AbortSignal): Promise<Response> {
+  private postIngest(
+    body: string | Uint8Array,
+    signal: AbortSignal,
+  ): Promise<Response> {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      ...(this.gzip ? { "Content-Encoding": "gzip" } : {}),
+      ...this.baseHeaders,
+    };
     return this.fetchImpl(`${this.baseUrl}${INGEST_PATH}`, {
       method: "POST",
-      headers: { "Content-Type": "application/json", ...this.baseHeaders },
-      body,
+      headers,
+      body: body as NonNullable<RequestInit["body"]>,
       signal,
     });
   }

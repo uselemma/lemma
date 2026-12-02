@@ -9,10 +9,25 @@ import {
 import { describeError, failOpenGenerations } from "./error-message";
 import { ensureLangChainAsyncContext } from "./langchain-context";
 import { IdleTraceSweeper, type IdleTraceOptions } from "./langchain-eviction";
-import { scheduleMacrotask } from "./schedule";
-import { toolResultError } from "./tool-result";
+import {
+  type CanonicalMessage,
+  type FinishReason,
+  normalizeDocuments,
+  normalizeFinishReason,
+  normalizeMessages as normalizeCanonicalMessages,
+  type NormalizeMessagesOptions,
+  normalizeToolDefinitions,
+  type ToolDefinition,
+} from "./messages";
 import { pickGenerationModelIdentity, pickModelIdentity } from "./model";
 import { readContentReply } from "./reply-text";
+import { scheduleMacrotask } from "./schedule";
+import {
+  normalizeToolCallId,
+  resolveToolCallIdFromSources,
+  TOOL_CALL_ID_KEYS,
+} from "./tool-call-id";
+import { toolResultError } from "./tool-result";
 import { normalizeTokenUsage, type TokenUsage } from "./usage";
 
 const INTEGRATION_ATTRS = {
@@ -33,20 +48,29 @@ type LLMResult = {
   llmOutput?: Record<string, unknown>;
 };
 
-export type LangChainIntegrationOptions = IdleTraceOptions & {
-  lemma?: Lemma;
-  apiKey?: LemmaClientOptions["apiKey"];
-  projectId?: LemmaClientOptions["projectId"];
-  baseUrl?: LemmaClientOptions["baseUrl"];
-  fetch?: LemmaClientOptions["fetch"];
-  release?: LemmaClientOptions["release"];
-  agentName?: string;
-  metadata?: Record<string, unknown>;
-  /** Key looked up on run metadata / tags for threadId. Default: `threadId`. */
-  threadIdKey?: string;
-  /** Key looked up on run metadata / tags for userId. Default: `userId`, then `resourceId`. */
-  userIdKey?: string;
-};
+export type LangChainIntegrationOptions = IdleTraceOptions &
+  Pick<
+    LemmaClientOptions,
+    | "apiKey"
+    | "projectId"
+    | "baseUrl"
+    | "fetch"
+    | "release"
+    | "environment"
+    | "tags"
+    | "gzip"
+    | "beforeSend"
+    | "maxPayloadBytes"
+    | "deduplicateSpanInputs"
+  > & {
+    lemma?: Lemma;
+    agentName?: string;
+    metadata?: Record<string, unknown>;
+    /** Key looked up on run metadata / tags for threadId. Default: `threadId`. */
+    threadIdKey?: string;
+    /** Key looked up on run metadata / tags for userId. Default: `userId`, then `resourceId`. */
+    userIdKey?: string;
+  };
 
 type RunKind = "chain" | "llm" | "tool" | "retriever";
 
@@ -57,6 +81,8 @@ type StoredRun = {
   kind: RunKind;
   startedAt: Date;
   parentRunId?: string;
+  toolCallId?: string;
+  toolName?: string;
   /** True when this run created and owns the managed trace. */
   ownsTrace: boolean;
 };
@@ -71,6 +97,8 @@ type StoredTrace = {
   latestEnd?: Date;
   openedAt: Date;
   hasRootInput: boolean;
+  failedToolCallIds: Set<string>;
+  toolNamesByCallId: Map<string, string>;
 };
 
 const KNOWN_PROVIDERS = [
@@ -116,6 +144,13 @@ const CLASS_PROVIDER_HINTS: Array<[RegExp, string]> = [
   [/xai|grok/i, "xai"],
   [/perplexity/i, "perplexity"],
 ];
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  return value as Record<string, unknown>;
+}
 
 function serializedName(serialized: Serialized | undefined, fallback: string) {
   if (typeof serialized?.name === "string" && serialized.name) {
@@ -251,10 +286,11 @@ function toolCallsFromMessage(
   return undefined;
 }
 
-/** Normalize LangChain message classes / dicts to `{ role, content, ... }`. */
-function normalizeMessage(message: unknown): {
+/** Normalize LangChain message classes / dicts to a plain intermediate object. */
+function unpackLangChainMessage(message: unknown): {
   role: string;
   content: unknown;
+  [key: string]: unknown;
 } {
   if (typeof message === "string") {
     return { role: "user", content: message };
@@ -265,10 +301,7 @@ function normalizeMessage(message: unknown): {
 
   const record = message as Record<string, unknown>;
   // Serialized LangChain messages often nest fields under `kwargs`.
-  const kwargs =
-    record.kwargs && typeof record.kwargs === "object"
-      ? (record.kwargs as Record<string, unknown>)
-      : undefined;
+  const kwargs = asRecord(record.kwargs);
   const content =
     "content" in record
       ? record.content
@@ -276,40 +309,42 @@ function normalizeMessage(message: unknown): {
         ? kwargs.content
         : messageContent(message);
   const role = messageRole(message) ?? messageRole(kwargs) ?? "user";
-  const normalized: { role: string; content: unknown; [key: string]: unknown } =
-    {
-      role,
-      content,
-    };
+  const unpacked: { role: string; content: unknown; [key: string]: unknown } = {
+    role,
+    content,
+  };
 
   const toolCalls =
     toolCallsFromMessage(record) ??
     (kwargs ? toolCallsFromMessage(kwargs) : undefined);
-  if (toolCalls) normalized.tool_calls = toolCalls;
+  if (toolCalls) unpacked.tool_calls = toolCalls;
 
   const toolCallId =
-    (typeof record.tool_call_id === "string" && record.tool_call_id) ||
-    (typeof record.toolCallId === "string" && record.toolCallId) ||
-    (kwargs && typeof kwargs.tool_call_id === "string"
-      ? kwargs.tool_call_id
+    normalizeToolCallId(record.tool_call_id) ??
+    normalizeToolCallId(record.toolCallId) ??
+    (kwargs
+      ? (normalizeToolCallId(kwargs.tool_call_id) ??
+        normalizeToolCallId(kwargs.toolCallId))
       : undefined);
-  if (toolCallId) normalized.tool_call_id = toolCallId;
+  if (toolCallId) unpacked.tool_call_id = toolCallId;
 
   const name =
     (typeof record.name === "string" && record.name) ||
     (kwargs && typeof kwargs.name === "string" ? kwargs.name : undefined);
   if (name && (role === "tool" || role === "function")) {
-    normalized.name = name;
+    unpacked.name = name;
   }
 
-  return normalized;
-}
+  const status =
+    (typeof record.status === "string" && record.status) ||
+    (kwargs && typeof kwargs.status === "string" ? kwargs.status : undefined);
+  if (status) unpacked.status = status;
 
-function normalizeMessages(messages: unknown[]): Array<{
-  role: string;
-  content: unknown;
-}> {
-  return messages.map(normalizeMessage);
+  if (record.is_error === true || kwargs?.is_error === true) {
+    unpacked.is_error = true;
+  }
+
+  return unpacked;
 }
 
 function asMessageList(input: unknown): unknown[] | undefined {
@@ -329,10 +364,10 @@ function rootTraceInput(input: unknown): unknown {
   const messages = asMessageList(input);
   if (messages && messages.length > 0) {
     for (let i = messages.length - 1; i >= 0; i--) {
-      const normalized = normalizeMessage(messages[i]);
+      const normalized = unpackLangChainMessage(messages[i]);
       if (normalized.role === "user") return normalized.content;
     }
-    return normalizeMessage(messages[messages.length - 1]).content;
+    return unpackLangChainMessage(messages[messages.length - 1]).content;
   }
 
   if (input && typeof input === "object" && !Array.isArray(input)) {
@@ -386,14 +421,14 @@ function rootTraceOutput(output: unknown): unknown {
   const messages = asMessageList(output);
   if (messages && messages.length > 0) {
     for (let i = messages.length - 1; i >= 0; i--) {
-      const normalized = normalizeMessage(messages[i]);
+      const normalized = unpackLangChainMessage(messages[i]);
       if (normalized.role === "assistant") {
         return flattenRootDisplay(structuredAssistantOutput(normalized));
       }
     }
     return flattenRootDisplay(
       structuredAssistantOutput(
-        normalizeMessage(messages[messages.length - 1]),
+        unpackLangChainMessage(messages[messages.length - 1]),
       ),
     );
   }
@@ -472,7 +507,7 @@ function llmStructuredOutput(result: LLMResult): unknown {
     for (const item of group) {
       const message = generationMessage(item);
       if (message != null) {
-        messages.push(normalizeMessage(message));
+        messages.push(unpackLangChainMessage(message));
         continue;
       }
       const text = firstText(item);
@@ -497,23 +532,107 @@ function llmStructuredOutput(result: LLMResult): unknown {
   return text || generations;
 }
 
-function llmOutputMessages(result: LLMResult): unknown[] | undefined {
+function llmOutputMessages(
+  result: LLMResult,
+  options?: NormalizeMessagesOptions,
+): CanonicalMessage[] | undefined {
   const generations = result.generations;
   if (!Array.isArray(generations)) return undefined;
-  const messages: unknown[] = [];
+  const rawMessages: unknown[] = [];
   for (const group of generations) {
     if (!Array.isArray(group)) continue;
     for (const item of group) {
       const message = generationMessage(item);
       if (message != null) {
-        messages.push(normalizeMessage(message));
+        rawMessages.push(unpackLangChainMessage(message));
         continue;
       }
       const text = firstText(item);
-      if (text != null) messages.push({ role: "assistant", content: text });
+      if (text != null) rawMessages.push({ role: "assistant", content: text });
     }
   }
-  return messages.length ? messages : undefined;
+  if (rawMessages.length === 0) return undefined;
+  const canonical = normalizeCanonicalMessages(rawMessages, {
+    ...options,
+    defaultRole: "assistant",
+  });
+  return canonical.length > 0 ? canonical : undefined;
+}
+
+function llmFinishReason(result: LLMResult): FinishReason | undefined {
+  const llmOutput = result.llmOutput;
+  if (llmOutput) {
+    const direct = normalizeFinishReason(
+      llmOutput.finish_reason ??
+        llmOutput.finishReason ??
+        llmOutput.stop_reason,
+    );
+    if (direct) return direct;
+  }
+  const generations = result.generations;
+  if (!Array.isArray(generations)) return undefined;
+  for (const group of generations) {
+    if (!Array.isArray(group)) continue;
+    for (const item of group) {
+      const record = asRecord(item);
+      if (!record) continue;
+      const genInfo = asRecord(record.generationInfo ?? record.generation_info);
+      const fromGenInfo = normalizeFinishReason(
+        genInfo?.finish_reason ??
+          genInfo?.finishReason ??
+          genInfo?.stop_reason,
+      );
+      if (fromGenInfo) return fromGenInfo;
+      const message = asRecord(record.message);
+      const responseMeta = asRecord(
+        message?.response_metadata ?? message?.responseMetadata,
+      );
+      const fromMeta = normalizeFinishReason(
+        responseMeta?.finish_reason ??
+          responseMeta?.finishReason ??
+          responseMeta?.stop_reason,
+      );
+      if (fromMeta) return fromMeta;
+    }
+  }
+  return undefined;
+}
+
+function extractLangChainTools(
+  serialized: Serialized | undefined,
+  extraParams: Record<string, unknown> | undefined,
+): ToolDefinition[] | undefined {
+  const invocationParams = asRecord(extraParams?.invocation_params);
+  const rawTools =
+    invocationParams?.tools ??
+    extraParams?.tools ??
+    serialized?.kwargs?.tools ??
+    invocationParams?.functions ??
+    extraParams?.functions;
+  return normalizeToolDefinitions(rawTools);
+}
+
+function toolMessageStatusError(output: unknown): string | undefined {
+  const record = asRecord(output);
+  if (!record) return undefined;
+  const kwargs = asRecord(record.kwargs);
+  const status = record.status ?? kwargs?.status;
+  if (typeof status === "string" && status.toLowerCase() === "error") {
+    const content = record.content ?? kwargs?.content;
+    if (typeof content === "string" && content.trim()) return content.trim();
+    return "Tool execution failed";
+  }
+  return undefined;
+}
+
+function resolveToolCallId(
+  explicit: unknown,
+  sources: Array<Record<string, unknown> | undefined>,
+): string | undefined {
+  return (
+    normalizeToolCallId(explicit) ??
+    resolveToolCallIdFromSources(sources, TOOL_CALL_ID_KEYS)
+  );
 }
 
 function providerFromId(id: unknown): string | undefined {
@@ -617,10 +736,19 @@ const NO_OUTPUT = { result: "none" } as const;
 
 function recordedSpanOutput(
   output: unknown,
-  ownsTrace: boolean,
-  status?: SpanOptions["status"],
+  run: StoredRun,
+  options: Omit<SpanOptions, "id" | "name" | "type" | "startedAt">,
 ): unknown {
-  if (output == null && !ownsTrace && status !== "ERROR") {
+  if (options.status === "ERROR" || options.error !== undefined) {
+    return undefined;
+  }
+  if (run.kind === "llm" && options.llmOutputMessages?.length) {
+    return undefined;
+  }
+  if (run.kind === "retriever" && options.retrievalDocuments?.length) {
+    return undefined;
+  }
+  if (output == null && !run.ownsTrace) {
     return { ...NO_OUTPUT };
   }
   return output;
@@ -714,6 +842,12 @@ export class LemmaLangChainCallbackHandler {
       baseUrl: this.options.baseUrl,
       fetch: this.options.fetch,
       release: this.options.release,
+      environment: this.options.environment,
+      tags: this.options.tags,
+      gzip: this.options.gzip,
+      beforeSend: this.options.beforeSend,
+      maxPayloadBytes: this.options.maxPayloadBytes,
+      deduplicateSpanInputs: this.options.deduplicateSpanInputs,
     });
     return this.lemma;
   }
@@ -829,6 +963,8 @@ export class LemmaLangChainCallbackHandler {
       earliestStart: startedAt,
       hasRootInput: input != null,
       rootInput: rootTraceInput(input),
+      failedToolCallIds: new Set(),
+      toolNamesByCallId: new Map(),
     };
     this.traces.set(runId, stored);
     const run: StoredRun = {
@@ -853,8 +989,8 @@ export class LemmaLangChainCallbackHandler {
 
   /**
    * Resolve the parent attachment target.
-   * - Known parent → attach under that parent's owning trace.
-   * - Missing / unknown parent → create a NEW owned trace for this run
+   * - Known parent -> attach under that parent's owning trace.
+   * - Missing / unknown parent -> create a NEW owned trace for this run
    *   (never overwrite another concurrent trace's state).
    */
   private resolveAttachment(
@@ -918,7 +1054,7 @@ export class LemmaLangChainCallbackHandler {
     if (!run.handle) return;
     run.handle.end({
       ...options,
-      output: recordedSpanOutput(options.output, run.ownsTrace, options.status),
+      output: recordedSpanOutput(options.output, run, options),
     });
   }
 
@@ -1005,6 +1141,22 @@ export class LemmaLangChainCallbackHandler {
 
   private traceName(serialized: Serialized | undefined, fallback: string) {
     return this.options.agentName ?? serializedName(serialized, fallback);
+  }
+
+  private noteToolCallsFromCanonical(
+    stored: StoredTrace,
+    messages: CanonicalMessage[] | undefined,
+  ) {
+    if (!messages) return;
+    for (const msg of messages) {
+      if (msg.role === "assistant" && Array.isArray(msg.tool_calls)) {
+        for (const call of msg.tool_calls) {
+          if (call.id && call.name) {
+            stored.toolNamesByCallId.set(call.id, call.name);
+          }
+        }
+      }
+    }
   }
 
   handleChainStart(
@@ -1147,7 +1299,6 @@ export class LemmaLangChainCallbackHandler {
       ),
     );
 
-    // createOwnedTrace already registered the run when ownsTrace; update it.
     if (attachment.ownsTrace) {
       this.noteRootInput(attachment.stored, prompts);
     }
@@ -1159,15 +1310,19 @@ export class LemmaLangChainCallbackHandler {
       extraParams,
       metadata,
     );
+    const llmInputMessages = normalizeCanonicalMessages(
+      prompts.map((content) => ({ role: "user", content })),
+    );
+    const tools = extractLangChainTools(serialized, extraParams);
     const handle = attachment.stored.handle.startGeneration({
       name: serializedName(serialized, "langchain-llm"),
       parentId: attachment.parentId,
-      input: prompts,
       metadata: this.options.metadata,
       model,
-      llmProvider: provider,
-      llmInputMessages: prompts.map((content) => ({ role: "user", content })),
-      llmInvocationParameters: extraParams,
+      provider,
+      llmInputMessages,
+      invocationParameters: extraParams,
+      ...(tools ? { tools } : {}),
       attributes: langchainAttributes(runId, parentRunId, "llm"),
       startedAt,
     });
@@ -1196,7 +1351,6 @@ export class LemmaLangChainCallbackHandler {
     this.evictIdleTraces();
     const startedAt = new Date();
     const flatMessages = messages.flat();
-    const normalized = normalizeMessages(flatMessages);
 
     const attachment = this.resolveAttachment(runId, parentRunId, () =>
       this.createOwnedTrace(
@@ -1215,20 +1369,28 @@ export class LemmaLangChainCallbackHandler {
     this.applyIdentity(attachment.stored, metadata, tags);
     this.noteBounds(attachment.stored, startedAt, undefined);
 
+    const unpacked = flatMessages.map(unpackLangChainMessage);
+    const canonicalInput = normalizeCanonicalMessages(unpacked, {
+      failedToolCallIds: attachment.stored.failedToolCallIds,
+      toolNamesByCallId: attachment.stored.toolNamesByCallId,
+    });
+    this.noteToolCallsFromCanonical(attachment.stored, canonicalInput);
+
     const { provider, model } = resolveGenerationIdentity(
       serialized,
       extraParams,
       metadata,
     );
+    const tools = extractLangChainTools(serialized, extraParams);
     const handle = attachment.stored.handle.startGeneration({
       name: serializedName(serialized, "langchain-chat-model"),
       parentId: attachment.parentId,
-      input: normalized,
       metadata: this.options.metadata,
       model,
-      llmProvider: provider,
-      llmInputMessages: normalized,
-      llmInvocationParameters: extraParams,
+      provider,
+      llmInputMessages: canonicalInput,
+      invocationParameters: extraParams,
+      ...(tools ? { tools } : {}),
       attributes: langchainAttributes(runId, parentRunId, "llm"),
       startedAt,
     });
@@ -1248,23 +1410,36 @@ export class LemmaLangChainCallbackHandler {
     const run = this.runs.get(runId);
     if (!run?.handle) return;
     const endedAt = new Date();
+    const stored = this.storedTrace(run.owningTraceId);
     const structured = llmStructuredOutput(output);
-    const outputMessages = llmOutputMessages(output);
+    const outputMessages = llmOutputMessages(
+      output,
+      stored
+        ? {
+            failedToolCallIds: stored.failedToolCallIds,
+            toolNamesByCallId: stored.toolNamesByCallId,
+          }
+        : undefined,
+    );
+    if (stored) {
+      this.noteToolCallsFromCanonical(stored, outputMessages);
+    }
     const softError = toolResultError(structured);
-
+    const finishReason = llmFinishReason(output);
     const model = pickGenerationModelIdentity(output);
+
     this.endStoredRun(run, {
-      output: softError ? undefined : structured,
+      output: softError || outputMessages ? undefined : structured,
       error: softError ?? undefined,
       status: softError ? "ERROR" : undefined,
       endedAt,
       durationMs: durationMs(run.startedAt, endedAt),
       llmOutputMessages: softError ? undefined : outputMessages,
+      ...(finishReason ? { finishReason } : {}),
       usage: llmTokenUsage(output),
       ...(model ? { model } : {}),
     });
 
-    const stored = this.storedTrace(run.owningTraceId);
     if (stored) {
       this.noteBounds(stored, run.startedAt, endedAt);
       if (run.ownsTrace) {
@@ -1311,7 +1486,7 @@ export class LemmaLangChainCallbackHandler {
     tags?: string[],
     metadata?: Record<string, unknown>,
     _runName?: string,
-    _toolCallId?: string,
+    toolCallId?: string,
   ) {
     this.evictIdleTraces();
     const startedAt = new Date();
@@ -1333,10 +1508,19 @@ export class LemmaLangChainCallbackHandler {
     this.noteBounds(attachment.stored, startedAt, undefined);
 
     const name = serializedName(serialized, "langchain-tool");
+    const resolvedCallId = resolveToolCallId(toolCallId, [
+      metadata,
+      serialized?.kwargs,
+      asRecord(input),
+    ]);
+    if (resolvedCallId && name) {
+      attachment.stored.toolNamesByCallId.set(resolvedCallId, name);
+    }
     const handle = attachment.stored.handle.startTool({
       name,
       parentId: attachment.parentId,
       toolName: name,
+      toolCallId: resolvedCallId,
       input,
       metadata: this.options.metadata,
       attributes: langchainAttributes(runId, parentRunId, "tool"),
@@ -1350,6 +1534,8 @@ export class LemmaLangChainCallbackHandler {
       kind: "tool",
       startedAt,
       parentRunId,
+      toolCallId: resolvedCallId,
+      toolName: name,
       ownsTrace: attachment.ownsTrace,
     });
   }
@@ -1358,24 +1544,42 @@ export class LemmaLangChainCallbackHandler {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
-    const softError = toolResultError(output);
+    const outputRecord = asRecord(output);
+    const resolvedCallId =
+      run.toolCallId ??
+      resolveToolCallId(undefined, [
+        outputRecord,
+        asRecord(outputRecord?.kwargs),
+      ]);
+    const softError =
+      toolMessageStatusError(output) ?? toolResultError(output);
+    const stored = this.storedTrace(run.owningTraceId);
+    if (stored && resolvedCallId) {
+      if (run.toolName) {
+        stored.toolNamesByCallId.set(resolvedCallId, run.toolName);
+      }
+      if (softError) {
+        stored.failedToolCallIds.add(resolvedCallId);
+      }
+    }
 
     if (softError) {
       this.endStoredRun(run, {
         status: "ERROR",
         error: softError,
+        toolCallId: resolvedCallId,
         endedAt,
         durationMs: durationMs(run.startedAt, endedAt),
       });
     } else {
       this.endStoredRun(run, {
         output,
+        toolCallId: resolvedCallId,
         endedAt,
         durationMs: durationMs(run.startedAt, endedAt),
       });
     }
 
-    const stored = this.storedTrace(run.owningTraceId);
     if (stored) {
       this.noteBounds(stored, run.startedAt, endedAt);
       if (run.ownsTrace) {
@@ -1393,15 +1597,19 @@ export class LemmaLangChainCallbackHandler {
     if (!run) return;
     const endedAt = new Date();
     const message = describeError(error);
+    const stored = this.storedTrace(run.owningTraceId);
+    if (stored && run.toolCallId) {
+      stored.failedToolCallIds.add(run.toolCallId);
+    }
 
     this.endStoredRun(run, {
       status: "ERROR",
       error: message,
+      toolCallId: run.toolCallId,
       endedAt,
       durationMs: durationMs(run.startedAt, endedAt),
     });
 
-    const stored = this.storedTrace(run.owningTraceId);
     if (stored) {
       this.noteBounds(stored, run.startedAt, endedAt);
       if (run.ownsTrace) this.noteRootError(stored, message);
@@ -1439,7 +1647,7 @@ export class LemmaLangChainCallbackHandler {
     this.applyIdentity(attachment.stored, metadata, tags);
     this.noteBounds(attachment.stored, startedAt, undefined);
 
-    const handle = attachment.stored.handle.startSpan({
+    const handle = attachment.stored.handle.startRetrieval({
       name: serializedName(serialized, "langchain-retriever"),
       parentId: attachment.parentId,
       input: query,
@@ -1463,9 +1671,11 @@ export class LemmaLangChainCallbackHandler {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
+    const retrievalDocuments = normalizeDocuments(documents);
 
     this.endStoredRun(run, {
-      output: documents,
+      retrievalDocuments,
+      ...(retrievalDocuments ? {} : { output: documents }),
       endedAt,
       durationMs: durationMs(run.startedAt, endedAt),
     });

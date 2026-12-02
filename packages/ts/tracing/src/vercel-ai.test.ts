@@ -52,11 +52,14 @@ describe("vercelAI", () => {
       {
         name: "vercel-ai-generation",
         type: "generation",
-        input: [{ role: "user", content: "where is my order?" }],
-        output: "It arrives Friday.",
+        llm_input_messages: [{ role: "user", content: "where is my order?" }],
+        llm_output_messages: [{ role: "assistant", content: "It arrives Friday." }],
         model: "gpt-4o",
+        provider: "openai",
       },
     ]);
+    expect(body.trace.spans[0]).not.toHaveProperty("input");
+    expect(body.trace.spans[0]).not.toHaveProperty("output");
   });
 
   it("logs trace handle created, not trace started, for a managed run in debug mode", async () => {
@@ -165,6 +168,7 @@ describe("vercelAI", () => {
     const body = jsonBody(fetchMock.mock.calls[0]);
     expect(body.trace.spans[0]).toMatchObject({
       type: "generation",
+      provider: "openai",
       usage: {
         input_tokens: 15,
         output_tokens: 4,
@@ -173,15 +177,12 @@ describe("vercelAI", () => {
         reasoning_output_tokens: 2,
       },
       attributes: {
-        "llm.provider": "openai",
         "lemma.sdk.integration": "vercel-ai",
-        "gen_ai.usage.input_tokens": 15,
-        "gen_ai.usage.output_tokens": 4,
-        "gen_ai.usage.cache_read.input_tokens": 5,
-        "gen_ai.usage.cache_creation.input_tokens": 2,
-        "gen_ai.usage.reasoning.output_tokens": 2,
       },
     });
+    expect(body.trace.spans[0].attributes).not.toHaveProperty(
+      "gen_ai.usage.input_tokens",
+    );
   });
 
   it("stamps generateText usage when the finish event omits it", async () => {
@@ -337,8 +338,8 @@ describe("vercelAI", () => {
       {
         name: "vercel-ai-generation",
         type: "generation",
-        input: [{ role: "user", content: "hello" }],
-        output: "hi",
+        llm_input_messages: [{ role: "user", content: "hello" }],
+        llm_output_messages: [{ role: "assistant", content: "hi" }],
       },
     ]);
   });
@@ -399,13 +400,14 @@ describe("vercelAI", () => {
     expect(generation).toMatchObject({
       name: "vercel-ai-generation",
       type: "generation",
-      input: [{ role: "user", content: "find docs" }],
-      output: "Found docs.",
+      llm_input_messages: [{ role: "user", content: "find docs" }],
+      llm_output_messages: [{ role: "assistant", content: "Found docs." }],
     });
     expect(tool).toMatchObject({
       parent_id: generation.id,
       name: "search_docs",
       type: "tool",
+      tool_call_id: "tool-1",
       input: { query: "docs" },
       output: [{ title: "Docs" }],
     });
@@ -495,8 +497,8 @@ describe("vercelAI", () => {
     expect(generation).toMatchObject({
       name: "vercel-ai-generation",
       type: "generation",
-      input: [{ role: "user", content: "where is my order?" }],
-      output: "I should search docs.",
+      llm_input_messages: [{ role: "user", content: "where is my order?" }],
+      llm_output_messages: [{ role: "assistant", content: "I should search docs." }],
       model: "gpt-4o",
       duration_ms: 150,
     });
@@ -507,6 +509,7 @@ describe("vercelAI", () => {
       parent_id: generation.id,
       name: "search_docs",
       type: "tool",
+      tool_call_id: "tool-1",
       input: { query: "order" },
       output: [{ title: "Shipping" }],
       duration_ms: 25,
@@ -561,24 +564,17 @@ describe("vercelAI", () => {
       {
         name: "vercel-ai-generation",
         type: "generation",
-        input: [{ role: "user", content: "where is my order?" }],
-        output: "It arrives Friday.",
+        llm_input_messages: [{ role: "user", content: "where is my order?" }],
+        llm_output_messages: [{ role: "assistant", content: "It arrives Friday." }],
         model: "gpt-4o",
+        provider: "openai",
         duration_ms: 125,
-        attributes: {
-          "llm.provider": "openai",
-          "llm.input_messages.0.message.role": "user",
-          "llm.input_messages.0.message.content": "where is my order?",
-          "llm.output_messages.0.message.role": "assistant",
-          "llm.output_messages.0.message.content": "It arrives Friday.",
-          "llm.tools": JSON.stringify([
-            { type: "function", name: "search_docs" },
-          ]),
-        },
+        tools: [{ name: "search_docs" }],
       },
       {
         name: "search_docs",
         type: "tool",
+        tool_call_id: "tool-1",
         input: { query: "order" },
         output: [{ title: "Shipping" }],
         duration_ms: 25,
@@ -628,16 +624,14 @@ describe("vercelAI", () => {
     });
 
     const body = jsonBody(fetchMock.mock.calls[0]);
-    expect(body.trace.spans[0].input).toEqual([
+    expect(body.trace.spans[0].llm_input_messages).toEqual([
       { role: "user", content: "secret" },
     ]);
-    expect(body.trace.spans[0].output).toBeDefined();
-    expect(body.trace.spans[0].attributes).toHaveProperty(
-      "llm.input_messages.0.message.content",
-    );
-    expect(body.trace.spans[0].attributes).toHaveProperty(
-      "llm.output_messages.0.message.content",
-    );
+    expect(body.trace.spans[0].llm_output_messages).toEqual([
+      { role: "assistant", content: "secret answer" },
+    ]);
+    expect(body.trace.spans[0]).not.toHaveProperty("input");
+    expect(body.trace.spans[0]).not.toHaveProperty("output");
     expect(body.trace.spans[1].input).toEqual({ secret: "tool input" });
     expect(body.trace.spans[1].output).toEqual({ secret: "tool output" });
   });
@@ -690,21 +684,16 @@ describe("vercelAI", () => {
       {
         name: "vercel-ai-generation",
         type: "generation",
-        input: [{ role: "user", content: "where is my order?" }],
-        output: "It arrives Friday.",
+        llm_input_messages: [{ role: "user", content: "where is my order?" }],
+        llm_output_messages: [{ role: "assistant", content: "It arrives Friday." }],
         model: "gpt-4o",
-        attributes: {
-          "llm.provider": "openai",
-          "llm.input_messages.0.message.content": "where is my order?",
-          "llm.output_messages.0.message.content": "It arrives Friday.",
-          "llm.tools": JSON.stringify({
-            search_docs: { description: "Search docs" },
-          }),
-        },
+        provider: "openai",
+        tools: [{ name: "search_docs", description: "Search docs" }],
       },
       {
         name: "search_docs",
         type: "tool",
+        tool_call_id: "tool-1",
         input: { query: "order" },
         output: [{ title: "Shipping" }],
         duration_ms: 25,
@@ -741,8 +730,8 @@ describe("vercelAI", () => {
       {
         name: "vercel-ai-generation",
         type: "generation",
-        input: [{ role: "user", content: "hello" }],
-        output: "hi",
+        llm_input_messages: [{ role: "user", content: "hello" }],
+        llm_output_messages: [{ role: "assistant", content: "hi" }],
         model: "gpt-4o",
       },
     ]);
@@ -1063,11 +1052,12 @@ describe("vercelAI", () => {
       thread_id: "thread-42",
       user_id: "user-7",
     });
-    expect(body.trace.spans[0]).toMatchObject({
-      attributes: {
-        "llm.input_messages.0.message.role": "system",
-        "llm.input_messages.3.message.content": "current turn",
-      },
+    expect(body.trace.spans[0].llm_input_messages[0]).toMatchObject({
+      role: "system",
+    });
+    expect(body.trace.spans[0].llm_input_messages[3]).toMatchObject({
+      role: "user",
+      content: "current turn",
     });
   });
 
@@ -1119,14 +1109,10 @@ describe("vercelAI", () => {
     const body = jsonBody(fetchMock.mock.calls[0]);
     expect(body.trace.input).toBe("Summarize shipping.");
     expect(body.trace.spans[0]).toMatchObject({
-      input: [
+      llm_input_messages: [
         { role: "system", content: "You are concise." },
         { role: "user", content: "Summarize shipping." },
       ],
-      attributes: {
-        "llm.input_messages.0.message.role": "system",
-        "llm.input_messages.1.message.content": "Summarize shipping.",
-      },
     });
   });
 
@@ -1154,15 +1140,10 @@ describe("vercelAI", () => {
     const body = jsonBody(fetchMock.mock.calls[0]);
     expect(body.trace.input).toBe("where is my order?");
     expect(body.trace.spans[0]).toMatchObject({
-      input: [
+      llm_input_messages: [
         { role: "system", content: "Follow the playbook." },
         { role: "user", content: "where is my order?" },
       ],
-      attributes: {
-        "llm.input_messages.0.message.role": "system",
-        "llm.input_messages.0.message.content": "Follow the playbook.",
-        "llm.input_messages.1.message.content": "where is my order?",
-      },
     });
   });
 
@@ -1201,14 +1182,10 @@ describe("vercelAI", () => {
 
     const body = jsonBody(fetchMock.mock.calls[0]);
     expect(body.trace.spans[0]).toMatchObject({
-      input: [
+      llm_input_messages: [
         { role: "system", content: "Follow the playbook." },
         { role: "user", content: "where is my order?" },
       ],
-      attributes: {
-        "llm.input_messages.0.message.role": "system",
-        "llm.input_messages.0.message.content": "Follow the playbook.",
-      },
     });
   });
 
@@ -1268,22 +1245,17 @@ describe("vercelAI", () => {
     const body = jsonBody(fetchMock.mock.calls[0]);
     expect(body.trace.spans).toHaveLength(2);
     expect(body.trace.spans[0]).toMatchObject({
-      input: [
+      llm_input_messages: [
         { role: "system", content: "Follow the playbook." },
         { role: "user", content: "where is my order?" },
       ],
     });
     expect(body.trace.spans[1]).toMatchObject({
-      input: [
+      llm_input_messages: [
         { role: "system", content: "Use the lookup result. Be brief." },
         { role: "user", content: "where is my order?" },
         { role: "assistant", content: "Looking up." },
       ],
-      attributes: {
-        "llm.input_messages.0.message.role": "system",
-        "llm.input_messages.0.message.content":
-          "Use the lookup result. Be brief.",
-      },
     });
   });
 
@@ -1322,13 +1294,10 @@ describe("vercelAI", () => {
 
     const body = jsonBody(fetchMock.mock.calls[0]);
     expect(body.trace.spans[0]).toMatchObject({
-      input: [
+      llm_input_messages: [
         { role: "system", content: "Be brief." },
         { role: "user", content: "status?" },
       ],
-      attributes: {
-        "llm.input_messages.0.message.content": "Be brief.",
-      },
     });
   });
 
@@ -1369,13 +1338,10 @@ describe("vercelAI", () => {
     await integration.flush();
 
     const body = jsonBody(fetchMock.mock.calls[0]);
-    expect(body.trace.spans[0].input).toEqual([
+    expect(body.trace.spans[0].llm_input_messages).toEqual([
       { role: "system", content: "New playbook." },
       { role: "user", content: "hello" },
     ]);
-    expect(body.trace.spans[0].attributes).toMatchObject({
-      "llm.input_messages.0.message.content": "New playbook.",
-    });
   });
 
   it("records a v6 step system that differs from onStart", async () => {
@@ -1412,14 +1378,10 @@ describe("vercelAI", () => {
 
     const body = jsonBody(fetchMock.mock.calls[0]);
     expect(body.trace.spans[0]).toMatchObject({
-      input: [
+      llm_input_messages: [
         { role: "system", content: "Use special instructions for this step." },
         { role: "user", content: "hello" },
       ],
-      attributes: {
-        "llm.input_messages.0.message.content":
-          "Use special instructions for this step.",
-      },
     });
   });
 
@@ -1467,13 +1429,17 @@ describe("vercelAI", () => {
     await integration.flush();
 
     const body = jsonBody(fetchMock.mock.calls[0]);
-    expect(body.trace.spans[0].output).toEqual([
-      { type: "text", text: "Looking up." },
+    expect(body.trace.spans[0].llm_output_messages).toEqual([
       {
-        type: "tool-call",
-        toolCallId: "tool-1",
-        toolName: "lookup",
-        input: { id: "1" },
+        role: "assistant",
+        content: "Looking up.",
+        tool_calls: [
+          {
+            id: "tool-1",
+            name: "lookup",
+            arguments: JSON.stringify({ id: "1" }),
+          },
+        ],
       },
     ]);
   });
@@ -1834,7 +1800,10 @@ describe("vercelAI", () => {
         .map((trace) => [
           trace.input,
           trace.output,
-          trace.spans.map((span: { output?: unknown }) => span.output),
+          trace.spans.map(
+            (span: { llm_output_messages?: Array<{ content?: unknown }> }) =>
+              span.llm_output_messages?.[0]?.content,
+          ),
         ])
         .sort(),
     ).toEqual([
@@ -2043,10 +2012,15 @@ describe("vercelAI", () => {
       const failure = {
         status: "ERROR",
         error: finishError,
-        output: "partial",
       };
       expect(trace).toMatchObject(failure);
-      expect(trace.spans[0]).toMatchObject(failure);
+      expect(trace).not.toHaveProperty("output");
+      expect(trace.spans[0]).toMatchObject({
+        ...failure,
+        finish_reason: "error",
+        llm_output_messages: [{ role: "assistant", content: "partial" }],
+      });
+      expect(trace.spans[0]).not.toHaveProperty("output");
     });
 
     it("drops the output when the step also carries a thrown error", async () => {
@@ -2161,10 +2135,12 @@ describe("vercelAI", () => {
       const [trace] = traces();
       expect(trace.output).toBe("first part");
       expect(trace.metadata).toEqual({ [CANCELLED_METADATA_KEY]: true });
-      expect(trace.spans.map((span: { output?: unknown }) => span.output)).toEqual([
-        "first part",
-        undefined,
-      ]);
+      expect(
+        trace.spans.map(
+          (span: { llm_output_messages?: Array<{ content?: unknown }> }) =>
+            span.llm_output_messages?.[0]?.content,
+        ),
+      ).toEqual(["first part", undefined]);
     });
 
     it("drops a tool end that arrives after a stopped run was sent", async () => {

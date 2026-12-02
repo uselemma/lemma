@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { assertValidV1TracePayload } from "../../../test-support/trace-contract-validator.js";
 
 import {
   readSessionStartNotice,
@@ -91,20 +92,24 @@ describe("Hermes turn mapping", () => {
     });
 
     const trace = codingAgentTurnTrace(turn);
-    expect(
-      trace.context.toPayload(
-        "10000000-0000-0000-0000-000000000001",
-        new Date(trace.startedAt),
-        new Date(trace.endedAt),
-      ),
-    ).toMatchObject({
+    const payload = trace.context.toPayload(
+      "10000000-0000-0000-0000-000000000001",
+      new Date(trace.startedAt),
+      new Date(trace.endedAt),
+    );
+    assertValidV1TracePayload(payload, "lemma-hermes");
+    expect(payload).toMatchObject({
       project_id: "10000000-0000-0000-0000-000000000001",
       trace: {
         input: "Fix the test",
         output: "The test now passes.",
         thread_id: "session-1",
         spans: [
-          expect.objectContaining({ type: "tool", tool_name: "terminal" }),
+          expect.objectContaining({
+            type: "tool",
+            tool_name: "terminal",
+            tool_call_id: "tool-1",
+          }),
           expect.objectContaining({
             type: "generation",
             model: "claude-sonnet-4-6",

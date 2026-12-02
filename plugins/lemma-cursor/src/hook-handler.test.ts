@@ -8,6 +8,7 @@ import {
   type CompletedCodingAgentTurn,
 } from "../../../packages/ts/tracing/src/index.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { assertValidV1TracePayload } from "../../../test-support/trace-contract-validator.js";
 
 import {
   MAX_PENDING_TRACES,
@@ -89,6 +90,10 @@ describe("Cursor hook turn assembly", () => {
     expect(
       new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("user-agent"),
     ).toMatch(/^@uselemma\/cursor-plugin\/\d+\.\d+\.\d+$/);
+    assertValidV1TracePayload(
+      JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)),
+      "lemma-cursor",
+    );
   });
 
   it("sends one complete redacted trace per generation", async () => {

@@ -7,7 +7,9 @@ import {
   type TraceHandle,
 } from "./client";
 import { describeError } from "./error-message";
+import { normalizeMessages, type NormalizeMessagesOptions } from "./messages";
 import { scheduleMacrotask } from "./schedule";
+import { normalizeToolCallId } from "./tool-call-id";
 import {
   addMs,
   eventIdentity,
@@ -179,6 +181,8 @@ export class VercelAIRun {
   private readonly generationSpanIdsByToolCallId = new Map<string, string>();
   private readonly generationHandlesById = new Map<string, SpanHandle>();
   private readonly toolExecutions = new Map<string, StoredToolExecution>();
+  private readonly failedToolCallIds = new Set<string>();
+  private readonly toolNamesByCallId = new Map<string, string>();
   /** The generation a tool without a known parent nests under. */
   private latestGenerationId: string | undefined;
   private managedTrace: TraceHandle | undefined;
@@ -206,6 +210,13 @@ export class VercelAIRun {
 
   private get options() {
     return this.ctx.options;
+  }
+
+  private get messageNormalizerOptions(): NormalizeMessagesOptions {
+    return {
+      failedToolCallIds: this.failedToolCallIds,
+      toolNamesByCallId: this.toolNamesByCallId,
+    };
   }
 
   /** The caller's trace, or the one this run started. */
@@ -253,6 +264,9 @@ export class VercelAIRun {
     }
 
     const startedAt = new Date();
+    const llmInputMessages = Array.isArray(event.messages)
+      ? normalizeMessages(event.messages, this.messageNormalizerOptions)
+      : undefined;
     const handle = trace.startGeneration({
       name: this.generationName({
         callId: event.callId,
@@ -261,14 +275,13 @@ export class VercelAIRun {
         content: [],
         performance: {},
       }),
-      input: event.messages,
       metadata: this.options.metadata,
       attributes: withIntegrationAttrs(),
       model: event.modelId,
       startedAt,
-      llmProvider: event.provider,
-      llmInputMessages: event.messages,
-      llmTools: event.tools,
+      provider: event.provider,
+      llmInputMessages,
+      tools: event.tools,
     });
 
     this.openModelCall = { event, startedAt, handle };
@@ -291,9 +304,9 @@ export class VercelAIRun {
       model: event.modelId,
       durationMs,
       endedAt: addMs(stored.startedAt, durationMs),
-      llmProvider: event.provider,
+      provider: event.provider,
       usage: eventUsage(event),
-      ...generationOutcome(event),
+      ...generationOutcome(event, this.messageNormalizerOptions),
     });
   }
 
@@ -301,7 +314,12 @@ export class VercelAIRun {
     const trace = this.resolveTrace();
     if (!trace) return;
 
-    const parentId = this.resolveToolParentId(event.toolCall.toolCallId);
+    const toolCallId = normalizeToolCallId(event.toolCall.toolCallId);
+    if (toolCallId && event.toolCall.toolName) {
+      this.toolNamesByCallId.set(toolCallId, event.toolCall.toolName);
+    }
+
+    const parentId = this.resolveToolParentId(toolCallId);
     const startedAt = new Date();
     const handle = trace.startTool({
       name: this.toolSpanName({
@@ -315,10 +333,11 @@ export class VercelAIRun {
       attributes: withIntegrationAttrs(),
       startedAt,
       toolName: event.toolCall.toolName,
+      toolCallId,
     });
 
-    if (event.toolCall.toolCallId) {
-      this.toolExecutions.set(event.toolCall.toolCallId, {
+    if (toolCallId) {
+      this.toolExecutions.set(toolCallId, {
         handle,
         startedAt,
         parentId,
@@ -478,7 +497,10 @@ export class VercelAIRun {
       case "completed": {
         const { event } = outcome;
         const failure = finishReasonError(event);
-        if (failure) root.fail(failure);
+        if (failure) {
+          root.fail(failure);
+          return;
+        }
         const output = eventOutput(event);
         if (owned && output !== undefined) root.output(output);
         return;
@@ -664,22 +686,30 @@ export class VercelAIRun {
     const startedAt = stored?.startedAt ?? new Date();
     const endedAt = new Date();
     const fallbackSystem = this.fallbackSystem();
+    const rawMessages = stored?.event
+      ? v6NormalizedMessages(stored.event, fallbackSystem)
+      : undefined;
+    const llmInputMessages = rawMessages
+      ? normalizeMessages(rawMessages, this.messageNormalizerOptions)
+      : undefined;
+    const fallbackInput =
+      !llmInputMessages && stored?.event
+        ? v6Input(stored.event, fallbackSystem)
+        : undefined;
     const generation = {
       name: this.generationName(event),
-      input: stored?.event && v6Input(stored.event, fallbackSystem),
+      ...(fallbackInput !== undefined ? { input: fallbackInput } : {}),
       metadata: this.options.metadata,
       attributes: withIntegrationAttrs(),
       model: event.model.modelId,
       startedAt,
       endedAt,
       durationMs: resolveDurationMs(startedAt, endedAt, undefined),
-      llmProvider: event.model.provider,
-      llmInputMessages: stored?.event
-        ? v6NormalizedMessages(stored.event, fallbackSystem)
-        : undefined,
-      llmTools: stored?.event.tools,
+      provider: event.model.provider,
+      ...(llmInputMessages ? { llmInputMessages } : {}),
+      tools: stored?.event.tools,
       usage: eventUsage(event),
-      ...generationOutcome(event),
+      ...generationOutcome(event, this.messageNormalizerOptions),
     };
 
     if (stored?.handle) {
@@ -699,10 +729,13 @@ export class VercelAIRun {
     if (!trace) return;
 
     const startedAt = new Date();
-    const messages = withSystemMessage(
+    const rawMessages = withSystemMessage(
       resolveSystemForMessages(event, event.messages, this.fallbackSystem()),
       event.messages,
     );
+    const llmInputMessages = rawMessages
+      ? normalizeMessages(rawMessages, this.messageNormalizerOptions)
+      : undefined;
     const handle = trace.startGeneration({
       name: this.generationName({
         callId: event.callId,
@@ -711,14 +744,13 @@ export class VercelAIRun {
         content: [],
         performance: {},
       }),
-      input: messages,
       metadata: this.options.metadata,
       attributes: withIntegrationAttrs(),
       model: event.modelId,
       startedAt,
-      llmProvider: event.provider,
-      llmInputMessages: messages,
-      llmTools: event.tools,
+      provider: event.provider,
+      ...(llmInputMessages ? { llmInputMessages } : {}),
+      tools: event.tools,
     });
 
     this.v7Steps.set(event.stepNumber, { event, startedAt, handle });
@@ -733,19 +765,26 @@ export class VercelAIRun {
     if (!trace) return undefined;
     const startedAt = new Date();
     const fallbackSystem = this.fallbackSystem();
+    const rawMessages = v6NormalizedMessages(event, fallbackSystem);
+    const llmInputMessages = rawMessages
+      ? normalizeMessages(rawMessages, this.messageNormalizerOptions)
+      : undefined;
+    const fallbackInput = !llmInputMessages
+      ? v6Input(event, fallbackSystem)
+      : undefined;
     const handle = trace.startGeneration({
       name: this.generationName({
         stepNumber: event.stepNumber,
         model: event.model,
       }),
-      input: v6Input(event, fallbackSystem),
+      ...(fallbackInput !== undefined ? { input: fallbackInput } : {}),
       metadata: this.options.metadata,
       attributes: withIntegrationAttrs(),
       model: event.model.modelId,
       startedAt,
-      llmProvider: event.model.provider,
-      llmInputMessages: v6NormalizedMessages(event, fallbackSystem),
-      llmTools: event.tools,
+      provider: event.model.provider,
+      ...(llmInputMessages ? { llmInputMessages } : {}),
+      tools: event.tools,
     });
 
     this.latestGenerationId = handle.id;
@@ -766,11 +805,15 @@ export class VercelAIRun {
       event.performance?.stepTimeMs ?? event.performance?.responseTimeMs,
     );
     for (const toolCall of event.toolCalls ?? []) {
-      if (toolCall.toolCallId) {
+      const normalizedCallId = normalizeToolCallId(toolCall.toolCallId);
+      if (normalizedCallId) {
         this.generationSpanIdsByToolCallId.set(
-          toolCall.toolCallId,
+          normalizedCallId,
           stored.handle.id,
         );
+        if (toolCall.toolName) {
+          this.toolNamesByCallId.set(normalizedCallId, toolCall.toolName);
+        }
       }
     }
 
@@ -778,9 +821,9 @@ export class VercelAIRun {
       model: event.model.modelId,
       durationMs,
       endedAt: addMs(stored.startedAt, durationMs),
-      llmProvider: event.model.provider,
+      provider: event.model.provider,
       usage: eventUsage(event),
-      ...generationOutcome(event),
+      ...generationOutcome(event, this.messageNormalizerOptions),
     });
   }
 
@@ -808,7 +851,14 @@ export class VercelAIRun {
     const trace = this.resolveTrace();
     if (!trace) return;
 
-    const { toolCallId, toolName } = event.toolCall;
+    const toolCallId = normalizeToolCallId(event.toolCall.toolCallId);
+    const { toolName } = event.toolCall;
+    if (toolCallId) {
+      if (toolName) this.toolNamesByCallId.set(toolCallId, toolName);
+      if ("error" in outcome) {
+        this.failedToolCallIds.add(toolCallId);
+      }
+    }
     const storedTool = toolCallId
       ? this.toolExecutions.get(toolCallId)
       : undefined;
@@ -826,6 +876,7 @@ export class VercelAIRun {
         durationMs,
         endedAt: toolEndedAt,
         toolName,
+        toolCallId,
         ...outcome,
       });
       this.coverParent(storedTool.parentId, toolEndedAt);
@@ -843,6 +894,7 @@ export class VercelAIRun {
       name,
       parentId,
       toolName,
+      toolCallId,
       input: event.toolCall.input,
       metadata: this.options.metadata,
       attributes: withIntegrationAttrs(),

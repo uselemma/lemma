@@ -56,7 +56,16 @@ describe("openAIAgents reply text", () => {
 
     const streamed = jsonBody(fetchMock.mock.calls[0]);
     expect(streamed.trace.output).toBe("It arrives Friday.");
-    expect(streamed.trace.spans[0].output).toBe("It arrives Friday.");
+    expect(streamed.trace.spans[0].output).toBeUndefined();
+    expect(streamed.trace.spans[0].llm_output_messages).toEqual([
+      {
+        role: "assistant",
+        content: [
+          { type: "reasoning", text: "[encrypted]" },
+          { type: "text", text: "It arrives Friday." },
+        ],
+      },
+    ]);
 
     await processor.onTraceStart({
       traceId: "trace_chat",
@@ -87,6 +96,15 @@ describe("openAIAgents reply text", () => {
 
     const chat = jsonBody(fetchMock.mock.calls[1]);
     expect(chat.trace.output).toBe("Ships Friday.");
-    expect(chat.trace.spans[0].output).toBe("Ships Friday.");
+    expect(chat.trace.spans[0].output).toBeUndefined();
+    expect(chat.trace.spans[0].llm_output_messages).toEqual([
+      {
+        role: "assistant",
+        content: [
+          { type: "reasoning", text: "checking the shipment" },
+          { type: "text", text: "Ships Friday." },
+        ],
+      },
+    ]);
   });
 });

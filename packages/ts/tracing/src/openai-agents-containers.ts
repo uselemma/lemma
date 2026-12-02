@@ -13,6 +13,7 @@ export type SpanRecord = {
   traceId: string;
   type: string;
   parentId?: string | null;
+  toolCallId?: string;
   /** True once the span ended carrying its own output. */
   ownOutput: boolean;
   /** First input of a model call under this container, while it is open. */

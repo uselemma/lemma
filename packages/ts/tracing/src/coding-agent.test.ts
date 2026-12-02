@@ -115,6 +115,7 @@ describe("coding-agent turn assembly", () => {
         input: { cmd: "rg --files" },
         output: { output: "package.json" },
         tool_name: "exec_command",
+        tool_call_id: "tool-1",
         started_at: "2026-08-19T10:00:01.000Z",
         ended_at: "2026-08-19T10:00:02.000Z",
       }),
@@ -123,8 +124,10 @@ describe("coding-agent turn assembly", () => {
         name: "codex response",
         type: "generation",
         model: "gpt-5",
-        input: "Inspect the repository",
-        output: "I found the package manifest.",
+        llm_input_messages: [{ role: "user", content: "Inspect the repository" }],
+        llm_output_messages: [
+          { role: "assistant", content: "I found the package manifest." },
+        ],
         started_at: "2026-08-19T10:00:02.000Z",
         ended_at: "2026-08-19T10:00:03.000Z",
       }),
@@ -320,7 +323,9 @@ describe("coding-agent turn assembly", () => {
     expect(jsonBody(fetchMock.mock.calls[0]).trace.spans[0]).not.toHaveProperty(
       "status",
     );
-    expect(jsonBody(fetchMock.mock.calls[0]).trace.spans[0].error).toBeNull();
+    expect(
+      jsonBody(fetchMock.mock.calls[0]).trace.spans[0].error,
+    ).toBeUndefined();
   });
 
   it("emits the assistant generation without inventing unavailable timing", async () => {
@@ -357,8 +362,8 @@ describe("coding-agent turn assembly", () => {
         id: completed.generationId,
         type: "generation",
         model: "gpt-5",
-        input: "hello",
-        output: "done",
+        llm_input_messages: [{ role: "user", content: "hello" }],
+        llm_output_messages: [{ role: "assistant", content: "done" }],
         metadata: { timing_missing: true },
       }),
     ]);
@@ -540,7 +545,7 @@ describe("coding-agent turn assembly", () => {
     expect(
       payload.trace.spans
         .filter((span) => span.type === "generation")
-        .map((span) => [span.id, span.output]),
+        .map((span) => [span.id, span.llm_output_messages?.[0]?.content]),
     ).toEqual([
       [completed.generationId, "Draft"],
       [reopened.generationId, "Final"],

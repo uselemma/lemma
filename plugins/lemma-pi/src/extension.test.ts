@@ -8,6 +8,7 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { assertValidV1TracePayload } from "../../../test-support/trace-contract-validator.js";
 
 import {
   completeCodingAgentTurn,
@@ -104,6 +105,10 @@ describe("Pi extension compatibility adapter", () => {
     expect(
       new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("user-agent"),
     ).toMatch(/^@uselemma\/pi\/\d+\.\d+\.\d+$/);
+    assertValidV1TracePayload(
+      JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)),
+      "lemma-pi extension",
+    );
   });
 
   it("maps native Pi lifecycle events with sensitive tool data redacted", async () => {

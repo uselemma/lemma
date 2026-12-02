@@ -3,7 +3,6 @@ import {
   attachResultUsage,
   normalizeTokenUsage,
   toWireTokenUsage,
-  tokenUsageAttributes,
 } from "./usage";
 
 describe("normalizeTokenUsage", () => {
@@ -145,14 +144,16 @@ describe("normalizeTokenUsage", () => {
   });
 });
 
-describe("toWireTokenUsage / tokenUsageAttributes", () => {
-  it("converts to snake_case wire format and GenAI attributes", () => {
+describe("toWireTokenUsage", () => {
+  it("converts to snake_case wire format", () => {
     const usage = {
       inputTokens: 1,
       outputTokens: 2,
       cacheReadInputTokens: 3,
       cacheCreationInputTokens: 4,
       reasoningOutputTokens: 5,
+      audioInputTokens: 6,
+      audioOutputTokens: 7,
     };
     expect(toWireTokenUsage(usage)).toEqual({
       input_tokens: 1,
@@ -160,15 +161,8 @@ describe("toWireTokenUsage / tokenUsageAttributes", () => {
       cache_read_input_tokens: 3,
       cache_creation_input_tokens: 4,
       reasoning_output_tokens: 5,
-    });
-    expect(tokenUsageAttributes(usage)).toEqual({
-      "gen_ai.usage.input_tokens": 1,
-      "llm.token_count.prompt": 1,
-      "gen_ai.usage.output_tokens": 2,
-      "llm.token_count.completion": 2,
-      "gen_ai.usage.cache_read.input_tokens": 3,
-      "gen_ai.usage.cache_creation.input_tokens": 4,
-      "gen_ai.usage.reasoning.output_tokens": 5,
+      audio_input_tokens: 6,
+      audio_output_tokens: 7,
     });
   });
 
@@ -198,10 +192,7 @@ describe("attachResultUsage", () => {
       }),
     ).toBe(1);
     expect(gen.usage).toEqual({ input_tokens: 30, output_tokens: 9 });
-    expect(gen.attributes).toMatchObject({
-      "gen_ai.usage.input_tokens": 30,
-      "gen_ai.usage.output_tokens": 9,
-    });
+    expect(gen.attributes).toEqual({});
     expect(tool).not.toHaveProperty("usage");
   });
 

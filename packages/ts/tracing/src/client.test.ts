@@ -68,6 +68,7 @@ describe("Lemma", () => {
     );
 
     const body = jsonBody(fetchMock.mock.calls[0]);
+    expect(body.schema_version).toBe(1);
     expect(body.project_id).toBe("10000000-0000-0000-0000-000000000001");
     expect(body.trace).toMatchObject({
       name: "support-agent",
@@ -84,8 +85,10 @@ describe("Lemma", () => {
         input: { query: "order" },
         output: { status: "shipped" },
         duration_ms: 25,
+        tool_parameters: { query: "string" },
         attributes: {
-          "tool.parameters": JSON.stringify({ query: "string" }),
+          "lemma.sdk.language": "typescript",
+          "lemma.sdk.integration": "manual",
         },
       },
       {
@@ -93,13 +96,11 @@ describe("Lemma", () => {
         type: "generation",
         model: "gpt-4o",
         duration_ms: 40,
+        invocation_parameters: { temperature: 0.2 },
+        llm_input_messages: [{ role: "user", content: "where is my order?" }],
         attributes: {
-          "llm.invocation_parameters": JSON.stringify({ temperature: 0.2 }),
-          "llm.input_messages.0.message.role": "user",
-          "llm.input_messages.0.message.content": "where is my order?",
-          "llm.model_name": "gpt-4o",
-          "gen_ai.request.model": "gpt-4o",
-          "ai.model.id": "gpt-4o",
+          "lemma.sdk.language": "typescript",
+          "lemma.sdk.integration": "manual",
         },
       },
     ]);
@@ -201,7 +202,7 @@ describe("Lemma", () => {
     expect(jsonBody(fetchMock.mock.calls[0]).trace.spans).toEqual([]);
   });
 
-  it("emits wire usage + GenAI attributes from recordGeneration", async () => {
+  it("emits wire usage and clean provenance from recordGeneration", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const lemma = new Lemma({
       apiKey: "key",
@@ -230,6 +231,7 @@ describe("Lemma", () => {
     expect(body.trace.spans[0]).toMatchObject({
       type: "generation",
       model: "gpt-4o",
+      provider: "openai",
       usage: {
         input_tokens: 100,
         output_tokens: 20,
@@ -237,21 +239,12 @@ describe("Lemma", () => {
         reasoning_output_tokens: 5,
       },
       attributes: {
-        "llm.provider": "openai",
-        "gen_ai.system": "openai",
-        "gen_ai.usage.input_tokens": 100,
-        "gen_ai.usage.output_tokens": 20,
-        "gen_ai.usage.cache_read.input_tokens": 40,
-        "gen_ai.usage.reasoning.output_tokens": 5,
-        "llm.token_count.prompt": 100,
-        "llm.token_count.completion": 20,
         "lemma.sdk.language": "typescript",
         "lemma.sdk.integration": "manual",
-        "llm.model_name": "gpt-4o",
-        "gen_ai.request.model": "gpt-4o",
-        "ai.model.id": "gpt-4o",
       },
     });
+    expect(body.trace.spans[0].attributes).not.toHaveProperty("llm.model_name");
+    expect(body.trace.spans[0].attributes).not.toHaveProperty("gen_ai.usage.input_tokens");
   });
 
   it("omits usage when absent and emits zeros when explicitly provided", async () => {
@@ -285,12 +278,12 @@ describe("Lemma", () => {
       "gen_ai.usage.input_tokens",
     );
     expect(body.trace.spans[1]).toMatchObject({
+      provider: "openai",
       usage: { input_tokens: 0, output_tokens: 0 },
-      attributes: {
-        "gen_ai.usage.input_tokens": 0,
-        "gen_ai.usage.output_tokens": 0,
-      },
     });
+    expect(body.trace.spans[1].attributes).not.toHaveProperty(
+      "gen_ai.usage.input_tokens",
+    );
   });
 
   it("keeps recordGeneration usage on toPayload", () => {
@@ -519,17 +512,9 @@ describe("Lemma", () => {
         message: "Your order arrives Friday.",
         sendAsVoiceNote: false,
       },
-      attributes: {
-        "lemma.tool.kind": "user_message",
-        "lemma.tool.message": "Your order arrives Friday.",
-      },
+      user_facing_message: "Your order arrives Friday.",
     });
-    expect(body.trace.spans[1]).not.toHaveProperty(
-      "attributes.lemma.tool.kind",
-    );
-    expect(body.trace.spans[1]).not.toHaveProperty(
-      "attributes.lemma.tool.message",
-    );
+    expect(body.trace.spans[1]).not.toHaveProperty("user_facing_message");
   });
 
   it("preserves a user-facing message on a live tool handle", async () => {
@@ -550,10 +535,7 @@ describe("Lemma", () => {
     });
 
     const body = jsonBody(fetchMock.mock.calls[0]);
-    expect(body.trace.spans[0].attributes).toMatchObject({
-      "lemma.tool.kind": "user_message",
-      "lemma.tool.message": "I found it.",
-    });
+    expect(body.trace.spans[0].user_facing_message).toBe("I found it.");
   });
 
   it("supports no-argument trace handles with nested shorthand observations", async () => {
@@ -888,7 +870,7 @@ describe("Lemma", () => {
     for (const call of fetchMock.mock.calls) {
       const body = jsonBody(call);
       expect(body.trace.status).toBeUndefined();
-      expect(body.trace.error).toBeNull();
+      expect(body.trace.error).toBeUndefined();
       expect(body.trace.output).toBe("ok");
     }
   });
