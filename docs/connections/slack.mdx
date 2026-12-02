@@ -28,7 +28,11 @@ This delivers issue alerts, and optionally Issue Briefs, into your Slack workspa
   </Step>
 </Steps>
 
-Slack alerts on each issue at most twice: once when it reaches yellow priority and once at red. Red can come first. Slack doesn’t post when an issue is resolved, dismissed, or reopens; [webhooks](/connections/webhooks) report those changes.
+Slack alerts on each issue at most twice: a **Watch** alert when the issue becomes a priority, and an **Urgent** alert, marked ⚠️, when it becomes a top priority, based on how severe it is and how many conversations it affects. An issue can go straight to Urgent. Slack doesn’t post when an issue is resolved, dismissed, or reopens; [webhooks](/connections/webhooks) report those changes.
+
+Each alert shows the issue’s title, an example of what went wrong, who it affected, when it was first seen, the agent, and its occurrences, with a chart of the last two weeks. **Open issue in Lemma** opens the issue, and **Download issue as Markdown** gives you its details as a file for your notes or your coding agent.
+
+Right after the alert, Lemma replies in its thread with evidence from one occurrence: what the user asked, what the tools returned, and what the agent said, each labeled by who said it. A call that failed is marked with its status and how long it ran. Open the issue in Lemma for every occurrence.
 
 Disconnecting the workspace stops delivery for the whole organization; reconnect from the same settings to restore it. Connecting Slack never creates Linear tickets and never files issues on its own; it only notifies you about issues Lemma already detected. Owners and admins are the only ones who can connect or disconnect the workspace, but once it’s connected, any project member can set the alert channel and briefs, subject to their own Slack channel membership.
 
