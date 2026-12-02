@@ -13,6 +13,7 @@
 // ("Interactive prompt") documents that path once.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -38,11 +39,17 @@ if (!name || !examples.includes(name)) {
 }
 
 const pkg = `@lemma/example-${name}`;
-const run = (command, args) =>
-  spawnSync(command, args, {
+
+// Run turbo's own Node launcher instead of `pnpm exec turbo`. No shell sits in
+// between on any platform, so a question with &, |, > or " reaches turbo
+// intact (on Windows, going through pnpm.cmd and cmd.exe would mangle it).
+// pnpm still runs the example's start script through a shell when turbo
+// starts it, so on Windows a question mixing " with & | > can break there.
+const turbo = createRequire(import.meta.url).resolve("turbo/bin/turbo");
+const run = (args) =>
+  spawnSync(process.execPath, [turbo, ...args], {
     cwd: root,
     stdio: "inherit",
-    shell: process.platform === "win32",
   }).status ?? 1;
 
 if (question.length === 0) {
@@ -54,9 +61,7 @@ if (question.length === 0) {
 }
 
 process.exit(
-  run("pnpm", [
-    "exec",
-    "turbo",
+  run([
     "run",
     "start",
     `--filter=${pkg}`,
