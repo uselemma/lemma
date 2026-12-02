@@ -14,7 +14,7 @@ cp examples/.env.example examples/.env
 
 Fill in `LEMMA_API_KEY`, `LEMMA_PROJECT_ID`, and `OPENAI_API_KEY`. Optional: `LEMMA_RELEASE`, `LEMMA_USER_ID`, `LEMMA_DEBUG=1`.
 
-Then `pnpm install` and `uv sync` from the repo root. Run a TypeScript example with `pnpm example <name>`, where `<name>` is its folder: it builds the local `@uselemma/tracing` package first (cached after the first run), then starts the example. To type-check the examples, run `pnpm type-check` from the repo root, which builds the package first.
+Then `pnpm install` and `uv sync` from the repo root. Run a TypeScript example with `pnpm example <name>`, where `<name>` is its folder: it builds the local `@uselemma/tracing` package first (cached after the first run), then asks the example your question. For the interactive prompt, run `pnpm build`, then `pnpm --filter @lemma/example-<name> start`. To type-check the examples, run `pnpm type-check` from the repo root, which builds the package first.
 
 ## TypeScript
 
@@ -29,7 +29,7 @@ Then `pnpm install` and `uv sync` from the repo root. Run a TypeScript example w
 
 ```bash
 pnpm example direct-sdk "How do I instrument a Vercel AI agent?"
-pnpm example direct-sdk   # REPL
+pnpm build && pnpm --filter @lemma/example-direct-sdk start   # REPL
 ```
 
 Adapters own the root — pass the handler, processor, exporter, or telemetry helper. Use `lemma.trace()` only in the no-framework folders.

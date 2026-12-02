@@ -1,10 +1,13 @@
 #!/usr/bin/env node
-// Run a TypeScript example from a fresh clone: build what it depends on with
-// Turbo (cached, so a second run doesn't rebuild), then start it.
+// Ask a TypeScript example one question from a fresh clone. Turbo's `start`
+// task builds what the example depends on (cached after the first run), then
+// starts it.
 //
-//   pnpm example <name> [question...]
+//   pnpm example <name> <question>
 //
-// <name> is a folder under examples/, such as direct-sdk or vercel-ai.
+// <name> is a folder under examples/, such as direct-sdk or vercel-ai. Turbo
+// doesn't pass typed input to a task, so the interactive prompt runs without
+// Turbo: `pnpm build`, then `pnpm --filter @lemma/example-<name> start`.
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -26,7 +29,7 @@ const examples = readdirSync(join(root, "examples"), { withFileTypes: true })
 const [name, ...question] = process.argv.slice(2);
 if (!name || !examples.includes(name)) {
   console.error(
-    `Usage: pnpm example <name> [question]\nExamples: ${examples.join(", ")}`,
+    `Usage: pnpm example <name> <question>\nExamples: ${examples.join(", ")}`,
   );
   process.exit(name ? 1 : 0);
 }
@@ -39,14 +42,26 @@ const run = (command, args) =>
     shell: process.platform === "win32",
   }).status ?? 1;
 
-const built = run("pnpm", [
-  "exec",
-  "turbo",
-  "run",
-  "build",
-  `--filter=${pkg}^...`,
-  "--output-logs=errors-only",
-]);
-if (built !== 0) process.exit(built);
+if (question.length === 0) {
+  console.error(
+    `Pass a question: pnpm example ${name} "How do I instrument it?"\n` +
+      `For the interactive prompt: pnpm build, then pnpm --filter ${pkg} start`,
+  );
+  process.exit(1);
+}
 
-process.exit(run("pnpm", ["--filter", pkg, "start", ...question]));
+process.exit(
+  run("pnpm", [
+    "exec",
+    "turbo",
+    "run",
+    "start",
+    `--filter=${pkg}`,
+    // Keep the shell's LEMMA_* / OPENAI_* keys; strict mode would drop them.
+    "--env-mode=loose",
+    "--ui=stream",
+    "--log-prefix=none",
+    "--",
+    ...question,
+  ]),
+);
