@@ -110,18 +110,21 @@ Each row is one day. `p95_ms` is in milliseconds.
 
 ### Tools that fail most
 
-Rank tools by failed calls, leaving out [cancelled runs](/reference/analytics-query#cancelled-runs) as the [Analytics](/platform/analytics) page does. On `tool.called`, `error` is `1` when the tool span failed and `0` otherwise, and `cancelled` is `1` when the call ran in a run its caller stopped. The `failures` measure sums `error` over calls that weren’t cancelled, and `cancelled_calls` counts the calls in cancelled runs:
+Rank tools by failed calls, leaving out [cancelled runs](/reference/analytics-query#cancelled-runs) as the [Analytics](/platform/analytics) page does. On `tool.called`, `error` is `1` when the tool span failed and `0` otherwise. `cancelled` is `1` when the call ran in a run its caller stopped.
+
+The `errors` measure sums `error` over calls that weren’t cancelled, and `cancelled_calls` counts the calls in cancelled runs. The filter drops calls with no tool name, as the dashboard does:
 
 ```json
 {
   "from": "tool.called",
   "start": "2026-09-23T00:00:00.000Z",
   "end_exclusive": "2026-09-30T00:00:00.000Z",
+  "filters": [{ "field": "tool", "op": "neq", "value": "" }],
   "group_by": [{ "field": "tool", "as": "tool" }],
   "measures": [
     { "as": "calls", "agg": "count" },
     {
-      "as": "failures",
+      "as": "errors",
       "agg": "sum",
       "field": "error",
       "filter": { "field": "cancelled", "op": "eq", "value": 0 }
@@ -132,18 +135,18 @@ Rank tools by failed calls, leaving out [cancelled runs](/reference/analytics-qu
       "filter": { "field": "cancelled", "op": "eq", "value": 1 }
     }
   ],
-  "order_by": [{ "measure": "failures", "direction": "desc" }],
+  "order_by": [{ "measure": "errors", "direction": "desc" }],
   "limit": 20
 }
 ```
 
-The tool’s error rate is `failures / (calls - cancelled_calls)`, the formula in [Error rates in preset views](/reference/analytics-query#error-rates-in-preset-views). This row is 4.5%:
+The tool’s error rate is `errors / (calls - cancelled_calls)`, as in the `tool_aggregates` preset view: see [Error rates in preset views](/reference/analytics-query#error-rates-in-preset-views). This row is 4.5%:
 
 ```json
-{ "tool": "search_docs", "calls": 410, "failures": 18, "cancelled_calls": 10 }
+{ "tool": "search_docs", "calls": 410, "errors": 18, "cancelled_calls": 10 }
 ```
 
-`failures` is `null` when every call to that tool ran in a cancelled run.
+`errors` is `null` when every call to that tool ran in a cancelled run, and the tool has no error rate.
 
 ### Estimated cost by model
 
@@ -169,7 +172,7 @@ The row reports the estimate in `estimated_cost_usd`, not under the `cost` alias
 
 ### Run error rate by agent
 
-Count each agent’s failed and finished runs, as the agent scorecard does. On `trace.processed`, `run_status` is `ERROR` for a failed run, and `OK` or `ERROR` for a finished one, so a cancelled run and a trace with no root span count toward neither:
+Count each agent’s failed and finished runs, as the agent scorecard does. On `trace.processed`, `run_status` is `ERROR` for a failed run, and `OK` or `ERROR` for a finished one. A cancelled run and a trace with no root span count toward neither:
 
 ```json
 {
@@ -194,7 +197,7 @@ Count each agent’s failed and finished runs, as the agent scorecard does. On `
 }
 ```
 
-The agent’s run error rate is `failed_runs / finished_runs`, which equals `failed_runs / (root_status_known - cancelled_runs)` in the preset views. This row is 7.5%:
+The agent’s run error rate is `failed_runs / finished_runs`, which matches `error_rate` in the `agent_scorecard` preset view. This row is 7.5%:
 
 ```json
 {

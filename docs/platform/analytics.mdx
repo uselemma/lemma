@@ -31,23 +31,23 @@ Headline stats for the window include trace count, errors, p50 and p95 end-to-en
 
 Below the headline stats, you can add, remove, and reorder widgets. Lemma only offers a widget once its required telemetry is present:
 
-- **Agent scorecard**: volume, latency, run error rate, tools, tokens, and cost per agent
+- **Agent scorecard**: volume, latency, run error rate, tools, and cost per agent
 - **Trace latency over time**: p50 and p95 latency plotted across the window
 - **Model comparison**: traces, tokens, and estimated cost by model
 - **Cost by model**: stacked estimated cost over time
 - **Tool call volume**: stacked calls by tool
-- **Tool comparison**: calls, latency, tool error rate, and share of traces by tool
+- **Tool comparison**: calls, tool error rate, and latency by tool
 - **Error rate**: the run error rate over time, with the failed and finished run counts
 - **Failing tools over time**: stacked failed tool calls by tool
 - **Error concentration**: failed spans ranked by span name, linking into Traces
 
-Errors and error rates leave out cancelled runs, the runs their callers stopped, since a stop isn’t an agent failure:
+Errors and error rates leave out [cancelled runs](/reference/analytics-query#cancelled-runs), the runs their callers stopped, since a stop isn’t an agent failure:
 
-- **Run error rate**: failed runs over finished runs, the runs with a root status that weren’t cancelled. The **Error rate** widget names the cancelled runs and the traces with no root span that it didn’t count
+- **Run error rate**: failed runs over finished runs, the runs with a root status that weren’t cancelled. The **Error rate** widget shows how many cancelled runs and traces with no root span it left out
 - **Tool error rate**: failed calls over calls in runs that weren’t cancelled
-- **Error counts**: the headline errors, **Failing tools over time**, and **Error concentration** count only runs that weren’t cancelled
+- **Error counts**: the headline errors and **Error concentration** count failed spans, and **Failing tools over time** counts failed tool calls, only in runs that weren’t cancelled
 
-Trace counts, latency, tokens, and cost include every run. [Error rates in preset views](/reference/analytics-query#error-rates-in-preset-views) gives the formulas.
+Trace and tool call counts, latency, tokens, and cost include every run. [Error rates in preset views](/reference/analytics-query#error-rates-in-preset-views) gives the formulas.
 
 <Note>
   Cost figures are estimated model cost calculated from recorded usage, not a billed invoice. Lemma doesn’t claim you were charged a specific amount on this page.
