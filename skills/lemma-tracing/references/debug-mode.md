@@ -274,7 +274,7 @@ Symptom: traces are delayed, inconsistent, or missing only in production.
 Use debug mode like this:
 
 1. Confirm `trace sent` appears before the handler returns or the job exits.
-2. Await the trace; do not fire and forget. In TypeScript, `await lemma.trace(...)`. In Python, use `await lemma.async_trace(...)` for an `async def` callback; from Python SDK 7.15.0, sync `lemma.trace()` raises a `TypeError` when given one.
+2. Await the trace; do not fire and forget. In TypeScript, `await lemma.trace(...)`. In Python, use `await lemma.async_trace(...)` for an `async def` callback; see [Callback Trace](direct-sdk.md#callback-trace).
 3. For TypeScript handles, call and await `trace.end(...)` in `finally` or the terminal callback.
 4. Avoid recording child work after the root callback has returned unless using detached recording by ID and an explicit `trace.end(...)` path.
 5. In Python async code, move a timeout that wraps `lemma.async_trace(...)` inside the callback. A cancelled `async_trace` uploads in the background, so the runtime can freeze before `trace sent` appears; a timeout inside the callback raises `TimeoutError`, and `async_trace` uploads the run before it re-raises.
