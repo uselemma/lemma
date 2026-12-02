@@ -82,7 +82,7 @@ If the smoke trace succeeds but the real agent does not, credentials and network
 | What you see | What it means | What to do |
 | --- | --- | --- |
 | No Lemma logs | Debug mode is not enabled in this process, or the traced path is not running | Confirm env/config in the running server, job worker, or route handler; add a temporary app log next to `lemma.trace(...)` |
-| `trace started`, but no `sending trace` | The callback did not finish, threw before send, or an open handle was not ended | Await `lemma.trace(...)` (`lemma.async_trace(...)` in Python async code); call and await `trace.end(...)`; inspect thrown errors and finalization callbacks |
+| `trace started`, but no `sending trace` | The callback did not finish, threw before send, or an open handle was not ended | Await `lemma.trace(...)` ([`lemma.async_trace(...)`](direct-sdk.md#callback-trace) in Python async code); call and await `trace.end(...)`; inspect thrown errors and finalization callbacks |
 | `trace handle created`, but no `sending trace` | A TypeScript handle exists but never reaches terminal finalization | End it from the final callback, stream terminal event, queue completion, or `finally` block |
 | `sending trace`, then `trace ingest failed` | The SDK reached Lemma, but ingest rejected the request | Match the status and body to the list in [Debug Missing Traces](#debug-missing-traces) |
 | `trace sent`, but dashboard is wrong | Delivery worked; the payload shape is wrong or incomplete | Compare child count, parent IDs, and contract fields, then fix recording calls |
@@ -91,7 +91,7 @@ If the smoke trace succeeds but the real agent does not, credentials and network
 
 1. Run the smoke trace in the target runtime.
 2. If there are no SDK logs, the process is wrong or debug mode is not enabled.
-3. If there is `trace ingest failed`, read the status and the response body in the log. Trust them over the SDK's own hint, which gives the wrong cause for some codes (a `404` hint says the base URL is likely wrong):
+3. If there is `trace ingest failed`, read the status and the response body in the log. Until the SDK's hints are corrected, trust those over its `hint`, which names the wrong cause for some codes, such as a `404`:
    - `401`: the API key is missing, invalid or revoked.
    - `404` "Project not found": the project ID is wrong, or this key can't see it (another organization's project, or a key limited to a different project). A `404` with any other body means `baseUrl` isn't a Lemma API.
    - `400`: ingest rejected the payload; the body's `detail` names why, such as a project ID that isn't a UUID, an empty trace or span name, a duplicate span ID, or invalid JSON.
