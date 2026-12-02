@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { captureWarnings, jsonBody, withFakeTimers } from "../test-helpers";
 import { Lemma } from "./client";
+import { disableDebugMode, enableDebugMode } from "./debug-mode";
 import { INGEST_MAX_ATTEMPTS } from "./delivery";
 import { resetIntegrationClientErrors } from "./integration-client";
 import { CANCELLED_METADATA_KEY, vercelAI } from "./vercel-ai";
@@ -56,6 +57,35 @@ describe("vercelAI", () => {
         model: "gpt-4o",
       },
     ]);
+  });
+
+  it("logs trace handle created, not trace started, for a managed run in debug mode", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});
+    enableDebugMode();
+    try {
+      const integration = vercelAI({
+        apiKey: "key",
+        projectId: "10000000-0000-0000-0000-000000000001",
+        fetch: fetchMock as typeof fetch,
+      });
+      integration.onStart?.({
+        callId: "call-debug",
+        functionId: "support-agent",
+        model: { provider: "openai", modelId: "gpt-4o" },
+        prompt: "hi",
+      });
+      await integration.onEnd?.({ callId: "call-debug", text: "hello" });
+      await integration.flush();
+
+      const lines = logSpy.mock.calls.map(([line]) => line);
+      expect(lines).toContain("[LEMMA:client] trace handle created");
+      expect(lines).not.toContain("[LEMMA:client] trace started");
+      expect(lines).toContain("[LEMMA:client] trace sent");
+    } finally {
+      disableDebugMode();
+      logSpy.mockRestore();
+    }
   });
 
   it("uses vercelAI agentName for managed traces", async () => {
