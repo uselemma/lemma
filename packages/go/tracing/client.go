@@ -200,31 +200,6 @@ type sendFailure struct {
 	retryAfter time.Duration
 }
 
-// IngestError is the error Lemma's ingest answered with: a non-2xx status.
-// [Trace.End] wraps it, so find it with [errors.As]. A network error or a
-// timeout is returned unchanged instead.
-type IngestError struct {
-	// Status is the HTTP status ingest answered with.
-	Status int
-	// Retryable reports whether resending the same trace can succeed: a 408,
-	// a 429, or a 5xx.
-	Retryable bool
-	// Body is the response body, often JSON with a "detail" naming the
-	// problem. At most 64 KiB is kept.
-	Body string
-}
-
-func (e *IngestError) Error() string {
-	message := fmt.Sprintf("ingest returned %d", e.Status)
-	if hint := ingestFailureHint(e.Status); hint != "" {
-		message += " (" + hint + ")"
-	}
-	if detail := strings.TrimSpace(e.Body); detail != "" {
-		message += ": " + detail
-	}
-	return message
-}
-
 func isRetryableIngestStatus(status int) bool {
 	return status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500
 }
@@ -259,20 +234,6 @@ func (c *Client) sendOnce(body []byte, timeout time.Duration) *sendFailure {
 		retryable:  failure.Retryable,
 		retryAfter: parseRetryAfter(response.Header.Get("Retry-After")),
 	}
-}
-
-func ingestFailureHint(status int) string {
-	switch status {
-	case http.StatusUnauthorized:
-		return "check LEMMA_API_KEY"
-	case http.StatusForbidden:
-		return "API key doesn't own this project_id"
-	case http.StatusNotFound:
-		return "base URL likely wrong (not the Lemma API)"
-	case http.StatusTooManyRequests:
-		return "ingest rate limit exceeded; lower the trace rate if it persists"
-	}
-	return ""
 }
 
 // parseRetryAfter reads the delta-seconds form; an HTTP date falls back to

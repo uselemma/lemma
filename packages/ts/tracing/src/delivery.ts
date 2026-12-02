@@ -1,6 +1,6 @@
 import { pickResponseHeaders } from "./debug-delivery";
 import { lemmaDebug } from "./debug-mode";
-import { describeError, failureMessage } from "./error-message";
+import { describeError } from "./error-message";
 
 /**
  * Sends per `ingest()` call. Queue and plugin producers keep their own retry
@@ -58,7 +58,7 @@ export class IngestError extends Error {
 
   constructor(status: number, body: string) {
     super(
-      `@uselemma/tracing: failed to ingest trace (${status})${body ? `: ${body}` : ""}`,
+      `@uselemma/tracing: failed to ingest trace: ${ingestFailureReason(status, body)}`,
     );
     this.name = "IngestError";
     this.status = status;
@@ -67,6 +67,17 @@ export class IngestError extends Error {
   }
 }
 
+/** The `detail` ingest returns for a project this API key can't use. */
+const PROJECT_NOT_FOUND_DETAIL = "Project not found";
+/** How much of ingest's answer a warning repeats, `detail` or body. */
+export const INGEST_BODY_SNIPPET_CHARS = 200;
+
+/**
+ * Names the likely fix. Ingest answers every rejection with a JSON `detail`,
+ * so the body tells a wrong project ID ("Project not found") from a `baseUrl`
+ * that reached some other server or path. A `403` has several narrow causes,
+ * so it gets no hint and its `detail` speaks for it.
+ */
 export function ingestFailureHint(
   status: number,
   body: string,
@@ -78,15 +89,94 @@ export function ingestFailureHint(
       return responseDetail(body) ?? "ingest rejected the payload as invalid";
     case 401:
       return "check LEMMA_API_KEY";
-    case 403:
-      return "API key doesn't own this project_id";
+    case 402:
+      return "the organization has no active subscription";
+    case 404:
+      return responseDetail(body) === PROJECT_NOT_FOUND_DETAIL
+        ? "check LEMMA_PROJECT_ID, and that the API key can access that project"
+        : "baseUrl likely wrong: the response isn't from Lemma's ingest API";
     case 429:
       return "ingest rate limit exceeded; lower the trace rate if it persists";
-    case 404:
-      return "baseUrl likely wrong (not Lemma API)";
     default:
       return undefined;
   }
+}
+
+/**
+ * What ingest said: its `detail`, or the start of a body that isn't ingest's
+ * JSON, such as another server's error page.
+ */
+export function ingestResponseSummary(body: string): string | undefined {
+  return responseDetail(body) ?? clip(body);
+}
+
+/**
+ * One line, cut at `INGEST_BODY_SNIPPET_CHARS` code points: a server that
+ * isn't ingest controls this text, so it never floods a warning.
+ */
+function clip(text: string): string | undefined {
+  const line = text.replace(/\s+/g, " ").trim();
+  if (!line) return undefined;
+  const chars = Array.from(line);
+  return chars.length > INGEST_BODY_SNIPPET_CHARS
+    ? `${chars.slice(0, INGEST_BODY_SNIPPET_CHARS).join("")}…`
+    : line;
+}
+
+/**
+ * Completes "dropped trace <id> after N attempts: …" for a rejection: the
+ * status, the hint, and what ingest said, unless the hint already says it.
+ */
+export function ingestFailureReason(status: number, body: string): string {
+  const hint = ingestFailureHint(status, body);
+  const summary = ingestResponseSummary(body);
+  return (
+    `ingest returned ${status}` +
+    (hint ? ` (${hint})` : "") +
+    (summary && !repeats(hint, summary) ? `: ${summary}` : "")
+  );
+}
+
+/**
+ * The smoke test's hints for a rejection: the hint, then what ingest said,
+ * unless the hint already says it.
+ */
+export function ingestFailureHints(status: number, body: string): string[] {
+  const hint = ingestFailureHint(status, body);
+  const summary = ingestResponseSummary(body);
+  return [
+    ...(hint ? [hint] : []),
+    ...(summary && !repeats(hint, summary) ? [`ingest said: ${summary}`] : []),
+  ];
+}
+
+/** Whether `hint` already says `summary`, as a 400's or a 429's does. */
+function repeats(hint: string | undefined, summary: string): boolean {
+  return !!hint && hint.toLowerCase().includes(summary.toLowerCase());
+}
+
+/**
+ * A network failure with its cause. Node's `fetch` throws `TypeError: fetch
+ * failed` and keeps the reason, such as `ECONNREFUSED` or a TLS error, on
+ * `error.cause`.
+ */
+export function describeSendError(error: unknown): string {
+  const message = describeError(error);
+  const cause = error instanceof Error ? error.cause : undefined;
+  if (typeof cause === "string" && cause.trim()) {
+    return `${message} (${cause.trim()})`;
+  }
+  if (cause == null || typeof cause !== "object") return message;
+  const code =
+    "code" in cause && typeof cause.code === "string" ? cause.code : undefined;
+  const causeMessage =
+    "message" in cause && typeof cause.message === "string"
+      ? cause.message.trim()
+      : "";
+  if (!causeMessage) return code ? `${message} (${code})` : message;
+  return code && !causeMessage.includes(code)
+    ? `${message} (${code}: ${causeMessage})`
+    : `${message} (${causeMessage})`;
 }
 
 function responseDetail(body: string): string | undefined {
@@ -96,7 +186,7 @@ function responseDetail(body: string): string | undefined {
       typeof parsed === "object" && parsed !== null && "detail" in parsed
         ? parsed.detail
         : undefined;
-    return typeof detail === "string" && detail ? detail : undefined;
+    return typeof detail === "string" ? clip(detail) : undefined;
   } catch {
     return undefined;
   }
@@ -279,7 +369,7 @@ async function sendOnce(
       return {
         ok: false,
         error,
-        reason: `ingest returned ${response.status}${hint ? ` (${hint})` : ""}`,
+        reason: ingestFailureReason(response.status, body),
         retryable: error.retryable,
         retryAfterMs: parseRetryAfterMs(response.headers.get("retry-after")),
       };
@@ -287,12 +377,12 @@ async function sendOnce(
   } catch (error) {
     lemmaDebug("client", "trace ingest failed", {
       ...log,
-      error: failureMessage(error) ?? String(error),
+      error: describeSendError(error),
     });
     return {
       ok: false,
       error,
-      reason: describeError(error),
+      reason: describeSendError(error),
       retryable: true,
       retryAfterMs: null,
     };

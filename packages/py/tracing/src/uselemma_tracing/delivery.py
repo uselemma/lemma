@@ -74,18 +74,85 @@ def _failed_after(attempts: int, attempt: _SendFailed) -> DeliveryFailure:
     )
 
 
+# The ``detail`` ingest returns for a project this API key can't use.
+_PROJECT_NOT_FOUND_DETAIL = "Project not found"
+# How much of ingest's answer a warning repeats, ``detail`` or body.
+INGEST_BODY_SNIPPET_CHARS = 200
+
+
 def ingest_failure_hint(status: int, body: str) -> str | None:
+    """Name the likely fix.
+
+    Ingest answers every rejection with a JSON ``detail``, so the body tells a
+    wrong project ID ("Project not found") from a ``base_url`` that reached
+    some other server or path. A 403 has several narrow causes, so it gets no
+    hint and its ``detail`` speaks for it.
+    """
     if status == 400:
         # A 400 is never retried, so the warning carries the ``detail`` that
         # ingest returns naming what it rejected.
         return _response_detail(body) or "ingest rejected the payload as invalid"
+    if status == 404:
+        if _response_detail(body) == _PROJECT_NOT_FOUND_DETAIL:
+            return "check LEMMA_PROJECT_ID, and that the API key can access that project"
+        return "base_url likely wrong: the response isn't from Lemma's ingest API"
     hints = {
         401: "check LEMMA_API_KEY",
-        403: "API key doesn't own this project_id",
+        402: "the organization has no active subscription",
         429: "ingest rate limit exceeded; lower the trace rate if it persists",
-        404: "baseUrl likely wrong (not Lemma API)",
     }
     return hints.get(status)
+
+
+def ingest_response_summary(body: str) -> str | None:
+    """What ingest said: its ``detail``, or the start of a body that isn't
+    ingest's JSON, such as another server's error page."""
+    if not isinstance(body, str):
+        # A custom transport may return something else; the status still
+        # classifies the failure.
+        return None
+    return _response_detail(body) or _clip(body)
+
+
+def _clip(text: str) -> str | None:
+    """One line, cut at ``INGEST_BODY_SNIPPET_CHARS`` characters: a server
+    that isn't ingest controls this text, so it never floods a warning."""
+    line = " ".join(text.split())
+    if not line:
+        return None
+    if len(line) > INGEST_BODY_SNIPPET_CHARS:
+        return f"{line[:INGEST_BODY_SNIPPET_CHARS]}…"
+    return line
+
+
+def ingest_failure_hints(status: int, body: str) -> list[str]:
+    """The smoke test's hints for a rejection: the hint, then what ingest
+    said, unless the hint already says it."""
+    hint = ingest_failure_hint(status, body)
+    summary = ingest_response_summary(body)
+    hints = [hint] if hint else []
+    if summary and not _repeats(hint, summary):
+        hints.append(f"ingest said: {summary}")
+    return hints
+
+
+def _repeats(hint: str | None, summary: str) -> bool:
+    """Whether ``hint`` already says ``summary``, as a 400's or a 429's does."""
+    return bool(hint) and summary.lower() in hint.lower()
+
+
+def ingest_failure_reason(status: int, body: str) -> str:
+    """Complete "dropped trace <id> after N attempts: ..." for a rejection:
+    the status, the hint, and what ingest said, unless the hint already is
+    that."""
+    hint = ingest_failure_hint(status, body)
+    summary = ingest_response_summary(body)
+    reason = f"ingest returned {status}"
+    if hint:
+        reason += f" ({hint})"
+    if summary and not _repeats(hint, summary):
+        reason += f": {summary}"
+    return reason
 
 
 def _response_detail(body: str) -> str | None:
@@ -94,7 +161,7 @@ def _response_detail(body: str) -> str | None:
     except (TypeError, ValueError):
         return None
     detail = parsed.get("detail") if isinstance(parsed, dict) else None
-    return detail if isinstance(detail, str) and detail else None
+    return _clip(detail) if isinstance(detail, str) else None
 
 
 def is_retryable_ingest_status(status: int) -> bool:
@@ -150,9 +217,10 @@ def _send_once(post: PostIngest, log_fields: Mapping[str, Any]) -> _SendAttempt:
         )
         return _SendFailed(
             error=RuntimeError(
-                f"uselemma-tracing: failed to ingest trace ({status}): {text}"
+                "uselemma-tracing: failed to ingest trace: "
+                + ingest_failure_reason(status, text)
             ),
-            reason=f"ingest returned {status}" + (f" ({hint})" if hint else ""),
+            reason=ingest_failure_reason(status, text),
             retryable=is_retryable_ingest_status(status),
             retry_after_seconds=parse_retry_after_seconds(headers.get("retry-after")),
         )

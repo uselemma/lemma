@@ -1,8 +1,11 @@
 from __future__ import annotations
 
+import json
+
 import pytest
 
 from uselemma_tracing.delivery import (
+    INGEST_BODY_SNIPPET_CHARS,
     INGEST_MAX_ATTEMPTS,
     INGEST_RETRY_BASE_DELAY_SECONDS,
     INGEST_RETRY_MAX_DELAY_SECONDS,
@@ -11,6 +14,7 @@ from uselemma_tracing.delivery import (
     deliver,
     failed_before_sending,
     ingest_failure_hint,
+    ingest_failure_reason,
     ingest_retry_delay_seconds,
     is_retryable_ingest_status,
     parse_retry_after_seconds,
@@ -33,8 +37,69 @@ def _counting(response):
 
 def test_ingest_failure_hint():
     assert "LEMMA_API_KEY" in ingest_failure_hint(401, "")
+    assert "no active subscription" in ingest_failure_hint(402, "")
     assert "rate limit" in ingest_failure_hint(429, "")
     assert ingest_failure_hint(503, "") is None
+
+
+def test_ingest_failure_hint_tells_a_wrong_project_id_from_a_wrong_base_url():
+    assert "LEMMA_PROJECT_ID" in ingest_failure_hint(404, '{"detail":"Project not found"}')
+    # Another server, or a Lemma route other than ingest.
+    for body in ("", "<html>Not Found</html>", '{"detail":"Not found"}'):
+        assert "base_url" in ingest_failure_hint(404, body)
+
+
+def test_a_403_has_no_hint_so_the_ingest_detail_names_the_cause():
+    body = '{"detail":"Unknown tenant"}'
+    assert ingest_failure_hint(403, body) is None
+    assert ingest_failure_reason(403, body) == "ingest returned 403: Unknown tenant"
+
+
+def test_ingest_failure_reason_puts_what_ingest_said_beside_the_hint():
+    assert ingest_failure_reason(404, '{"detail":"Project not found"}') == (
+        "ingest returned 404 (check LEMMA_PROJECT_ID, and that the API key can "
+        "access that project): Project not found"
+    )
+    assert ingest_failure_reason(402, '{"detail":"Active subscription required"}') == (
+        "ingest returned 402 (the organization has no active subscription): "
+        "Active subscription required"
+    )
+    # A 400's hint already is the detail, so it isn't repeated.
+    assert (
+        ingest_failure_reason(400, '{"detail":"span.name is required"}')
+        == "ingest returned 400 (span.name is required)"
+    )
+    assert ingest_failure_reason(503, "") == "ingest returned 503"
+
+
+def test_ingest_failure_reason_collapses_and_cuts_a_long_detail():
+    body = json.dumps({"detail": "a\nb " + "y" * 500})
+    assert ingest_failure_reason(503, body) == (
+        "ingest returned 503: a b " + "y" * (INGEST_BODY_SNIPPET_CHARS - 4) + "…"
+    )
+
+
+def test_ingest_failure_reason_does_not_repeat_the_hint():
+    assert ingest_failure_reason(429, '{"detail":"Ingest rate limit exceeded"}') == (
+        "ingest returned 429 (ingest rate limit exceeded; lower the trace rate if it "
+        "persists)"
+    )
+
+
+def test_a_non_str_body_from_a_custom_transport_still_classifies_by_status():
+    for body in (None, b"bad key"):
+        post, calls = _counting((401, body, {}))
+        result = deliver(post, LOG, max_attempts=INGEST_MAX_ATTEMPTS)
+        assert isinstance(result, DeliveryFailure)
+        assert len(calls) == 1
+        assert result.cause.startswith("after 1 attempt: ingest returned 401 (check LEMMA_API_KEY)")
+
+
+def test_ingest_failure_reason_shortens_a_body_that_is_not_ingest_json():
+    page = "<html>\n  " + "x" * 500 + "</html>"
+    reason = ingest_failure_reason(404, page)
+    said = reason[reason.index("): ") + 3 :]
+    assert said == "<html> " + "x" * (INGEST_BODY_SNIPPET_CHARS - 7) + "…"
 
 
 def test_ingest_failure_hint_for_a_400_is_the_ingest_detail():
@@ -90,8 +155,10 @@ def test_deliver_retries_a_5xx_up_to_the_last_attempt(retry_sleeps):
     result = deliver(post, LOG, max_attempts=INGEST_MAX_ATTEMPTS)
 
     assert isinstance(result, DeliveryFailure)
-    assert result.cause == f"after {INGEST_MAX_ATTEMPTS} attempts: ingest returned 503"
-    assert str(result.error) == "uselemma-tracing: failed to ingest trace (503): busy"
+    assert result.cause == f"after {INGEST_MAX_ATTEMPTS} attempts: ingest returned 503: busy"
+    assert str(result.error) == (
+        "uselemma-tracing: failed to ingest trace: ingest returned 503: busy"
+    )
     assert len(calls) == INGEST_MAX_ATTEMPTS
     assert len(retry_sleeps) == INGEST_MAX_ATTEMPTS - 1
 
@@ -102,7 +169,9 @@ def test_deliver_does_not_retry_a_rejected_request(retry_sleeps):
     result = deliver(post, LOG, max_attempts=INGEST_MAX_ATTEMPTS)
 
     assert isinstance(result, DeliveryFailure)
-    assert result.cause == "after 1 attempt: ingest returned 401 (check LEMMA_API_KEY)"
+    assert result.cause == (
+        "after 1 attempt: ingest returned 401 (check LEMMA_API_KEY): bad key"
+    )
     assert len(calls) == 1
     assert retry_sleeps == []
 

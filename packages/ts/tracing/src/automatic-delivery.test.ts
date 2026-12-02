@@ -56,7 +56,7 @@ describe("automatic trace delivery", () => {
     expect(fetchMock).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]?.[0]).toBe(
-      `@uselemma/tracing: dropped trace trace-1 after ${INGEST_MAX_ATTEMPTS} attempts: ingest returned 503. Drops in the next 60s are counted, not logged; set LEMMA_DEBUG=1 to log each one.`,
+      `@uselemma/tracing: dropped trace trace-1 after ${INGEST_MAX_ATTEMPTS} attempts: ingest returned 503: nope. Drops in the next 60s are counted, not logged; set LEMMA_DEBUG=1 to log each one.`,
     );
   });
 
@@ -75,7 +75,7 @@ describe("automatic trace delivery", () => {
     expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0]?.[0]).toBe(
-      "@uselemma/tracing: dropped trace trace-1 after 1 attempt: ingest returned 401 (check LEMMA_API_KEY). Drops in the next 60s are counted, not logged; set LEMMA_DEBUG=1 to log each one.",
+      "@uselemma/tracing: dropped trace trace-1 after 1 attempt: ingest returned 401 (check LEMMA_API_KEY): bad key. Drops in the next 60s are counted, not logged; set LEMMA_DEBUG=1 to log each one.",
     );
   });
 

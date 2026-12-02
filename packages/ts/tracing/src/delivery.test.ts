@@ -10,7 +10,10 @@ import {
   INGEST_REQUEST_TIMEOUT_MS,
   INGEST_RETRY_BASE_DELAY_MS,
   INGEST_RETRY_MAX_DELAY_MS,
+  describeSendError,
+  INGEST_BODY_SNIPPET_CHARS,
   ingestFailureHint,
+  ingestFailureReason,
   ingestRetryDelayMs,
   isRetryableIngestStatus,
   parseRetryAfterMs,
@@ -26,10 +29,124 @@ function respond(status: number, body = "", headers?: Record<string, string>) {
 describe("delivery", () => {
   it("maps ingest failure status codes to hints", () => {
     expect(ingestFailureHint(401, "")).toContain("LEMMA_API_KEY");
-    expect(ingestFailureHint(403, "")).toContain("project_id");
+    expect(ingestFailureHint(402, "")).toContain("no active subscription");
     expect(ingestFailureHint(429, "")).toContain("rate limit");
-    expect(ingestFailureHint(404, "")).toContain("baseUrl");
     expect(ingestFailureHint(503, "")).toBeUndefined();
+  });
+
+  it("tells a wrong project ID from a wrong baseUrl on a 404", () => {
+    const projectNotFound = JSON.stringify({ detail: "Project not found" });
+    expect(ingestFailureHint(404, projectNotFound)).toContain(
+      "LEMMA_PROJECT_ID",
+    );
+    // Another server, or a Lemma route other than ingest.
+    for (const body of [
+      "",
+      "<html>Not Found</html>",
+      '{"detail":"Not found"}',
+    ]) {
+      expect(ingestFailureHint(404, body)).toContain("baseUrl");
+    }
+  });
+
+  it("gives a 403 no hint, so ingest's detail names the cause", () => {
+    const body = JSON.stringify({ detail: "Unknown tenant" });
+    expect(ingestFailureHint(403, body)).toBeUndefined();
+    expect(ingestFailureReason(403, body)).toBe(
+      "ingest returned 403: Unknown tenant",
+    );
+  });
+
+  it("puts what ingest said beside the hint in the drop reason", () => {
+    expect(
+      ingestFailureReason(404, JSON.stringify({ detail: "Project not found" })),
+    ).toBe(
+      "ingest returned 404 (check LEMMA_PROJECT_ID, and that the API key can access that project): Project not found",
+    );
+    expect(
+      ingestFailureReason(
+        402,
+        JSON.stringify({ detail: "Active subscription required" }),
+      ),
+    ).toBe(
+      "ingest returned 402 (the organization has no active subscription): Active subscription required",
+    );
+    // A 400's hint already is the detail, so it isn't repeated.
+    expect(
+      ingestFailureReason(
+        400,
+        JSON.stringify({ detail: "span.name is required" }),
+      ),
+    ).toBe("ingest returned 400 (span.name is required)");
+    expect(ingestFailureReason(503, "")).toBe("ingest returned 503");
+  });
+
+  it("shortens a body that isn't ingest's JSON", () => {
+    const page = `<html>\n  ${"x".repeat(500)}</html>`;
+    const reason = ingestFailureReason(404, page);
+    const said = reason.slice(reason.indexOf("): ") + 3);
+    expect(said).toBe(`<html> ${"x".repeat(INGEST_BODY_SNIPPET_CHARS - 7)}…`);
+  });
+
+  it("collapses and cuts a long detail, and doesn't repeat the hint", () => {
+    const long = JSON.stringify({ detail: `a\nb ${"y".repeat(500)}` });
+    const reason = ingestFailureReason(503, long);
+    expect(reason).toBe(
+      `ingest returned 503: a b ${"y".repeat(INGEST_BODY_SNIPPET_CHARS - 4)}…`,
+    );
+    expect(
+      ingestFailureReason(
+        429,
+        JSON.stringify({ detail: "Ingest rate limit exceeded" }),
+      ),
+    ).toBe(
+      "ingest returned 429 (ingest rate limit exceeded; lower the trace rate if it persists)",
+    );
+  });
+
+  it("cuts on code points, not UTF-16 units", () => {
+    const body = `${"x".repeat(INGEST_BODY_SNIPPET_CHARS - 1)}😀😀`;
+    expect(ingestFailureReason(502, body)).toBe(
+      `ingest returned 502: ${"x".repeat(INGEST_BODY_SNIPPET_CHARS - 1)}😀…`,
+    );
+  });
+
+  it("names a network error's cause", () => {
+    const refused = new TypeError("fetch failed", {
+      cause: Object.assign(new Error("connect ECONNREFUSED 127.0.0.1:443"), {
+        code: "ECONNREFUSED",
+      }),
+    });
+    expect(describeSendError(refused)).toBe(
+      "TypeError: fetch failed (connect ECONNREFUSED 127.0.0.1:443)",
+    );
+    const tls = new TypeError("fetch failed", {
+      cause: Object.assign(
+        new Error("unable to verify the first certificate"),
+        {
+          code: "UNABLE_TO_VERIFY_LEAF_SIGNATURE",
+        },
+      ),
+    });
+    expect(describeSendError(tls)).toBe(
+      "TypeError: fetch failed (UNABLE_TO_VERIFY_LEAF_SIGNATURE: unable to verify the first certificate)",
+    );
+    const bare = new TypeError("fetch failed", {
+      cause: Object.assign(new AggregateError([], ""), {
+        code: "ECONNREFUSED",
+      }),
+    });
+    expect(describeSendError(bare)).toBe(
+      "TypeError: fetch failed (ECONNREFUSED)",
+    );
+    expect(
+      describeSendError(
+        new TypeError("fetch failed", { cause: "socket hang up" }),
+      ),
+    ).toBe("TypeError: fetch failed (socket hang up)");
+    expect(describeSendError(new TypeError("fetch failed"))).toBe(
+      "TypeError: fetch failed",
+    );
   });
 
   it("retries timeouts, rate limits and server errors only", () => {
@@ -81,10 +198,10 @@ describe("delivery", () => {
     expect(post).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
     expect(result).toMatchObject({
       ok: false,
-      cause: `after ${INGEST_MAX_ATTEMPTS} attempts: ingest returned 503`,
+      cause: `after ${INGEST_MAX_ATTEMPTS} attempts: ingest returned 503: busy`,
     });
     expect(result.ok ? null : String(result.error)).toBe(
-      "IngestError: @uselemma/tracing: failed to ingest trace (503): busy",
+      "IngestError: @uselemma/tracing: failed to ingest trace: ingest returned 503: busy",
     );
   });
 
@@ -94,7 +211,27 @@ describe("delivery", () => {
     expect(post).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({
       ok: false,
-      cause: "after 1 attempt: ingest returned 401 (check LEMMA_API_KEY)",
+      cause:
+        "after 1 attempt: ingest returned 401 (check LEMMA_API_KEY): bad key",
+    });
+  });
+
+  it("names a network error's cause in the drop reason", async () => {
+    const post = vi.fn().mockRejectedValue(
+      new TypeError("fetch failed", {
+        cause: Object.assign(
+          new Error("getaddrinfo ENOTFOUND api.lemma.invalid"),
+          {
+            code: "ENOTFOUND",
+          },
+        ),
+      }),
+    );
+    const result = await deliver(post, LOG, STRICT_DELIVERY);
+    expect(result).toMatchObject({
+      ok: false,
+      cause:
+        "after 1 attempt: TypeError: fetch failed (getaddrinfo ENOTFOUND api.lemma.invalid)",
     });
   });
 
@@ -268,7 +405,7 @@ describe("delivery", () => {
       expect(post).toHaveBeenCalledTimes(INGEST_MAX_ATTEMPTS);
       expect(elapsedMs).toBeLessThan(AWAITED_INGEST_TOTAL_TIMEOUT_MS);
       expect(result.ok ? "" : result.cause).toBe(
-        "after 3 attempts: ingest returned 503",
+        "after 3 attempts: ingest returned 503: busy",
       );
     });
 

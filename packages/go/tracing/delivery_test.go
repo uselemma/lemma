@@ -130,3 +130,38 @@ func TestRetryDelay(t *testing.T) {
 		t.Errorf("parseRetryAfter")
 	}
 }
+
+func TestIngestErrorHintsMatchIngestResponses(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+		want   string
+	}{
+		{http.StatusNotFound, `{"detail":"Project not found"}`, "ingest returned 404 (check LEMMA_PROJECT_ID, and that the API key can access that project): Project not found"},
+		// Another server, or a Lemma route other than ingest.
+		{http.StatusNotFound, `{"detail":"Not found"}`, "ingest returned 404 (base URL likely wrong: the response isn't from Lemma's ingest API): Not found"},
+		{http.StatusNotFound, "", "ingest returned 404 (base URL likely wrong: the response isn't from Lemma's ingest API)"},
+		{http.StatusPaymentRequired, `{"detail":"Active subscription required"}`, "ingest returned 402 (the organization has no active subscription): Active subscription required"},
+		{http.StatusForbidden, `{"detail":"Unknown tenant"}`, "ingest returned 403: Unknown tenant"},
+		// A 400's hint already is the detail, so it isn't repeated.
+		{http.StatusBadRequest, `{"detail":"span.name is required"}`, "ingest returned 400 (span.name is required)"},
+		{http.StatusBadRequest, "", "ingest returned 400 (ingest rejected the payload as invalid)"},
+		{http.StatusServiceUnavailable, "", "ingest returned 503"},
+		{http.StatusTooManyRequests, `{"detail":"Ingest rate limit exceeded"}`, "ingest returned 429 (ingest rate limit exceeded; lower the trace rate if it persists)"},
+		{http.StatusServiceUnavailable, `{"detail":"a\nb ` + strings.Repeat("y", 500) + `"}`, "ingest returned 503: a b " + strings.Repeat("y", ingestBodySnippetRunes-4) + "…"},
+	} {
+		got := (&IngestError{Status: tc.status, Body: tc.body}).Error()
+		if got != tc.want {
+			t.Errorf("%d %q:\n got %q\nwant %q", tc.status, tc.body, got, tc.want)
+		}
+	}
+}
+
+func TestIngestErrorShortensABodyThatIsNotIngestJSON(t *testing.T) {
+	page := "<html>\n  " + strings.Repeat("x", 500) + "</html>"
+	got := (&IngestError{Status: http.StatusBadGateway, Body: page}).Error()
+	want := "ingest returned 502: <html> " + strings.Repeat("x", ingestBodySnippetRunes-7) + "…"
+	if got != want {
+		t.Errorf("got %q\nwant %q", got, want)
+	}
+}
