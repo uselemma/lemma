@@ -250,6 +250,8 @@ await trace.end({ output: answer });
 
 ## Debug Vercel AI SDK
 
+First check the `ai` version. Check the resolved `ai` version, not the `package.json` range: the lockfile, or the project's package manager (`npm ls ai`, `pnpm why ai`, `yarn why ai`, `bun pm ls`). In a monorepo, check the workspace that runs the agent. The integration needs v7, or v6 6.0.111 or newer. On an older v6 release the AI SDK never calls the integration, so no trace is sent and debug mode prints nothing for the call; upgrade `ai` as [vercel-ai-sdk.md](vercel-ai-sdk.md) says.
+
 For AI SDK v7, `vercelAI({ trace })` closes a trace handle from `onEnd`. For AI SDK v6, it closes from `onFinish`.
 
 Use debug mode like this:

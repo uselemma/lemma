@@ -325,7 +325,7 @@ try {
 }
 ```
 
-For AI SDK v6, pass the same helper through `experimental_telemetry`:
+For AI SDK v6, 6.0.111 or newer, pass the same helper through `experimental_telemetry`. On 6.0.108 to 6.0.110 the AI SDK never calls the integration, so no trace is sent and nothing is logged, and on 6.0.107 and earlier TypeScript rejects the option:
 
 ```typescript
 await generateText({
