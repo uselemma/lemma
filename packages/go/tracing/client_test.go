@@ -280,7 +280,7 @@ func TestRecordHelpers(t *testing.T) {
 	}
 }
 
-func TestPayloadIsSentIntact(t *testing.T) {
+func TestPayloadKeepsEverythingButTheTailOfLongStrings(t *testing.T) {
 	fake := newIngest(t)
 	client, _ := newTestClient(t, fake)
 	large := strings.Repeat("<prompt & context> ", 200_000) // 3.8 MB
@@ -303,14 +303,16 @@ func TestPayloadIsSentIntact(t *testing.T) {
 	}
 	payload := fake.payload(t)
 	span := payload.span(t, "answer")
-	if payload.Trace.Input != large {
-		t.Errorf("trace input was changed: %d bytes, want %d", len(fmt.Sprint(payload.Trace.Input)), len(large))
+	// Every long string is cut to the cap the same way, the rest kept.
+	capped := fmt.Sprintf("%s…[truncated %d chars]", large[:traceStringMaxLength], len(large)-traceStringMaxLength)
+	if payload.Trace.Input != capped {
+		t.Errorf("trace input: %d bytes, want the capped %d", len(fmt.Sprint(payload.Trace.Input)), len(capped))
 	}
-	if got := span.Input.([]any)[0].(map[string]any)["content"]; got != large {
-		t.Errorf("generation input was changed")
+	if got := span.Input.([]any)[0].(map[string]any)["content"]; got != capped {
+		t.Errorf("generation input was not capped, or captured the later mutation")
 	}
-	if got := span.Attributes["llm.input_messages.0.message.content"]; got != large {
-		t.Errorf("flattened message was changed")
+	if got := span.Attributes["llm.input_messages.0.message.content"]; got != capped {
+		t.Errorf("flattened message was not capped")
 	}
 	// A value JSON cannot represent is named, and the rest of the trace ships.
 	if got, _ := span.Output.(string); got != "[unserializable: float64]" {
