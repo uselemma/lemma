@@ -33,10 +33,10 @@ with `lemma-tracing`.
    server doesn't list it. A missing tool, or one rejecting its input, means
    the skill and the server disagree: say so, and don't report it as missing
    traces.
-   If Lemma refuses a call or the `lemma` server won't connect, stop and follow [When Lemma refuses a call](../lemma-mcp/references/refusals.md).
 5. Do not paste the trace contract, quality rubric, or adapter recipes from
    memory. Fetch the live docs, then score received traces against those
    pages. Cite the page and heading for each finding.
+6. If Lemma refuses a call or the `lemma` server won't connect, stop and follow [When Lemma refuses a call](../lemma-mcp/references/refusals.md).
 
 ## Workflows
 
@@ -91,6 +91,4 @@ Unrecognized harnesses get an honest gap report and a manual-SDK plan.
 
 ## Handoff
 
-If a code change is required, stop and point at `lemma-tracing`. If Lemma refuses a call or MCP is
-disconnected, follow [When Lemma refuses a call](../lemma-mcp/references/refusals.md) and do
-not invent a dashboard result.
+If a code change is required, stop and point at `lemma-tracing`.

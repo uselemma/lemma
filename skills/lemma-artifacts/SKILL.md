@@ -55,15 +55,11 @@ those words first, every time.
 4. **Never modify the user's code.** You are reading their repository to
    describe it. No edits, no new files, no reformatting — not even to a
    README, and not to "fix" something you noticed. Mention it and move on.
-5. **Never touch the credential.** You reach Lemma through the `lemma` server
-   in your MCP config, either signed in as the user with OAuth or with a key
-   in its `Authorization` header or read from `LEMMA_MCP_API_KEY`. Never read,
-   print, echo, or write a key or token into any file, tracked or not, and
-   never ask the user to paste one into this conversation. A placeholder line
-   such as `LEMMA_MCP_API_KEY=` in an env example is fine. If Lemma refuses
-   a call or the `lemma` server won't connect, stop, upload nothing, and follow
-   [When Lemma refuses a call](../lemma-mcp/references/refusals.md). When the server sends a key,
-   uploading or deleting an artifact needs an **Admin** key.
+5. **Never touch the credential.** Handle the `lemma` server's sign-in and
+   key, and any refusal, as [When Lemma refuses a call](../lemma-mcp/references/refusals.md)
+   says. A placeholder line such as `LEMMA_MCP_API_KEY=` in an env example is
+   fine. On a refusal, upload nothing; when the server sends a key, uploading
+   or deleting an artifact needs an **Admin** key.
 6. **Never write the agent understanding, and never call
    `regenerate_project_artifacts`.** Lemma writes the understanding itself.
    Regenerating starts Lemma's own learning run, which costs real time and
