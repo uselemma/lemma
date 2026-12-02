@@ -449,6 +449,13 @@ function renderKindFieldSections(schema, spanKinds) {
     .join("\n\n");
 }
 
+const CONTENT_BLOCK_NOTES = {
+  TextContentBlockFields: "UTF-8 text or model reasoning content.",
+  ImageContentBlockFields:
+    "Metadata only: inline `data:` URIs and raw base64 payloads are disallowed",
+  MediaContentBlockFields: "Metadata only: omit inline binary bytes",
+};
+
 function renderMessageSections(schema) {
   const roles = schema.$defs.CanonicalMessage.properties.role.enum;
   const msgBranches = extractAllOfBranches(
@@ -457,20 +464,29 @@ function renderMessageSections(schema) {
     "role",
     roles,
   );
-  const inputBranch = requireBranchFor(msgBranches, "CanonicalMessage", "user");
-  const assistantBranch = requireBranchFor(
-    msgBranches,
-    "CanonicalMessage",
-    "assistant",
-  );
   const toolBranch = requireBranchFor(msgBranches, "CanonicalMessage", "tool");
+
+  const roleRows = msgBranches.map((branch) => {
+    const roleLabel = branch.values.map((r) => `\`"${r}"\``).join(", ");
+    const propKeys = Object.keys(branch.thenSchema.properties ?? {});
+    const reqKeys = branch.thenSchema.required ?? [];
+    const reqSet = new Set(reqKeys);
+    const requiredLabel =
+      reqKeys.length === 0 && branch.thenSchema.minProperties >= 2 && propKeys.length > 0
+        ? `\`role\`, plus ${propKeys.map((k) => `\`${k}\``).join(" or ")}`
+        : ["role", ...reqKeys].map((k) => `\`${k}\``).join(", ");
+    const optionalKeys = propKeys.filter((k) => !reqSet.has(k));
+    const optionalLabel =
+      optionalKeys.length > 0
+        ? optionalKeys.map((k) => `\`${k}\``).join(", ")
+        : "None";
+    return `| ${roleLabel} | ${requiredLabel} | ${optionalLabel} |`;
+  });
 
   const roleTable = [
     "| Role | Required fields | Optional fields |",
     "| --- | --- | --- |",
-    `| ${inputBranch.values.map((r) => `\`"${r}"\``).join(", ")} | ${["role", ...(inputBranch.thenSchema.required ?? [])].map((k) => `\`${k}\``).join(", ")} | None |`,
-    `| \`"assistant"\` | \`role\`, plus \`content\` or \`tool_calls\` | ${Object.keys(assistantBranch.thenSchema.properties ?? {}).map((k) => `\`${k}\``).join(", ")} |`,
-    `| \`"tool"\` | ${["role", ...(toolBranch.thenSchema.required ?? [])].map((k) => `\`${k}\``).join(", ")} | None |`,
+    ...roleRows,
   ].join("\n");
 
   const toolMsgTable = renderPropertiesTable(schema, {
@@ -494,20 +510,26 @@ function renderMessageSections(schema) {
     "type",
     blockTypes,
   );
-  const textBranch = requireBranchFor(blockBranches, "ContentBlock", "text");
-  const imageBranch = requireBranchFor(blockBranches, "ContentBlock", "image");
-  const fileBranch = requireBranchFor(blockBranches, "ContentBlock", "file");
+
+  const blockRows = blockBranches.map((branch) => {
+    const typeLabel = branch.values.map((t) => `\`"${t}"\``).join(", ");
+    const reqSet = new Set(branch.thenSchema.required ?? []);
+    const fieldsLabel = Object.entries(branch.thenSchema.properties ?? {})
+      .map(
+        ([k, v]) =>
+          `\`${k}\` (${formatType(schema, v)}${reqSet.has(k) ? ", required" : ""})`,
+      )
+      .join(", ");
+    const note =
+      (branch.thenDefName && CONTENT_BLOCK_NOTES[branch.thenDefName]) ??
+      escapeCell(branch.thenSchema.description ?? "");
+    return `| ${typeLabel} | ${fieldsLabel} | ${note} |`;
+  });
 
   const contentBlockTable = [
     "| Block `type` | Fields | Notes |",
     "| --- | --- | --- |",
-    `| ${textBranch.values.map((t) => `\`"${t}"\``).join(", ")} | \`text\` (\`string\`, required) | ${escapeCell(textBranch.thenSchema.properties.text.description)} |`,
-    `| ${imageBranch.values.map((t) => `\`"${t}"\``).join(", ")} | ${Object.entries(imageBranch.thenSchema.properties)
-      .map(([k, v]) => `\`${k}\` (${formatType(schema, v)})`)
-      .join(", ")} | Metadata only: inline \`data:\` URIs and raw base64 payloads are disallowed |`,
-    `| ${fileBranch.values.map((t) => `\`"${t}"\``).join(", ")} | ${Object.entries(fileBranch.thenSchema.properties)
-      .map(([k, v]) => `\`${k}\` (${formatType(schema, v)})`)
-      .join(", ")} | Metadata only: omit inline binary bytes |`,
+    ...blockRows,
   ].join("\n");
 
   return [

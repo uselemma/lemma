@@ -655,6 +655,45 @@ describe("Canonical SDK Trace Contract (v1)", () => {
       );
     });
 
+    it("automatically renders table rows for newly added ContentBlock types and CanonicalMessage roles", () => {
+      const extended = clone(schema);
+      extended.$defs.VideoContentBlockFields = {
+        type: "object",
+        description: "Metadata-only video attachment.",
+        required: ["mime_type"],
+        properties: {
+          mime_type: { type: "string" },
+          duration_ms: { type: "number" },
+        },
+      };
+      extended.$defs.ContentBlock.properties.type.enum.push("video");
+      extended.$defs.ContentBlock.allOf.push({
+        if: { properties: { type: { const: "video" } }, required: ["type"] },
+        then: { $ref: "#/$defs/VideoContentBlockFields" },
+      });
+
+      extended.$defs.ObserverMessageFields = {
+        type: "object",
+        required: ["content"],
+        properties: { content: { type: "string" } },
+      };
+      extended.$defs.CanonicalMessage.properties.role.enum.push("observer");
+      extended.$defs.CanonicalMessage.allOf.push({
+        if: { properties: { role: { const: "observer" } }, required: ["role"] },
+        then: { $ref: "#/$defs/ObserverMessageFields" },
+      });
+
+      const sections = renderContractDocSections(extended, fixtures);
+      assert.match(
+        sections["v1-message-fields"],
+        /\| `"video"` \| `mime_type` \(`string`, required\), `duration_ms` \(`number`\) \| Metadata-only video attachment\. \|/,
+      );
+      assert.match(
+        sections["v1-message-fields"],
+        /\| `"observer"` \| `role`, `content` \| None \|/,
+      );
+    });
+
     it("accepts a real fixture mutated in memory only when valid", () => {
       const multi = clone(
         fixtures.find((f) => f.name === "multi-turn-tool-calls.json").data,
