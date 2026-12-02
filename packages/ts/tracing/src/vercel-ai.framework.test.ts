@@ -417,6 +417,39 @@ describe("vercelAI through real AI SDK", () => {
         },
       });
 
+    type Integration = ReturnType<typeof vercelAI>;
+    const clientIntegration = (fetchMock: ReturnType<typeof ingestFetchMock>) =>
+      vercelAI({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+    const callWith = (
+      version: string,
+      text: string,
+      prompt: string,
+      integration: Integration,
+    ) =>
+      version === "AI SDK 7"
+        ? generateText({
+            model: mockModel(text),
+            prompt,
+            telemetry: {
+              isEnabled: true,
+              functionId: "support-agent",
+              integrations: [integration],
+            },
+          })
+        : generateTextV6({
+            model: mockModelV6(text),
+            prompt,
+            experimental_telemetry: {
+              isEnabled: true,
+              functionId: "support-agent",
+              integrations: [integration],
+            },
+          });
+
     function expectOneTrace(
       fetchMock: ReturnType<typeof ingestFetchMock>,
       output: string,
@@ -473,6 +506,51 @@ describe("vercelAI through real AI SDK", () => {
         );
 
         expectOneTrace(fetchMock, "first second", ["first", "second"]);
+      });
+
+      it(`sends a separate trace for each plain vercelAI() call in the callback on ${version}`, async () => {
+        const fetchMock = ingestFetchMock();
+        const lemma = clientWith(fetchMock);
+        const integration = clientIntegration(fetchMock);
+        const plain = (text: string, prompt: string) =>
+          callWith(version, text, prompt, integration);
+
+        await lemma.trace(
+          { name: "support-agent", input: "question" },
+          async () => {
+            const plan = await plain("plan", "question");
+            const answer = await plain("answer", plan.text);
+            return answer.text;
+          },
+        );
+        await integration.flush();
+
+        const traces = sentTraces(fetchMock);
+        expect(traces).toHaveLength(3);
+        const root = traces.find(
+          (trace: { output?: unknown; spans: unknown[] }) =>
+            trace.output === "answer" && trace.spans.length === 0,
+        );
+        expect(root).toBeDefined();
+      });
+
+      it(`ends a bare trace handle after its first call on ${version}`, async () => {
+        const fetchMock = ingestFetchMock();
+        const lemma = clientWith(fetchMock);
+        const lemmaTelemetry = vercelAI({
+          trace: lemma.trace("support-agent"),
+        });
+
+        await callWith(version, "first", "question", lemmaTelemetry);
+        await lemmaTelemetry.flush();
+        await callWith(version, "second", "question", lemmaTelemetry);
+        await lemmaTelemetry.flush();
+
+        const traces = sentTraces(fetchMock);
+        expect(traces).toHaveLength(1);
+        expect(
+          traces[0].spans.map((span: { output?: unknown }) => span.output),
+        ).toEqual(["first"]);
       });
     }
   });

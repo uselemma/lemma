@@ -182,7 +182,7 @@ const answer = await lemma.trace(
 - Create a new `vercelAI({ trace })` for each call. This also holds when the calls run in parallel, on AI SDK v7 and v6.
 - On AI SDK v6, pass the integration in `experimental_telemetry` instead of `telemetry`.
 - Inside the callback, a plain `vercelAI()` without `trace` starts a separate trace and leaves the callback's trace empty.
-- Don't pass a bare trace handle (`lemma.trace("name")`, with no callback) to `vercelAI({ trace })` for several calls. The integration ends the handle when the AI SDK operation ends, and on AI SDK v6 the later calls are dropped.
+- Don't pass a bare trace handle (`lemma.trace("name")`, with no callback) to `vercelAI({ trace })` for several calls. The integration ends the handle when the first AI SDK operation ends, and the later calls are dropped.
 
 Keep a plain `vercelAI()` for a turn that makes one AI SDK call. Don't wrap that call in `lemma.trace(...)`.
 
