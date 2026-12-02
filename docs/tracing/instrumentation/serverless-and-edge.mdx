@@ -157,7 +157,7 @@ Bindings, `ctx.waitUntil()`, and Node.js compatibility behave as they do in prod
 
 <Steps>
   <Step title="Run the Worker with debug mode on">
-    Add `--var LEMMA_DEBUG:1` to the command that starts your Worker, keeping its other flags such as `--env <name>`, and send it a request that runs the agent:
+    Append `--var LEMMA_DEBUG:1` to the command that starts your Worker, keeping its other flags such as `--env <name>`, and send it a request that runs the agent:
 
     ```bash
     npx wrangler dev --var LEMMA_DEBUG:1
@@ -165,11 +165,11 @@ Bindings, `ctx.waitUntil()`, and Node.js compatibility behave as they do in prod
     npm run dev -- --var LEMMA_DEBUG:1
     ```
 
-    For a Pages project, add `--binding LEMMA_DEBUG=1` to its `wrangler pages dev` command. Either flag binds `LEMMA_DEBUG` for this run over any value in `.dev.vars` or `.env`, whether or not `secrets.required` lists it, and no deploy includes it. `lemmaFor()` above turns on debug mode when it’s `1`.
+    For a Pages project, append `--binding LEMMA_DEBUG=1` to its `wrangler pages dev` command. Either flag sets `LEMMA_DEBUG` for this run only. It overrides any value in `.dev.vars` or `.env`, even when `secrets.required` leaves it out, and no deploy includes it. `lemmaFor()` above turns on debug mode when it’s `1`.
 
-    The Cloudflare Vite plugin takes no `--var`. There, replace the `if` in `lemmaFor()` with a bare `enableDebugMode()` call for the run, and restore it afterwards.
+    The Cloudflare Vite plugin takes no `--var`, so replace the `if` in `lemmaFor()` with a bare `enableDebugMode()` call for the run, and restore it afterwards.
 
-    Don’t put `LEMMA_DEBUG` under `vars` or `secrets.required`: the next deploy uploads a var, and with a required secret every deploy fails until you set it.
+    Don’t put `LEMMA_DEBUG` under `vars` or `secrets.required`: under `vars`, the next deploy turns on debug mode in production; under `secrets.required`, every deploy fails until you set that secret.
   </Step>
   <Step title="Check the log">
     Look for `trace sent` in the dev server’s output. [Debug mode](/tracing/troubleshooting/debug-mode) explains the rest of the log.
