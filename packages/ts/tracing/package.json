@@ -43,6 +43,14 @@
     "prepublishOnly": "pnpm run type-check && pnpm run build"
   },
   "dependencies": {},
+  "peerDependencies": {
+    "ai": "<6.0.0 || >=6.0.111 || >=7.0.0-0 || >=8.0.0-0"
+  },
+  "peerDependenciesMeta": {
+    "ai": {
+      "optional": true
+    }
+  },
   "devDependencies": {
     "@langchain/core": "^1.0.0",
     "@langchain/langgraph": "^1.0.0",

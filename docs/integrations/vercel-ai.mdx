@@ -83,6 +83,8 @@ On an older v6 release, the integration doesn't work:
 
 Upgrade within v6, for example with `npm install 'ai@^6.0.111'`.
 
+Releases of `@uselemma/tracing` after 7.15.1 declare `ai` as an optional peer dependency that excludes 6.0.0 to 6.0.110, so some package managers flag those releases at install. pnpm and Yarn 4 print a warning. npm stops with an `ERESOLVE` error when your range allows nothing newer; when it does allow a newer v6, npm can raise `ai` to it, which changes your lockfile. Yarn 1 and Bun install without a warning, so check the resolved version as above. Projects without `ai`, or on another stable major version, install without a warning.
+
 ## AI SDK v6
 
 AI SDK v6 needs 6.0.111 or newer (see [Version requirements](#version-requirements)). Pass the same helper through `experimental_telemetry.integrations`. Use `experimental_telemetry.functionId` for the agent name. AI SDK v6 doesn’t report errors to telemetry integrations, so call `fail(error)` when the call throws.
