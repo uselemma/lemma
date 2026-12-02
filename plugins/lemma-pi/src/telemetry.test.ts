@@ -107,6 +107,7 @@ describe("Pi telemetry exporter", () => {
         name: "read",
         type: "tool",
         tool_name: "read",
+        tool_call_id: "tool-1",
       }),
     ]);
     expect(JSON.stringify(body)).not.toContain("must-not-leak");

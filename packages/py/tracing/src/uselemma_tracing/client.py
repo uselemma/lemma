@@ -22,6 +22,7 @@ from .payload import (
     id_string,
 )
 from .serialize import dumps_json
+from .tool_call_id import normalize_tool_call_id as _normalize_tool_call_id
 from .debug_delivery import (
     EXPECTED_INGEST_SUCCESS_STATUS,
     INGEST_PATH,
@@ -294,6 +295,7 @@ class SpanHandle:
     ended: bool = False
     user_facing_message: str | None = None
     open_kwargs: dict[str, Any] = field(default_factory=dict, repr=False)
+    tool_call_id: str | None = None
 
     def end(self, **kwargs: Any) -> None:
         if self.ended:
@@ -323,6 +325,7 @@ class SpanHandle:
             "attributes": self.attributes,
             "model": self.model,
             "tool_name": self.tool_name,
+            "tool_call_id": self.tool_call_id,
             "user_facing_message": self.user_facing_message,
             "llm_provider": self.llm_provider,
             "llm_invocation_parameters": self.llm_invocation_parameters,
@@ -346,6 +349,9 @@ class SpanHandle:
             merged["model"] = self.model
         if not merged.get("tool_name"):
             merged["tool_name"] = self.tool_name
+        merged["tool_call_id"] = _normalize_tool_call_id(
+            self.tool_call_id
+        ) or _normalize_tool_call_id(merged.get("tool_call_id"))
         if merged.get("user_facing_message") is None:
             merged["user_facing_message"] = self.user_facing_message
         if merged.get("llm_provider") is None:
@@ -469,6 +475,7 @@ class TraceContext:
         attributes: dict[str, Any] | None = None,
         model: str | None = None,
         tool_name: str | None = None,
+        tool_call_id: str | None = None,
         input_mime_type: str | None = None,
         output_mime_type: str | None = None,
         llm_provider: str | None = None,
@@ -528,6 +535,7 @@ class TraceContext:
             attributes=attributes,
             model=model,
             tool_name=tool_name,
+            tool_call_id=tool_call_id,
             input_mime_type=input_mime_type,
             output_mime_type=output_mime_type,
             llm_provider=llm_provider,
@@ -572,6 +580,7 @@ class TraceContext:
         attributes: dict[str, Any] | None = None,
         model: str | None = None,
         tool_name: str | None = None,
+        tool_call_id: str | None = None,
         user_facing_message: str | None = None,
         tool_description: str | None = None,
         tool_parameters: Any = None,
@@ -649,6 +658,7 @@ class TraceContext:
                 "error": _failure_message(error),
                 "model": model,
                 "tool_name": tool_name,
+                "tool_call_id": _normalize_tool_call_id(tool_call_id),
                 "usage": resolved_usage,
             }
         )
@@ -741,6 +751,7 @@ class TraceContext:
         tool_parameters: Any = None,
         user_facing_message: str | None = None,
         tool_name: str | None = None,
+        tool_call_id: str | None = None,
         duration_ms: int | None = None,
         status: Status | None = None,
         error: Any = None,
@@ -762,6 +773,7 @@ class TraceContext:
             tool_parameters=tool_parameters,
             user_facing_message=user_facing_message,
             tool_name=tool_name,
+            tool_call_id=tool_call_id,
             duration_ms=duration_ms,
             status=status,
             error=error,
@@ -808,6 +820,7 @@ class TraceContext:
             started_at=started_at,
             model=payload.get("model"),
             tool_name=payload.get("tool_name"),
+            tool_call_id=_normalize_tool_call_id(payload.get("tool_call_id")),
             llm_provider=payload.get("llm_provider"),
             llm_invocation_parameters=payload.get("llm_invocation_parameters"),
             llm_input_messages=payload.get("llm_input_messages"),
@@ -936,8 +949,10 @@ class TraceContext:
         parent_id: str | None = None,
         started_at: datetime | str | None = None,
         tool_name: str | None = None,
+        tool_call_id: str | None = None,
         user_facing_message: str | None = None,
     ) -> SpanHandle:
+        normalized_tool_call_id = _normalize_tool_call_id(tool_call_id)
         handle = SpanHandle(
             trace=self,
             name=name,
@@ -949,6 +964,7 @@ class TraceContext:
             parent_id=parent_id,
             started_at=_datetime_or_now(started_at),
             tool_name=tool_name,
+            tool_call_id=normalized_tool_call_id,
             user_facing_message=user_facing_message,
         )
         handle.payload = _compact(
@@ -963,6 +979,7 @@ class TraceContext:
                     attributes, user_facing_message=user_facing_message
                 ),
                 "tool_name": tool_name,
+                "tool_call_id": normalized_tool_call_id,
                 "started_at": _iso(handle.started_at),
                 "ended_at": None,
             }

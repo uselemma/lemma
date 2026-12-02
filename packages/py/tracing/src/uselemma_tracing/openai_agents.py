@@ -26,6 +26,12 @@ from .openai_agents_generation import (
     reply_from_response,
     span_data_for_attribute,
 )
+from .openai_agents_tool_calls import (
+    PendingToolCall,
+    consume_matching_tool_call_id,
+    direct_tool_call_id,
+    extract_pending_tool_calls,
+)
 from .payload import lookup_id
 from .reply_text import generation_output
 from .serialize import dumps_json
@@ -48,6 +54,10 @@ _LIVE_SPAN_DATA_KEYS = (
     "_input",
     "_response",
     "usage",
+    "call_id",
+    "callId",
+    "tool_call_id",
+    "toolCallId",
 )
 
 
@@ -62,6 +72,8 @@ class _StoredTrace:
     earliest_start: datetime | None = None
     latest_end: datetime | None = None
     _has_root_input: bool = False
+    pending_tool_calls: list[PendingToolCall] = field(default_factory=list)
+    generation_seq: int = 0
 
 
 def _get(obj: Any, name: str, default: Any = None) -> Any:
@@ -555,6 +567,7 @@ class LemmaOpenAIAgentsProcessor:
             return stored.context.start_tool(
                 **common,
                 tool_name=data.get("name") if isinstance(data.get("name"), str) else None,
+                tool_call_id=direct_tool_call_id(data),
             )
         return stored.context.start_span(**common)
 
@@ -574,6 +587,31 @@ class LemmaOpenAIAgentsProcessor:
             self._spans[span_id] = record
             self._span_trace_ids[span_id] = _get(span, "trace_id")
         return record
+
+    def _ancestor_ids_above(self, parent_id: str | None) -> list[str]:
+        """Walk ancestors above ``parent_id`` within the same agent/function scope
+        so a custom wrapper span around a tool call still finds its enclosing
+        generation, without crossing agent or function boundaries."""
+        ancestors: list[str] = []
+        seen: set[str] = set()
+        parent_record = (
+            self._ended_spans.get(parent_id) or self._spans.get(parent_id)
+            if parent_id
+            else None
+        )
+        if parent_record is None or parent_record.type in {"agent", "function"}:
+            return ancestors
+        if parent_id:
+            seen.add(parent_id)
+        current = parent_record.parent_id
+        while current and current not in seen:
+            seen.add(current)
+            ancestors.append(current)
+            record = self._ended_spans.get(current) or self._spans.get(current)
+            if record is None or record.type in {"agent", "function"}:
+                break
+            current = record.parent_id
+        return ancestors
 
     def _end_span(self, handle: SpanHandle, span: Any, meta: SpanRecord) -> None:
         stored = self._stored_for_span(span)
@@ -657,6 +695,34 @@ class LemmaOpenAIAgentsProcessor:
         )
         if messages is not None:
             late_input["llm_output_messages"] = messages
+        span_id = _get(span, "span_id")
+        parent_id = _get(span, "parent_id")
+        if _is_generation_type(span_type) and not error_message and messages:
+            stored.generation_seq += 1
+            stored.pending_tool_calls.extend(
+                extract_pending_tool_calls(
+                    messages,
+                    generation_span_id=str(span_id) if span_id is not None else "",
+                    parent_id=parent_id,
+                    generation_seq=stored.generation_seq,
+                )
+            )
+        if span_type == "function":
+            raw_tool_input = (
+                data.get("input")
+                if data.get("input") is not None
+                else data.get("_input")
+            )
+            recovered_tool_call_id = consume_matching_tool_call_id(
+                stored.pending_tool_calls,
+                tool_name=data.get("name"),
+                raw_input=raw_tool_input,
+                parent_id=parent_id,
+                ancestor_ids=self._ancestor_ids_above(parent_id),
+                direct_call_id=direct_tool_call_id(data) or handle.tool_call_id,
+            )
+            if recovered_tool_call_id is not None:
+                late_input["tool_call_id"] = recovered_tool_call_id
         handle.end(
             **late_input,
             attributes=_attributes(span, data),
@@ -669,7 +735,6 @@ class LemmaOpenAIAgentsProcessor:
             duration_ms=_duration_ms(raw_started_at, ended_at_value),
             usage=None if snapshot is None else snapshot["usage"],
         )
-        span_id = _get(span, "span_id")
         if span_id is not None:
             self._ended_spans[span_id] = meta
             self._span_trace_ids[span_id] = _get(span, "trace_id")
@@ -682,7 +747,6 @@ class LemmaOpenAIAgentsProcessor:
                 self._ended_spans,
             )
 
-        parent_id = _get(span, "parent_id")
         if parent_id and span_type == "function":
             parent = self._spans.get(parent_id) or self._ended_spans.get(parent_id)
             if parent is not None:

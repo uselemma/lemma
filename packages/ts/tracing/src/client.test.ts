@@ -1680,4 +1680,82 @@ describe("Lemma", () => {
       }
     });
   });
+
+  describe("tool_call_id", () => {
+    it("records top-level tool_call_id on recordTool, startTool, and detached tool spans", async () => {
+      const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+      const lemma = new Lemma({
+        apiKey: "key",
+        projectId: "10000000-0000-0000-0000-000000000001",
+        baseUrl: "https://api.example.test",
+        fetch: fetchMock as typeof fetch,
+      });
+
+      const trace = lemma.trace({ name: "tool-agent" });
+      trace.recordTool({
+        name: "lookup",
+        toolName: "lookup",
+        toolCallId: "  call_recorded  ",
+        input: { id: 1 },
+        output: { ok: true },
+      });
+
+      const started = trace.startTool({
+        name: "search",
+        toolName: "search",
+        toolCallId: "call_started",
+      });
+      started.end({ output: "done", toolCallId: "   " });
+
+      const lateFilled = trace.startTool({
+        name: "late",
+        toolName: "late",
+      });
+      lateFilled.end({ output: "done", toolCallId: "call_late" });
+
+      lemma.recordTool({
+        traceId: trace.id,
+        name: "detached",
+        toolName: "detached",
+        toolCallId: "call_detached",
+      });
+
+      trace.recordTool({
+        name: "blank",
+        toolName: "blank",
+        toolCallId: "   ",
+      });
+
+      trace.recordTool({
+        name: "missing",
+        toolName: "missing",
+      });
+
+      await trace.end("done");
+
+      const spans = jsonBody(fetchMock.mock.calls[0]).trace.spans;
+      expect(spans[0]).toMatchObject({
+        name: "lookup",
+        type: "tool",
+        tool_call_id: "call_recorded",
+      });
+      expect(spans[1]).toMatchObject({
+        name: "search",
+        type: "tool",
+        tool_call_id: "call_started",
+      });
+      expect(spans[2]).toMatchObject({
+        name: "late",
+        type: "tool",
+        tool_call_id: "call_late",
+      });
+      expect(spans[3]).toMatchObject({
+        name: "detached",
+        type: "tool",
+        tool_call_id: "call_detached",
+      });
+      expect(spans[4]).not.toHaveProperty("tool_call_id");
+      expect(spans[5]).not.toHaveProperty("tool_call_id");
+    });
+  });
 });

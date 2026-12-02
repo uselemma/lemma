@@ -20,14 +20,18 @@ import pytest
 
 pytest.importorskip("agents")
 
-from agents import Agent, Runner, set_trace_processors, trace
+from agents import Agent, Runner, function_tool, set_trace_processors, trace
 from agents import run as agents_run
 from agents.run import AgentRunner
 from agents.items import ModelResponse
 from agents.models.interface import Model
-from agents.tracing import generation_span
+from agents.tracing import generation_span, response_span
 from agents.usage import Usage
-from openai.types.responses import ResponseOutputMessage, ResponseOutputText
+from openai.types.responses import (
+    ResponseFunctionToolCall,
+    ResponseOutputMessage,
+    ResponseOutputText,
+)
 
 from helpers import PROJECT_ID, make_transport
 from uselemma_tracing import Lemma, instrument_openai_agents, off_loop
@@ -127,6 +131,144 @@ def test_instrumented_runner_sends_one_trace():
         for span in trace_payload["spans"]
     }
     assert "agent" in agent_types
+
+
+class ParallelToolScriptedModel(Model):
+    """Emits two parallel same-named function_call items, then a final reply."""
+
+    def __init__(self) -> None:
+        self._turn = 0
+
+    async def get_response(self, *args: Any, **kwargs: Any) -> ModelResponse:
+        self._turn += 1
+        with response_span() as span:
+            if self._turn == 1:
+                output = [
+                    ResponseFunctionToolCall(
+                        id="fc_nyc",
+                        call_id="call_nyc_real",
+                        name="lookup",
+                        arguments='{"city":"NYC"}',
+                        type="function_call",
+                    ),
+                    ResponseFunctionToolCall(
+                        id="fc_sf",
+                        call_id="call_sf_real",
+                        name="lookup",
+                        arguments='{"city":"SF"}',
+                        type="function_call",
+                    ),
+                ]
+                span.span_data.response = type(
+                    "FakeResponse",
+                    (),
+                    {
+                        "id": "resp_tools",
+                        "model": "gpt-4.1",
+                        "output": output,
+                        "model_dump": lambda self: {
+                            "id": "resp_tools",
+                            "model": "gpt-4.1",
+                            "output": [item.model_dump() for item in output],
+                        },
+                    },
+                )()
+                return ModelResponse(
+                    output=output,
+                    usage=Usage(
+                        requests=1, input_tokens=5, output_tokens=5, total_tokens=10
+                    ),
+                    response_id="resp_tools",
+                )
+
+            final_output = [
+                ResponseOutputMessage(
+                    id="msg_final",
+                    type="message",
+                    role="assistant",
+                    status="completed",
+                    content=[
+                        ResponseOutputText(
+                            type="output_text",
+                            text="NYC 22C, SF 18C",
+                            annotations=[],
+                        )
+                    ],
+                )
+            ]
+            span.span_data.response = type(
+                "FakeResponse",
+                (),
+                {
+                    "id": "resp_final",
+                    "model": "gpt-4.1",
+                    "output": final_output,
+                    "model_dump": lambda self: {
+                        "id": "resp_final",
+                        "model": "gpt-4.1",
+                        "output": [item.model_dump() for item in final_output],
+                    },
+                },
+            )()
+            return ModelResponse(
+                output=final_output,
+                usage=Usage(
+                    requests=1, input_tokens=5, output_tokens=5, total_tokens=10
+                ),
+                response_id="resp_final",
+            )
+
+    def stream_response(self, *args: Any, **kwargs: Any) -> AsyncIterator[Any]:
+        async def _empty() -> AsyncIterator[Any]:
+            if False:
+                yield None
+
+        return _empty()
+
+
+def test_instrumented_runner_recovers_tool_call_ids_on_parallel_same_named_tools():
+    calls = []
+    lemma = Lemma(
+        api_key="key",
+        project_id=PROJECT_ID,
+        transport=make_transport(calls),
+    )
+    processor = instrument_openai_agents(lemma=lemma)
+    set_trace_processors([processor])
+
+    @function_tool
+    async def lookup(city: str) -> str:
+        if city == "NYC":
+            await asyncio.sleep(0.02)
+        return f"{city}: ok"
+
+    agent = Agent(
+        name="weather-agent",
+        instructions="Use lookup.",
+        model=ParallelToolScriptedModel(),
+        tools=[lookup],
+    )
+
+    async def run_turn() -> str:
+        with trace("weather-agent"):
+            result = await Runner.run(agent, "Weather for NYC and SF")
+        return str(result.final_output or "")
+
+    output = asyncio.run(run_turn())
+    processor.force_flush()
+
+    assert "NYC" in output
+    tool_spans = [
+        span
+        for span in calls[0]["body"]["trace"]["spans"]
+        if span["type"] == "tool"
+    ]
+    assert len(tool_spans) == 2
+    by_city = {span["input"]["city"]: span.get("tool_call_id") for span in tool_spans}
+    assert by_city == {
+        "NYC": "call_nyc_real",
+        "SF": "call_sf_real",
+    }
 
 
 def _gated_transport(calls, release):

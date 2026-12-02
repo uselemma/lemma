@@ -19,6 +19,8 @@ export type SpanRecord = {
   childInput?: unknown;
   /** Latest output of a model call under this container, while it is open. */
   childOutput?: unknown;
+  /** Direct call_id captured on a function span at start, if any. */
+  startToolCallId?: string;
 };
 
 export type GenerationIo = { input?: unknown; output?: unknown };

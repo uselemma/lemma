@@ -1259,4 +1259,80 @@ describe("langGraph", () => {
     await h.flush();
     expect(jsonBody(fetchMock.mock.calls[0]).trace.release).toBe("1.8.3");
   });
+
+  it("records tool_call_id from handleToolStart arg, metadata, and ToolMessage output, omitting blank ids", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const h = langChain({
+      apiKey: "key",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      fetch: fetchMock as typeof fetch,
+    });
+
+    h.handleChainStart({ name: "AgentExecutor" }, { input: "hi" }, "chain-1");
+    h.handleToolStart(
+      { name: "lookup" },
+      '{"id": 1}',
+      "tool-direct",
+      "chain-1",
+      undefined,
+      undefined,
+      "lookup",
+      "call_lc_direct",
+    );
+    await h.handleToolEnd("ok", "tool-direct");
+
+    h.handleToolStart(
+      { name: "meta_tool" },
+      '{"id": 2}',
+      "tool-meta",
+      "chain-1",
+      undefined,
+      { tool_call_id: "call_lc_meta" },
+    );
+    await h.handleToolEnd("ok", "tool-meta");
+
+    h.handleToolStart(
+      { name: "output_tool" },
+      '{"id": 3}',
+      "tool-output",
+      "chain-1",
+    );
+    await h.handleToolEnd(
+      { content: "result", tool_call_id: "call_lc_output" },
+      "tool-output",
+    );
+
+    h.handleToolStart(
+      { name: "blank_tool" },
+      "{}",
+      "tool-blank",
+      "chain-1",
+      undefined,
+      undefined,
+      "blank_tool",
+      "   ",
+    );
+    await h.handleToolEnd("ok", "tool-blank");
+
+    await h.handleChainEnd({ output: "done" }, "chain-1");
+    await h.flush();
+
+    const spans = jsonBody(fetchMock.mock.calls[0]).trace.spans;
+    const byName = Object.fromEntries(
+      spans.map((s: { name: string }) => [s.name, s]),
+    );
+    expect(byName["lookup"]).toMatchObject({
+      type: "tool",
+      tool_call_id: "call_lc_direct",
+    });
+    expect(byName["meta_tool"]).toMatchObject({
+      type: "tool",
+      tool_call_id: "call_lc_meta",
+    });
+    expect(byName["output_tool"]).toMatchObject({
+      type: "tool",
+      tool_call_id: "call_lc_output",
+    });
+    expect(byName["blank_tool"]).not.toHaveProperty("tool_call_id");
+  });
 });

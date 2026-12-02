@@ -2468,4 +2468,76 @@ describe("vercelAI", () => {
       ).resolves.toBeUndefined();
     });
   });
+
+  it("records tool_call_id across v7 and v6 tool callbacks and omits blank ids", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const integration = vercelAI({
+      apiKey: "key",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      fetch: fetchMock as typeof fetch,
+    });
+
+    integration.onStart?.({
+      functionId: "support-agent",
+      model: { provider: "openai", modelId: "gpt-4o" },
+      prompt: "check tools",
+    });
+    integration.onToolExecutionStart?.({
+      toolCall: { toolCallId: "call_v7_started", toolName: "lookup", input: { id: 1 } },
+    });
+    integration.onToolExecutionEnd?.({
+      toolCall: { toolCallId: "call_v7_started", toolName: "lookup", input: { id: 1 } },
+      toolOutput: { type: "tool-result", output: "ok" },
+    });
+    integration.onToolExecutionEnd?.({
+      toolCall: { toolCallId: "call_v7_fallback", toolName: "fallback", input: {} },
+      toolOutput: { type: "tool-result", output: "ok" },
+    });
+    integration.onToolCallStart?.({
+      toolCall: { toolCallId: "call_v6_started", toolName: "v6_lookup", input: {} },
+    });
+    integration.onToolCallFinish?.({
+      toolCall: { toolCallId: "call_v6_started", toolName: "v6_lookup", input: {} },
+      success: true,
+      output: "ok",
+    });
+    integration.onToolCallFinish?.({
+      toolCall: { toolCallId: "call_v6_fallback", toolName: "v6_fallback", input: {} },
+      success: true,
+      output: "ok",
+    });
+    integration.onToolCallFinish?.({
+      toolCall: { toolCallId: "   ", toolName: "blank_id", input: {} },
+      success: true,
+      output: "ok",
+    });
+    await integration.onFinish?.({
+      functionId: "support-agent",
+      model: { provider: "openai", modelId: "gpt-4o" },
+      text: "done",
+    });
+    await integration.flush();
+
+    const spans = jsonBody(fetchMock.mock.calls[0]).trace.spans;
+    const byName = Object.fromEntries(
+      spans.map((s: { name: string }) => [s.name, s]),
+    );
+    expect(byName["lookup"]).toMatchObject({
+      type: "tool",
+      tool_call_id: "call_v7_started",
+    });
+    expect(byName["fallback"]).toMatchObject({
+      type: "tool",
+      tool_call_id: "call_v7_fallback",
+    });
+    expect(byName["v6_lookup"]).toMatchObject({
+      type: "tool",
+      tool_call_id: "call_v6_started",
+    });
+    expect(byName["v6_fallback"]).toMatchObject({
+      type: "tool",
+      tool_call_id: "call_v6_fallback",
+    });
+    expect(byName["blank_id"]).not.toHaveProperty("tool_call_id");
+  });
 });

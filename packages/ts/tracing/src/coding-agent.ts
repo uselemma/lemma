@@ -335,6 +335,7 @@ export function codingAgentTurnTrace(
       id: tool.toolUseId,
       name: tool.toolName,
       toolName: tool.toolName,
+      toolCallId: tool.toolUseId,
       input: tool.input,
       output: tool.output,
       error,

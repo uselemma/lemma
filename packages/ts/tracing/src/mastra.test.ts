@@ -1201,4 +1201,88 @@ describe("mastra / LemmaMastraExporter", () => {
     expect(generation.attributes).not.toHaveProperty("gen_ai.request.model");
     expect(generation.attributes).not.toHaveProperty("ai.model.id");
   });
+
+  it("records tool_call_id from Mastra tool span attributes or metadata and omits blank ids", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const exporter = mastra({
+      apiKey: "key",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      fetch: fetchMock as typeof fetch,
+    });
+
+    await emit(
+      exporter,
+      "span_ended",
+      span({
+        id: "tool_attr",
+        name: "lookup",
+        type: "tool_call",
+        parentSpanId: "root_tools",
+        attributes: { toolCallId: "call_mastra_1" },
+      }),
+    );
+    await emit(
+      exporter,
+      "span_ended",
+      span({
+        id: "tool_mcp",
+        name: "mcp_search",
+        type: "mcp_tool_call",
+        parentSpanId: "root_tools",
+        attributes: { tool_call_id: "call_mcp_2" },
+      }),
+    );
+    await emit(
+      exporter,
+      "span_ended",
+      span({
+        id: "tool_meta",
+        name: "meta_tool",
+        type: "provider_tool_call",
+        parentSpanId: "root_tools",
+        metadata: { toolCallId: "call_meta_3" },
+      }),
+    );
+    await emit(
+      exporter,
+      "span_ended",
+      span({
+        id: "tool_blank",
+        name: "blank_tool",
+        type: "tool_call",
+        parentSpanId: "root_tools",
+        attributes: { toolCallId: "   " },
+      }),
+    );
+    await emit(
+      exporter,
+      "span_ended",
+      span({
+        id: "root_tools",
+        name: "agent-run",
+        type: "agent_run",
+        isRootSpan: true,
+        input: "hi",
+        output: "done",
+      }),
+    );
+
+    const spans = jsonBody(fetchMock.mock.calls[0]).trace.spans;
+    const byId = Object.fromEntries(
+      spans.map((s: { id: string }) => [s.id, s]),
+    );
+    expect(byId["tool_attr"]).toMatchObject({
+      type: "tool",
+      tool_call_id: "call_mastra_1",
+    });
+    expect(byId["tool_mcp"]).toMatchObject({
+      type: "tool",
+      tool_call_id: "call_mcp_2",
+    });
+    expect(byId["tool_meta"]).toMatchObject({
+      type: "tool",
+      tool_call_id: "call_meta_3",
+    });
+    expect(byId["tool_blank"]).not.toHaveProperty("tool_call_id");
+  });
 });

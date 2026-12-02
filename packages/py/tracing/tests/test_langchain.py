@@ -1647,3 +1647,74 @@ def test_a_callback_reentered_on_its_thread_delivers_after_the_lock_is_released(
     assert not reentering.is_alive()
     assert [call["trace"]["name"] for call in calls] == ["first"]
     assert lock_free_while_sending == [True]
+
+
+def test_langchain_records_tool_call_id_from_kwarg_metadata_output_and_error():
+    calls = []
+    handler = langchain(
+        api_key="key",
+        project_id=PROJECT_ID,
+        transport=make_transport(calls),
+    )
+
+    handler.on_chain_start({"name": "AgentExecutor"}, {"input": "hi"}, run_id="chain-1")
+
+    handler.on_tool_start(
+        {"name": "lookup"},
+        '{"id": 1}',
+        run_id="tool-direct",
+        parent_run_id="chain-1",
+        tool_call_id="call_py_direct",
+    )
+    handler.on_tool_end("ok", run_id="tool-direct")
+
+    handler.on_tool_start(
+        {"name": "meta_tool"},
+        '{"id": 2}',
+        run_id="tool-meta",
+        parent_run_id="chain-1",
+        metadata={"tool_call_id": "call_py_meta"},
+    )
+    handler.on_tool_end("ok", run_id="tool-meta")
+
+    handler.on_tool_start(
+        {"name": "output_tool"},
+        '{"id": 3}',
+        run_id="tool-output",
+        parent_run_id="chain-1",
+    )
+    handler.on_tool_end(
+        {"content": "result", "tool_call_id": "call_py_output"},
+        run_id="tool-output",
+    )
+
+    handler.on_tool_start(
+        {"name": "error_tool"},
+        "{}",
+        run_id="tool-err",
+        parent_run_id="chain-1",
+    )
+    handler.on_tool_error(
+        RuntimeError("boom"),
+        run_id="tool-err",
+        tool_call_id="call_py_err",
+    )
+
+    handler.on_tool_start(
+        {"name": "blank_tool"},
+        "{}",
+        run_id="tool-blank",
+        parent_run_id="chain-1",
+        tool_call_id="   ",
+    )
+    handler.on_tool_end("ok", run_id="tool-blank")
+
+    handler.on_chain_end({"output": "done"}, run_id="chain-1")
+    handler.flush()
+
+    spans = {span["name"]: span for span in calls[0]["body"]["trace"]["spans"]}
+    assert spans["lookup"]["tool_call_id"] == "call_py_direct"
+    assert spans["meta_tool"]["tool_call_id"] == "call_py_meta"
+    assert spans["output_tool"]["tool_call_id"] == "call_py_output"
+    assert spans["error_tool"]["tool_call_id"] == "call_py_err"
+    assert "tool_call_id" not in spans["blank_tool"]

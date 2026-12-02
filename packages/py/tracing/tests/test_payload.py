@@ -154,3 +154,22 @@ def test_payload_cap_ledger_stays_under_budget_with_many_fields():
         if isinstance(span.get(field), dict) and span[field].get(TRUNCATION_MARKER_KEY)
     )
     assert truncated >= 10
+
+
+def test_payload_cap_preserves_structural_tool_call_id():
+    payload = _payload(
+        [
+            {
+                "id": "tool-1",
+                "name": "lookup",
+                "type": "tool",
+                "tool_name": "lookup",
+                "tool_call_id": "call_keep_me",
+                "input": "x" * 10_000,
+                "output": "y" * 10_000,
+            }
+        ]
+    )
+    capped = apply_payload_cap(payload, 2_000)
+    assert capped["trace"]["spans"][0]["tool_call_id"] == "call_keep_me"
+

@@ -17,6 +17,12 @@ import {
   propagateGenerationIo,
   type SpanRecord,
 } from "./openai-agents-containers";
+import {
+  consumeMatchingToolCallId,
+  directToolCallId,
+  extractPendingToolCalls,
+  type PendingToolCall,
+} from "./openai-agents-tool-calls";
 import { pickModelIdentity } from "./model";
 import { textFromGenerationOutput } from "./reply-text";
 import { stringifyTraceJson } from "./serialize";
@@ -97,6 +103,8 @@ type StoredTrace = {
   rootError?: string;
   earliestStart?: Date;
   latestEnd?: Date;
+  pendingToolCalls: PendingToolCall[];
+  generationSeq: number;
 };
 
 function parseMaybeJson(value: unknown): unknown {
@@ -333,6 +341,8 @@ export function openAIAgents(
       handle,
       ended: false,
       openedAt: new Date(),
+      pendingToolCalls: [],
+      generationSeq: 0,
     };
     traces.set(trace.traceId, stored);
     return stored;
@@ -345,6 +355,10 @@ export function openAIAgents(
       type: span.spanData.type,
       parentId: span.parentId,
       ownOutput: false,
+      startToolCallId:
+        span.spanData.type === "function"
+          ? directToolCallId(span.spanData)
+          : undefined,
     };
   }
 
@@ -384,10 +398,40 @@ export function openAIAgents(
       return trace.handle.startTool({
         ...base,
         toolName: typeof data["name"] === "string" ? data["name"] : undefined,
+        toolCallId: directToolCallId(data),
       });
     }
 
     return trace.handle.startSpan(base);
+  }
+
+  /**
+   * Walk ancestors above `parentId` within the same agent/function scope so a
+   * custom wrapper span around a tool call still finds its enclosing generation,
+   * without crossing agent or function boundaries into another branch.
+   */
+  function ancestorIdsAbove(parentId: string | null | undefined): string[] {
+    const ancestors: string[] = [];
+    const seen = new Set<string>();
+    const parentRecord = parentId
+      ? (endedSpans.get(parentId) ?? spans.get(parentId))
+      : undefined;
+    if (!parentRecord) return ancestors;
+    if (parentRecord.type === "agent" || parentRecord.type === "function") {
+      return ancestors;
+    }
+    if (parentId) seen.add(parentId);
+    let current = parentRecord.parentId ?? null;
+    while (current && !seen.has(current)) {
+      seen.add(current);
+      ancestors.push(current);
+      const record = endedSpans.get(current) ?? spans.get(current);
+      if (!record || record.type === "agent" || record.type === "function") {
+        break;
+      }
+      current = record.parentId ?? null;
+    }
+    return ancestors;
   }
 
   function endSpan(span: OpenAIAgentsSpan) {
@@ -457,6 +501,30 @@ export function openAIAgents(
     }
 
     const messages = snapshot?.outputMessages;
+    if (isGenerationType(data.type) && !errorMessage && messages?.length) {
+      storedTrace.generationSeq += 1;
+      storedTrace.pendingToolCalls.push(
+        ...extractPendingToolCalls(
+          messages,
+          span.spanId,
+          span.parentId,
+          storedTrace.generationSeq,
+        ),
+      );
+    }
+
+    const recoveredToolCallId =
+      data.type === "function"
+        ? consumeMatchingToolCallId(storedTrace.pendingToolCalls, {
+            toolName:
+              typeof data["name"] === "string" ? data["name"] : undefined,
+            rawInput: data["input"] ?? data["_input"],
+            parentId: span.parentId,
+            ancestorIds: ancestorIdsAbove(span.parentId),
+            directCallId: directToolCallId(data) ?? record.startToolCallId,
+          })
+        : undefined;
+
     handle.end({
       // The Agents SDK fills spanData.input after onSpanStart (tool arguments,
       // generation messages), so re-read it here. Skip an absent input so it
@@ -469,6 +537,7 @@ export function openAIAgents(
       error: errorMessage,
       status: errorMessage ? "ERROR" : undefined,
       model: pickModelIdentity(data),
+      ...(recoveredToolCallId ? { toolCallId: recoveredToolCallId } : {}),
       endedAt: spanEndedAt,
       durationMs: durationMs(spanStartedAt, spanEndedAt),
       ...(errorMessage || !messages ? {} : { llmOutputMessages: messages }),

@@ -159,7 +159,8 @@ function recordNode(
     });
   } else if (node.name === "pi.harness.tool") {
     const toolName = optionalString(node.attributes, "pi.tool.name") ?? "tool";
-    trace.recordTool({ ...options, name: toolName, toolName });
+    const toolCallId = optionalString(node.attributes, "pi.tool.call_id");
+    trace.recordTool({ ...options, name: toolName, toolName, toolCallId });
   } else {
     trace.recordSpan(options);
   }

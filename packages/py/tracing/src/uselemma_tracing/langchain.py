@@ -2,12 +2,19 @@ from __future__ import annotations
 
 import functools
 import threading
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from .client import Lemma, SpanHandle, TraceContext, _duration_ms, _now
+from .client import (
+    Lemma,
+    SpanHandle,
+    TraceContext,
+    _duration_ms,
+    _normalize_tool_call_id,
+    _now,
+)
 from . import off_loop
 from .langchain_eviction import (
     DEFAULT_EVICTION_INTERVAL,
@@ -23,6 +30,7 @@ from .error_message import describe_error, fail_open_generations
 from .langsmith_parent import resolve_traceable_ghost
 from .model import pick_generation_model_identity, pick_model_identity
 from .reply_text import read_content_reply
+from .tool_call_id import resolve_tool_call_id_from_sources
 from .tool_result import tool_result_error
 from .usage import normalize_token_usage
 
@@ -618,6 +626,27 @@ def llm_token_usage(response: Any) -> dict[str, int | float] | None:
             if from_item is not None:
                 return from_item
     return None
+
+def _resolve_tool_call_id(
+    direct: Any,
+    metadata: Mapping[str, Any] | None = None,
+) -> str | None:
+    return _normalize_tool_call_id(direct) or resolve_tool_call_id_from_sources(
+        (metadata if isinstance(metadata, Mapping) else None,)
+    )
+
+
+def _tool_call_id_from_output(output: Any) -> str | None:
+    if output is None:
+        return None
+    kwargs = (
+        output.get("kwargs")
+        if isinstance(output, Mapping)
+        else getattr(output, "kwargs", None)
+    )
+    return resolve_tool_call_id_from_sources(
+        (output, kwargs if isinstance(kwargs, Mapping) else None)
+    )
 
 
 def _locked(callback: Callable[..., None]) -> Callable[..., None]:
@@ -1333,6 +1362,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         parent_run_id: str | None = None,
         tags: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
+        tool_call_id: str | None = None,
         **_: Any,
     ) -> None:
         self._maybe_evict_stale_traces()
@@ -1358,6 +1388,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         self._note_bounds(stored, started_at, None)
 
         name = _serialized_name(serialized, "langchain-tool")
+        resolved_tool_call_id = _resolve_tool_call_id(tool_call_id, metadata)
         self._store_run(
             str(run_id),
             name=name,
@@ -1371,6 +1402,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
                 name=name,
                 parent_id=parent_id,
                 tool_name=name,
+                tool_call_id=resolved_tool_call_id,
                 input=input_str,
                 metadata=self.metadata,
                 attributes=_langchain_attributes(str(run_id), parent_run_id, "tool"),
@@ -1379,17 +1411,28 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         )
 
     @_locked
-    def on_tool_end(self, output: Any, *, run_id: str, **_: Any) -> None:
+    def on_tool_end(
+        self,
+        output: Any,
+        *,
+        run_id: str,
+        tool_call_id: str | None = None,
+        **_: Any,
+    ) -> None:
         run = self._runs.pop(str(run_id), None)
         if run is None:
             return
         ended_at = _now()
         soft_error = tool_end_error(output)
+        fallback_tool_call_id = _normalize_tool_call_id(
+            tool_call_id
+        ) or _tool_call_id_from_output(output)
         if soft_error is not None:
             end_run_handle(
                 run,
                 status="ERROR",
                 error=soft_error,
+                tool_call_id=fallback_tool_call_id,
                 ended_at=ended_at,
                 duration_ms=_duration_ms(run.started_at, ended_at),
             )
@@ -1397,6 +1440,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             end_run_handle(
                 run,
                 output=output,
+                tool_call_id=fallback_tool_call_id,
                 ended_at=ended_at,
                 duration_ms=_duration_ms(run.started_at, ended_at),
             )
@@ -1413,7 +1457,14 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         self._maybe_finalize_owner(run, ended_at)
 
     @_locked
-    def on_tool_error(self, error: BaseException, *, run_id: str, **_: Any) -> None:
+    def on_tool_error(
+        self,
+        error: BaseException,
+        *,
+        run_id: str,
+        tool_call_id: str | None = None,
+        **_: Any,
+    ) -> None:
         run = self._runs.pop(str(run_id), None)
         if run is None:
             return
@@ -1423,6 +1474,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             run,
             status="ERROR",
             error=message,
+            tool_call_id=_normalize_tool_call_id(tool_call_id),
             ended_at=ended_at,
             duration_ms=_duration_ms(run.started_at, ended_at),
         )

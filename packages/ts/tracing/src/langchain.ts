@@ -10,6 +10,10 @@ import { describeError, failOpenGenerations } from "./error-message";
 import { ensureLangChainAsyncContext } from "./langchain-context";
 import { IdleTraceSweeper, type IdleTraceOptions } from "./langchain-eviction";
 import { scheduleMacrotask } from "./schedule";
+import {
+  normalizeToolCallId,
+  resolveToolCallIdFromSources,
+} from "./tool-call-id";
 import { toolResultError } from "./tool-result";
 import { pickGenerationModelIdentity, pickModelIdentity } from "./model";
 import { readContentReply } from "./reply-text";
@@ -607,6 +611,23 @@ function resolveGenerationIdentity(
       pickModelIdentity(extraParams) ??
       pickModelIdentity(metadata),
   };
+}
+
+function resolveToolCallId(
+  direct: unknown,
+  metadata?: Record<string, unknown>,
+): string | undefined {
+  return (
+    normalizeToolCallId(direct) ?? resolveToolCallIdFromSources([metadata])
+  );
+}
+
+function toolCallIdFromOutput(output: unknown): string | undefined {
+  const kwargs =
+    output && typeof output === "object" && !Array.isArray(output)
+      ? (output as Record<string, unknown>).kwargs
+      : undefined;
+  return resolveToolCallIdFromSources([output, kwargs]);
 }
 
 function durationMs(start: Date, end: Date) {
@@ -1311,7 +1332,7 @@ export class LemmaLangChainCallbackHandler {
     tags?: string[],
     metadata?: Record<string, unknown>,
     _runName?: string,
-    _toolCallId?: string,
+    toolCallId?: string,
   ) {
     this.evictIdleTraces();
     const startedAt = new Date();
@@ -1337,6 +1358,7 @@ export class LemmaLangChainCallbackHandler {
       name,
       parentId: attachment.parentId,
       toolName: name,
+      toolCallId: resolveToolCallId(toolCallId, metadata),
       input,
       metadata: this.options.metadata,
       attributes: langchainAttributes(runId, parentRunId, "tool"),
@@ -1359,17 +1381,20 @@ export class LemmaLangChainCallbackHandler {
     if (!run) return;
     const endedAt = new Date();
     const softError = toolResultError(output);
+    const outputToolCallId = toolCallIdFromOutput(output);
 
     if (softError) {
       this.endStoredRun(run, {
         status: "ERROR",
         error: softError,
+        toolCallId: outputToolCallId,
         endedAt,
         durationMs: durationMs(run.startedAt, endedAt),
       });
     } else {
       this.endStoredRun(run, {
         output,
+        toolCallId: outputToolCallId,
         endedAt,
         durationMs: durationMs(run.startedAt, endedAt),
       });

@@ -315,6 +315,7 @@ export class VercelAIRun {
       attributes: withIntegrationAttrs(),
       startedAt,
       toolName: event.toolCall.toolName,
+      toolCallId: event.toolCall.toolCallId,
     });
 
     if (event.toolCall.toolCallId) {
@@ -826,6 +827,7 @@ export class VercelAIRun {
         durationMs,
         endedAt: toolEndedAt,
         toolName,
+        toolCallId,
         ...outcome,
       });
       this.coverParent(storedTool.parentId, toolEndedAt);
@@ -843,6 +845,7 @@ export class VercelAIRun {
       name,
       parentId,
       toolName,
+      toolCallId,
       input: event.toolCall.input,
       metadata: this.options.metadata,
       attributes: withIntegrationAttrs(),

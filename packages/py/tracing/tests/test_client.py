@@ -1506,3 +1506,40 @@ def test_attribute_values_that_are_not_json_types_are_sent_json_encoded():
     # JSON text, as the TypeScript SDK's JSON.stringify writes it.
     assert attributes["llm.invocation_parameters"] == '{"temperature":"0.2","seed":7}'
     assert attributes["llm.prompt_template.variables"] == '"1.5"'
+
+
+def test_tool_call_id_on_tool_and_start_tool_and_omits_blank():
+    calls = []
+    lemma = Lemma(api_key="key", project_id=PROJECT_ID, transport=make_transport(calls))
+
+    def run(trace):
+        trace.record_tool(
+            name="lookup",
+            tool_name="lookup",
+            tool_call_id="  call_recorded  ",
+            input={"id": 1},
+            output={"ok": True},
+        )
+        started = trace.start_tool(
+            name="search",
+            tool_name="search",
+            tool_call_id="call_started",
+        )
+        started.end(output="done", tool_call_id="   ")
+
+        late_filled = trace.start_tool(name="late", tool_name="late")
+        late_filled.end(output="done", tool_call_id="call_late")
+
+        trace.record_tool(name="blank", tool_name="blank", tool_call_id="   ")
+        trace.record_tool(name="missing", tool_name="missing")
+        return "done"
+
+    lemma.trace("tool-agent", run)
+
+    spans = calls[0]["body"]["trace"]["spans"]
+    assert spans[0]["tool_call_id"] == "call_recorded"
+    assert spans[1]["tool_call_id"] == "call_started"
+    assert spans[2]["tool_call_id"] == "call_late"
+    assert "tool_call_id" not in spans[3]
+    assert "tool_call_id" not in spans[4]
+

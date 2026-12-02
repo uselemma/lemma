@@ -8,12 +8,15 @@ import {
   run,
   setTraceProcessors,
   setTracingDisabled,
+  tool,
   Usage,
   withGenerationSpan,
+  withResponseSpan,
   withTrace,
   type Model,
 } from "@openai/agents";
 import { afterEach, describe, expect, it } from "vitest";
+import { z } from "zod";
 import {
   gate,
   ingestFetchMock,
@@ -117,6 +120,132 @@ describe("openAIAgents through real Agents SDK", () => {
     expect(
       trace.spans.some((span: { type: string }) => span.type === "generation"),
     ).toBe(true);
+  });
+
+  it("recovers tool_call_id on parallel same-named tool spans through real run()", async () => {
+    const fetchMock = ingestFetchMock();
+    const processor = openAIAgents({
+      apiKey: "key",
+      projectId: LEMMA_PROJECT_ID,
+      fetch: fetchMock as typeof fetch,
+    });
+    setTracingDisabled(false);
+    setTraceProcessors([processor]);
+
+    let turn = 0;
+    const toolModel: Model = {
+      name: "scripted-tools",
+      async getResponse() {
+        turn += 1;
+        return withResponseSpan(async (span) => {
+          if (turn === 1) {
+            const output = [
+              {
+                type: "function_call" as const,
+                callId: "call_nyc_real",
+                name: "lookup",
+                arguments: '{"city":"NYC"}',
+              },
+              {
+                type: "function_call" as const,
+                callId: "call_sf_real",
+                name: "lookup",
+                arguments: '{"city":"SF"}',
+              },
+            ];
+            (span.spanData as Record<string, unknown>)._response = {
+              model: "gpt-4.1",
+              output: [
+                {
+                  type: "function_call",
+                  call_id: "call_nyc_real",
+                  name: "lookup",
+                  arguments: '{"city":"NYC"}',
+                },
+                {
+                  type: "function_call",
+                  call_id: "call_sf_real",
+                  name: "lookup",
+                  arguments: '{"city":"SF"}',
+                },
+              ],
+            };
+            return {
+              usage: new Usage({
+                requests: 1,
+                inputTokens: 5,
+                outputTokens: 5,
+                totalTokens: 10,
+              }),
+              output,
+            };
+          }
+          const finalOutput = [
+            {
+              type: "message" as const,
+              role: "assistant" as const,
+              status: "completed" as const,
+              content: [{ type: "output_text" as const, text: "NYC 22C, SF 18C" }],
+            },
+          ];
+          (span.spanData as Record<string, unknown>)._response = {
+            model: "gpt-4.1",
+            output: finalOutput,
+          };
+          return {
+            usage: new Usage({
+              requests: 1,
+              inputTokens: 5,
+              outputTokens: 5,
+              totalTokens: 10,
+            }),
+            output: finalOutput,
+          };
+        });
+      },
+      async *getStreamedResponse() {},
+    };
+
+    const lookupTool = tool({
+      name: "lookup",
+      description: "Look up city weather",
+      parameters: z.object({ city: z.string() }),
+      execute: async ({ city }) => {
+        if (city === "NYC") {
+          await new Promise((resolve) => setTimeout(resolve, 15));
+        }
+        return `${city}: ok`;
+      },
+    });
+
+    const agent = new Agent({
+      name: "weather-agent",
+      instructions: "Use lookup.",
+      model: toolModel,
+      tools: [lookupTool],
+    });
+
+    const result = await withTrace("weather-agent", async () =>
+      run(agent, "Weather for NYC and SF"),
+    );
+    await processor.forceFlush();
+
+    expect(String(result.finalOutput ?? "")).toContain("NYC");
+    const spans = jsonBody(fetchMock.mock.calls[0]).trace.spans;
+    const toolSpans = spans.filter(
+      (span: { type: string }) => span.type === "tool",
+    );
+    expect(toolSpans).toHaveLength(2);
+    const byCity = Object.fromEntries(
+      toolSpans.map((span: { input?: { city?: string }; tool_call_id?: string }) => [
+        span.input?.city,
+        span.tool_call_id,
+      ]),
+    );
+    expect(byCity).toEqual({
+      NYC: "call_nyc_real",
+      SF: "call_sf_real",
+    });
   });
 
   it("each request's forceFlush sends only its own trace when runs overlap", async () => {

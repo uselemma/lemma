@@ -27,6 +27,7 @@ import {
 } from "./delivery";
 import { reportDroppedTrace } from "./dropped-traces";
 import { readEnv } from "./env";
+import { normalizeToolCallId } from "./tool-call-id";
 import { describeError, failureMessage } from "./error-message";
 import { normalizeRelease } from "./release";
 import { stringifyTraceJson } from "./serialize";
@@ -148,6 +149,7 @@ export type SpanOptions = {
   error?: unknown;
   model?: string;
   toolName?: string;
+  toolCallId?: string;
   inputMimeType?: string;
   outputMimeType?: string;
   llmModelName?: string;
@@ -177,7 +179,10 @@ export type SpanOptions = {
   usage?: TokenUsage;
 };
 
-export type GenerationOptions = Omit<SpanOptions, "type" | "toolName">;
+export type GenerationOptions = Omit<
+  SpanOptions,
+  "type" | "toolName" | "toolCallId"
+>;
 export type ToolOptions = Omit<SpanOptions, "type" | "model"> & {
   /** Exact text this tool delivered to the end user. */
   userFacingMessage?: string;
@@ -213,6 +218,7 @@ type SdkTraceSpanPayload = {
   error?: string | null;
   model?: string;
   tool_name?: string;
+  tool_call_id?: string;
   usage?: WireTokenUsage;
 };
 
@@ -489,6 +495,7 @@ function normalizeSpan(
   const endedAt = options.endedAt === undefined ? new Date() : options.endedAt;
   const error = failureMessage(options.error);
   const usage = toWireTokenUsage(resolveUsage(options));
+  const toolCallId = normalizeToolCallId(options.toolCallId);
   return {
     id: options.id,
     parent_id: options.parentId ?? options.parentSpanId,
@@ -505,6 +512,7 @@ function normalizeSpan(
     error,
     model: options.model,
     tool_name: options.toolName,
+    ...(toolCallId ? { tool_call_id: toolCallId } : {}),
     ...(usage ? { usage } : {}),
   };
 }
@@ -577,6 +585,11 @@ export class SpanHandle {
           // Keep a start-time model when end() omits it or would overwrite
           // with undefined. Fill in from the response only when unset.
           model: this.options.model ?? options.model,
+          // Keep a start-time toolCallId when end() omits or blanks it; fill in
+          // at end when unset (e.g. OpenAI Agents recovering call_id on span end).
+          toolCallId:
+            normalizeToolCallId(this.options.toolCallId) ??
+            normalizeToolCallId(options.toolCallId),
         },
         this.options.type ?? "span",
       ),

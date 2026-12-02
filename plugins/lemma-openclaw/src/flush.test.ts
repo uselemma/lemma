@@ -103,7 +103,11 @@ describe("OpenClaw turn mapping", () => {
         output: "The test now passes.",
         thread_id: "session-1",
         spans: expect.arrayContaining([
-          expect.objectContaining({ type: "tool", tool_name: "exec" }),
+          expect.objectContaining({
+            type: "tool",
+            tool_name: "exec",
+            tool_call_id: "tool-1",
+          }),
           expect.objectContaining({
             type: "generation",
             model: "claude-sonnet",

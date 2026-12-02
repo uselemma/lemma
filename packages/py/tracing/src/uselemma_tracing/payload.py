@@ -29,6 +29,7 @@ STRUCTURAL_PAYLOAD_KEYS: frozenset[str] = frozenset(
         "duration_ms",
         "model",
         "tool_name",
+        "tool_call_id",
         "thread_id",
         "user_id",
         "release",

@@ -408,6 +408,7 @@ describe("coding-agent turn assembly", () => {
 
     expect(jsonBody(fetchMock.mock.calls[0]).trace.spans[0]).toMatchObject({
       status: "OK",
+      tool_call_id: "tool-1",
       ended_at: "2026-08-19T10:00:01.000Z",
       metadata: {
         tool_use_id: "tool-1",

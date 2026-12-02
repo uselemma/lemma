@@ -474,6 +474,7 @@ describe("cross-process turn journal", () => {
           parentId: "sandbox-1",
           name: "search",
           type: "tool",
+          toolCallId: "call_journal_1",
           userFacingMessage: "Looking it up",
           startedAt: "2026-09-03T00:00:02.000Z",
         },
@@ -500,8 +501,11 @@ describe("cross-process turn journal", () => {
       "llm.prompt_template.version": "1",
       "input.mime_type": "text/plain",
     });
-    expect(byId["tool-1"]?.attributes).toMatchObject({
-      "lemma.tool.message": "Looking it up",
+    expect(byId["tool-1"]).toMatchObject({
+      tool_call_id: "call_journal_1",
+      attributes: {
+        "lemma.tool.message": "Looking it up",
+      },
     });
   });
 });

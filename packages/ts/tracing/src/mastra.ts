@@ -13,6 +13,7 @@ import {
 } from "./integration-client";
 import { scheduleMacrotask } from "./schedule";
 import { pickModelIdentity } from "./model";
+import { resolveToolCallIdFromSources } from "./tool-call-id";
 import { toolResultError } from "./tool-result";
 import { normalizeTokenUsage, type TokenUsage } from "./usage";
 
@@ -181,6 +182,10 @@ function resolveToolName(span: MastraExportedSpan): string {
     return span.entityName;
   }
   return toolNameFromSpanName(span.name) ?? span.name;
+}
+
+function resolveToolCallId(span: MastraExportedSpan): string | undefined {
+  return resolveToolCallIdFromSources([span.attributes, span.metadata]);
 }
 
 /** Parse `agent run: 'id'` / `workflow run: "id"` style Mastra root span names. */
@@ -420,6 +425,7 @@ export class LemmaMastraExporter {
         ...base,
         name: this.options.toolName ?? span.name,
         toolName,
+        toolCallId: resolveToolCallId(span),
       });
       return;
     }
