@@ -379,8 +379,9 @@ Use native SDK keyword arguments for OpenInference-style fields:
   invent zeros), and prompt template fields
 - provenance: every child span includes `lemma.sdk.language` and
   `lemma.sdk.integration` (`manual` by default; framework integrations override)
-- metadata: each `metadata` key becomes an attribute on its span. Keys
-  starting with `lemma.` are reserved for Lemma, which sets keys such as
+- metadata: each `metadata` key becomes an attribute on its span. `lemma`
+  and keys starting with `lemma.`, in metadata or `attributes` and including
+  a nested `lemma` object, are reserved for Lemma, which sets keys such as
   `lemma.thread_id` and `lemma.release` on the root, so give your own keys
   another prefix. [Reserved metadata keys](https://docs.uselemma.ai/reference/trace-contract#reserved-metadata-keys)
   lists every key Lemma sets

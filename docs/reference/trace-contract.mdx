@@ -152,7 +152,7 @@ Deliver **one complete trace** when the execution (agent turn) finishes. This is
 | `thread_id` | Groups multi-turn conversation traces |
 | `user_id` | Per-user slicing |
 | `release` | Optional: the deployed version, such as the commit SHA, from the SDK client (`release` / `LEMMA_RELEASE`). Trimmed; empty, over 200 characters, or values with newlines, tabs, or carriage returns are omitted (unreleased) |
-| `metadata` | Arbitrary JSON attached to the root. Keys starting with `lemma.` are [reserved](#reserved-metadata-keys) |
+| `metadata` | Arbitrary JSON attached to the root. `lemma` and keys starting with `lemma.` are [reserved](#reserved-metadata-keys) |
 | `spans` | Child work |
 
 **Semantic guidance:** include root `input` and either `output` or `error`. Without them, the dashboard can show timing but not what the user asked or whether the run succeeded.
@@ -174,8 +174,8 @@ Every child is a named object in `trace.spans[]`.
 | `started_at` / `ended_at` / `duration_ms` | Timing |
 | `model` | Generation model name |
 | `usage` | Token counts when the provider supplied them (omit when unknown) |
-| `attributes` | Flattened contract attributes and escape-hatch keys |
-| `metadata` | Arbitrary JSON for the child. Keys starting with `lemma.` are [reserved](#reserved-metadata-keys) |
+| `attributes` | Flattened contract attributes and escape-hatch keys. `lemma` and keys starting with `lemma.` are [reserved](#reserved-metadata-keys) |
+| `metadata` | Arbitrary JSON for the child. `lemma` and keys starting with `lemma.` are [reserved](#reserved-metadata-keys) |
 
 ### Typed children
 
@@ -476,7 +476,9 @@ These are Lemma-specific extensions (not OpenTelemetry GenAI canonical names).
 
 ## Reserved metadata keys
 
-Lemma reserves metadata keys that start with `lemma.`. Ingest copies each `metadata` key onto its span as an attribute, next to the keys below, so Lemma reads a `lemma.*` key of yours as its own. For example, your own `lemma.thread_id` on a trace sent without a thread ID puts the trace in that thread. Give your keys another prefix, such as your app’s name.
+Lemma reserves `lemma` and keys that start with `lemma.`, in metadata and attributes, on the trace and its spans. Ingest copies each `metadata` key onto its span as an attribute, next to the keys below, so Lemma reads a reserved key of yours as its own. For example, your own `lemma.thread_id` on a trace sent without a thread ID puts the trace in that thread. Give your keys another prefix, such as your app’s name.
+
+Lemma reads dotted keys through nested objects too, so `metadata: { lemma: { thread_id: "t" } }` counts as `lemma.thread_id`. A reserved key in a span’s raw `attributes` replaces the value the SDK sets, such as `lemma.sdk.integration`.
 
 Lemma sets these keys:
 
