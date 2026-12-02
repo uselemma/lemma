@@ -125,3 +125,10 @@ jobs:
 
       - name: Test
         run: go test ./... -race
+
+      - name: Check the example
+        working-directory: examples/go/direct-sdk
+        run: |
+          test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+          go vet ./...
+          go build ./...
