@@ -7,7 +7,7 @@ description: >-
   Agents SDK, LangChain, LangGraph, Langfuse side-by-side installs, or
   debugging Lemma trace delivery and trace shape.
 metadata:
-  version: 1.1.5
+  version: 1.1.6
 ---
 
 # Lemma Tracing
@@ -51,7 +51,7 @@ When you assemble a trace yourself and deliver it with `ingest()` (queues, worke
 | LangChain | Use the built-in Lemma LangChain callback handler. |
 | LangGraph | Use the built-in Lemma LangGraph callback handler; it follows LangChain callback semantics with LangGraph defaults. |
 | Mastra | Use the built-in Lemma Mastra exporter (`LemmaMastraExporter` / `mastra()`). Do not wrap normal Mastra agent/workflow runs in `lemma.trace(...)`; register the exporter in Mastra `Observability` and let it create one Lemma trace per run. See [Mastra](https://docs.uselemma.ai/integrations/mastra). |
-| Streaming or callbacks where one function does not own the whole run | In TypeScript, use a trace handle and call/await `trace.end(...)` from the terminal callback or finalization path. In Python, prefer a callback trace around the owned run and record `start_*` handles inside that callback. |
+| Streaming or callbacks where one function does not own the whole run | In TypeScript, use a trace handle and call/await `trace.end(...)` from the terminal callback or finalization path. In Python, a callback trace is sent when the callback returns, before a returned generator is read, so for a streamed response create a `TraceHandle` and end it after the last chunk. See [references/direct-sdk.md](references/direct-sdk.md). |
 | Host and sandbox such as E2B that are one user turn | TypeScript `startTurn` / `attachTurn` / `apply` (Python `start_turn` / `attach_turn`). Child records a journal; host `ingest()`s one root. See [references/direct-sdk.md](references/direct-sdk.md) and [Cross-process turns](https://docs.uselemma.ai/tracing/instrumentation/cross-process-turns). |
 | App already has Langfuse | Keep Langfuse only if the customer still needs it, and add Lemma SDK tracing alongside it. Langfuse instrumentation is not sufficient for Lemma because it usually does not produce the Lemma trace contract. Do not route new Lemma work through Langfuse. |
 | Existing OpenTelemetry only | Do not tear it out. Keep it if the user needs it, but use the Lemma SDK for the product trace contract unless the user explicitly asks for OTel export compatibility work. |
@@ -111,7 +111,7 @@ Ask one focused clarification question only when the agent boundary or finalizat
 - Never write the value of `LEMMA_API_KEY` into any file, tracked or not, and do not ask the user to paste it into the conversation. A placeholder line such as `LEMMA_API_KEY=` in an env example is fine. `LEMMA_PROJECT_ID` is not a secret; fill it in when you know it.
 - Use callback traces when one function owns the whole run.
 - In TypeScript, use trace handles when the run is coordinated across callbacks, streaming, or helpers; do not set final duration until `trace.end(...)`.
-- In Python, use callback traces as the root boundary and use `start_span`, `start_tool`, and `start_generation` on the active trace context for work in progress.
+- In Python, use callback traces as the root boundary and use `start_span`, `start_tool`, and `start_generation` on the active trace context for work in progress. For a response you stream, use a `TraceHandle` instead: a callback trace whose callback returns a generator is sent before the stream is read, with the generator object as its output and no spans.
 - In Python async code on a serverless runtime that freezes the process once the handler returns, such as AWS Lambda, put any timeout inside the `async_trace` callback (`await asyncio.wait_for(run_agent(...), timeout=...)`), never around the `lemma.async_trace(...)` call. A cancelled `async_trace` uploads its trace in the background, which the frozen process can lose; a timeout inside the callback raises `TimeoutError`, which `async_trace` records and uploads before it re-raises. That upload can add up to 34 seconds while Lemma is unreachable, so leave that headroom under the runtime's own timeout.
 - For Vercel AI SDK and OpenAI Agents SDK, do not wrap normal runs in `lemma.trace(...)`; use the integration so it creates and closes the trace from framework lifecycle events. The exception is a Vercel AI SDK turn that makes several AI SDK calls: wrap the turn in callback-form `lemma.trace(...)` and pass `vercelAI({ trace })` on every call, as in [references/vercel-ai-sdk.md](references/vercel-ai-sdk.md).
 - The TypeScript LangChain and LangGraph handlers set up LangChain's `AsyncLocalStorage` so calls that don't receive `config`, such as a model call inside a graph node, stay traced. That needs Node 20.16+ or 22.3+, an edge runtime, or Cloudflare Workers with `nodejs_compat` and a compatibility date of 2024-09-23 or later (`nodejs_als` alone isn't enough). Elsewhere, pass the enclosing runnable's `config` to those calls.
@@ -158,7 +158,7 @@ Expected successful sequence:
 [LEMMA:client] trace sent
 ```
 
-For trace handles, expect `trace handle created`, span-level debug logs as each handle starts/ends, then `sending trace` when the handle ends. Use the `spanCount` (`span_count` in Python) on `sending trace` to confirm children are actually included.
+For TypeScript trace handles, expect `trace handle created`, span-level debug logs as each handle starts/ends, then `sending trace` when the handle ends. Use the `spanCount` (`span_count` in Python) on `sending trace` to confirm children are actually included.
 
 Common reads:
 

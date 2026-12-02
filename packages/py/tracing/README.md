@@ -193,6 +193,22 @@ the callback instead, with `asyncio.wait_for()` (or `asyncio.timeout()` on
 uploads the failed run before it returns. That adds the upload to your
 handler's run time, up to 34 seconds while Lemma is unreachable.
 
+## Streaming responses
+
+A callback trace is sent when the callback returns. When the callback returns a
+generator, that happens before any chunk is read, so the trace arrives with the
+generator object as its output and no spans. For a streamed response, create a
+`TraceHandle` inside the generator and end it after the last chunk, as
+[`examples/streaming_trace_handle.py`](./examples/streaming_trace_handle.py)
+shows.
+
+End the trace in `finally`, so a stream that fails or that the client stops
+reading is still sent, with what was streamed so far. When the server cancels
+the request instead, the send is best effort. `trace.end()` sends once with no
+retry and raises when the send fails, so catch and log it to keep a Lemma
+outage from breaking the stream, and run it with `asyncio.to_thread` in async
+code so the send doesn't block the event loop.
+
 ## Cross-process turns
 
 When a user turn spans a host and a sandbox such as E2B, record one
