@@ -73,7 +73,7 @@ async def test_trace_handle_sends_a_failed_stream_as_an_error():
     [trace] = sent(calls)
     assert trace["status"] == "ERROR"
     assert "provider failed" in trace["error"]
-    assert trace["output"] == "Hello"
+    assert "output" not in trace
     assert generation_outputs(trace) == ["Hello"]
 
 

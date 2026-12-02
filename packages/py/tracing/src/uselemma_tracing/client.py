@@ -2,17 +2,34 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import gzip as gzip_lib
 import inspect
 import logging
+import math
 import os
 import urllib.error
 import urllib.request
 import uuid
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from importlib.metadata import PackageNotFoundError, version as package_version
 from typing import TYPE_CHECKING, Any, Callable, Literal, TypeVar
 
+from .canonical import (
+    SCHEMA_VERSION,
+    SPAN_TYPES,
+    FinishReason,
+    SpanType,
+    normalize_canonical_messages,
+    normalize_documents,
+    normalize_environment,
+    normalize_finish_reason,
+    normalize_json_object,
+    normalize_single_line_string,
+    normalize_tags,
+    normalize_tool_definitions,
+)
 from .payload import (
     BeforeSend,
     apply_before_send,
@@ -21,7 +38,6 @@ from .payload import (
     encode_payload,
     id_string,
 )
-from .serialize import dumps_json
 from .debug_delivery import (
     EXPECTED_INGEST_SUCCESS_STATUS,
     INGEST_PATH,
@@ -52,13 +68,13 @@ from .dropped_traces import report_dropped_trace
 from .error_message import describe_error as _describe_error
 from .error_message import failure_message as _failure_message
 from .release import normalize_release
-from .usage import normalize_token_usage, token_usage_attributes
+from .tool_call_id import normalize_tool_call_id
+from .usage import normalize_token_usage
 
 if TYPE_CHECKING:
     from .turn import AttachedTurn, TurnHandle
 
 T = TypeVar("T")
-SpanType = Literal["span", "generation", "tool"]
 Status = Literal["OK", "ERROR"]
 
 _SDK_LANGUAGE = "python"
@@ -83,12 +99,27 @@ def _now() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def _utc_datetime(value: datetime) -> datetime:
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value
+
+
 def _iso(value: datetime | str | None) -> str | None:
     if value is None:
         return None
     if isinstance(value, str):
-        return value
-    return value.isoformat().replace("+00:00", "Z")
+        trimmed = value.strip()
+        parsed = _parse_datetime(trimmed)
+        if parsed is None:
+            return None
+        # Preserve original RFC 3339 string when it already carries an offset;
+        # otherwise emit normalized UTC with trailing Z.
+        raw_dt = _parse_raw_datetime(trimmed)
+        if raw_dt is not None and raw_dt.tzinfo is not None:
+            return trimmed
+        return parsed.isoformat().replace("+00:00", "Z")
+    return _utc_datetime(value).isoformat().replace("+00:00", "Z")
 
 
 def _compact(payload: dict[str, Any]) -> dict[str, Any]:
@@ -100,8 +131,12 @@ def _duration_ms(
 ) -> int | None:
     if isinstance(start, str):
         start = _parse_datetime(start)
+    elif isinstance(start, datetime):
+        start = _utc_datetime(start)
     if isinstance(end, str):
         end = _parse_datetime(end)
+    elif isinstance(end, datetime):
+        end = _utc_datetime(end)
     if not isinstance(start, datetime) or not isinstance(end, datetime):
         return None
     return max(0, int((end - start).total_seconds() * 1000))
@@ -109,7 +144,7 @@ def _duration_ms(
 
 def _datetime_or_now(value: datetime | str | None) -> datetime:
     if isinstance(value, datetime):
-        return value
+        return _utc_datetime(value)
     if isinstance(value, str):
         parsed = _parse_datetime(value)
         if parsed is not None:
@@ -117,11 +152,57 @@ def _datetime_or_now(value: datetime | str | None) -> datetime:
     return _now()
 
 
-def _parse_datetime(value: str) -> datetime | None:
+def _parse_raw_datetime(value: str) -> datetime | None:
+    trimmed = value.strip()
+    if not trimmed or ("T" not in trimmed and "t" not in trimmed and " " not in trimmed):
+        return None
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return datetime.fromisoformat(trimmed.replace("Z", "+00:00").replace("z", "+00:00"))
     except ValueError:
         return None
+
+
+def _parse_datetime(value: str) -> datetime | None:
+    parsed = _parse_raw_datetime(value)
+    if parsed is None:
+        return None
+    return _utc_datetime(parsed)
+
+
+def _first_single_line(*values: Any) -> str | None:
+    for value in values:
+        normalized = normalize_single_line_string(value)
+        if normalized is not None:
+            return normalized
+    return None
+
+
+def _sanitize_name(value: Any, fallback: str) -> str:
+    if isinstance(value, str):
+        collapsed = value.replace("\r", " ").replace("\n", " ").strip()
+        if collapsed:
+            return collapsed
+    return fallback
+
+
+def _non_negative_number(value: Any) -> int | float | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)) and math.isfinite(value) and value >= 0:
+        return value
+    return None
+
+
+def _non_empty_str(value: Any) -> str | None:
+    if isinstance(value, str) and value:
+        return value
+    return None
+
+
+def _normalize_span_type(value: Any) -> SpanType:
+    if isinstance(value, str) and value in SPAN_TYPES:
+        return value  # type: ignore[return-value]
+    return "span"
 
 
 def _debug_span_summary(
@@ -137,134 +218,62 @@ def _debug_span_summary(
             "status": span.get("status"),
             "duration_ms": span.get("duration_ms"),
             "model": span.get("model"),
-            "has_input": "input" in span,
-            "has_output": "output" in span,
+            "has_input": "input" in span or "llm_input_messages" in span,
+            "has_output": "output" in span or "llm_output_messages" in span,
             "has_error": bool(span.get("error")),
         }
     )
 
 
-def _serialize_attribute(value: Any) -> Any:
-    if value is None or isinstance(value, (str, int, float, bool)):
-        return value
-    return dumps_json(value, separators=(",", ":"))
-
-
-def _add_defined(attributes: dict[str, Any], key: str, value: Any) -> None:
-    if value is not None:
-        attributes[key] = value
-
-
-def _flatten_message(attributes: dict[str, Any], prefix: str, message: Any) -> None:
-    if isinstance(message, dict):
-        for key, value in message.items():
-            _add_defined(
-                attributes, f"{prefix}.message.{key}", _serialize_attribute(value)
-            )
-        return
-    _add_defined(attributes, f"{prefix}.message.content", _serialize_attribute(message))
-
-
-def _flatten_document(attributes: dict[str, Any], prefix: str, document: Any) -> None:
-    if isinstance(document, dict):
-        for key, value in document.items():
-            _add_defined(
-                attributes, f"{prefix}.document.{key}", _serialize_attribute(value)
-            )
-        return
-    _add_defined(
-        attributes, f"{prefix}.document.content", _serialize_attribute(document)
-    )
-
-
 def _span_attributes(
     attributes: dict[str, Any] | None = None,
-    *,
-    model: str | None = None,
-    input_mime_type: str | None = None,
-    output_mime_type: str | None = None,
-    llm_model_name: str | None = None,
-    llm_provider: str | None = None,
-    llm_system: str | None = None,
-    llm_invocation_parameters: Any = None,
-    llm_input_messages: list[Any] | None = None,
-    llm_output_messages: list[Any] | None = None,
-    llm_tools: Any = None,
-    llm_prompt_template: str | None = None,
-    llm_prompt_template_variables: Any = None,
-    llm_prompt_template_version: str | None = None,
-    tool_description: str | None = None,
-    tool_parameters: Any = None,
-    user_facing_message: str | None = None,
-    embedding_model_name: str | None = None,
-    embedding_invocation_parameters: Any = None,
-    embedding_embeddings: Any = None,
-    reranker_model_name: str | None = None,
-    reranker_input_documents: list[Any] | None = None,
-    reranker_output_documents: list[Any] | None = None,
-    usage: dict[str, int | float] | None = None,
-) -> dict[str, Any] | None:
-    caller = dict(attributes or {})
+) -> dict[str, Any]:
+    """Keep caller custom attributes plus SDK language/integration metadata.
+
+    Canonical v1 spans emit typed top-level fields instead of pre-flattening
+    native LLM, tool, embedding, or reranker fields into ``attributes``.
+    """
+    caller = dict(attributes) if isinstance(attributes, dict) else {}
     integration = caller.get(_SDK_INTEGRATION_ATTR)
-    if not isinstance(integration, str) or not integration:
+    if not isinstance(integration, str) or not integration.strip():
         integration = "manual"
+    else:
+        integration = integration.strip()
 
     attrs = dict(caller)
-    _add_defined(attrs, "input.mime_type", input_mime_type)
-    _add_defined(attrs, "output.mime_type", output_mime_type)
-    model_identity = llm_model_name or model
-    _add_defined(attrs, "llm.model_name", model_identity)
-    _add_defined(attrs, "gen_ai.request.model", model_identity)
-    _add_defined(attrs, "ai.model.id", model_identity)
-    _add_defined(attrs, "llm.provider", llm_provider)
-    _add_defined(attrs, "llm.system", llm_system)
-    # gen_ai.system from llm_system when set, else llm_provider.
-    _add_defined(attrs, "gen_ai.system", llm_system or llm_provider)
-    attrs.update(token_usage_attributes(usage))
-    _add_defined(
-        attrs,
-        "llm.invocation_parameters",
-        _serialize_attribute(llm_invocation_parameters),
-    )
-    _add_defined(attrs, "llm.tools", _serialize_attribute(llm_tools))
-    _add_defined(attrs, "llm.prompt_template.template", llm_prompt_template)
-    _add_defined(
-        attrs,
-        "llm.prompt_template.variables",
-        _serialize_attribute(llm_prompt_template_variables),
-    )
-    _add_defined(attrs, "llm.prompt_template.version", llm_prompt_template_version)
-    _add_defined(attrs, "tool.description", tool_description)
-    _add_defined(attrs, "tool.parameters", _serialize_attribute(tool_parameters))
-    if user_facing_message is not None:
-        attrs["lemma.tool.kind"] = "user_message"
-        attrs["lemma.tool.message"] = user_facing_message
-    _add_defined(attrs, "embedding.model_name", embedding_model_name)
-    _add_defined(
-        attrs,
-        "embedding.invocation_parameters",
-        _serialize_attribute(embedding_invocation_parameters),
-    )
-    _add_defined(
-        attrs, "embedding.embeddings", _serialize_attribute(embedding_embeddings)
-    )
-    _add_defined(attrs, "reranker.model_name", reranker_model_name)
-    for index, message in enumerate(llm_input_messages or []):
-        _flatten_message(attrs, f"llm.input_messages.{index}", message)
-    for index, message in enumerate(llm_output_messages or []):
-        _flatten_message(attrs, f"llm.output_messages.{index}", message)
-    for index, document in enumerate(reranker_input_documents or []):
-        _flatten_document(attrs, f"reranker.input_documents.{index}", document)
-    for index, document in enumerate(reranker_output_documents or []):
-        _flatten_document(attrs, f"reranker.output_documents.{index}", document)
-
     attrs[_SDK_LANGUAGE_ATTR] = _SDK_LANGUAGE
     attrs[_SDK_INTEGRATION_ATTR] = integration
-    return attrs or None
+    return attrs
 
 
-def _resolve_usage(usage: Any = None) -> dict[str, int | float] | None:
+def _resolve_usage(usage: Any = None) -> dict[str, int] | None:
     return normalize_token_usage(usage)
+
+
+def _inline_usage_dict(
+    *,
+    input_tokens: int | float | None = None,
+    output_tokens: int | float | None = None,
+    cache_read_input_tokens: int | float | None = None,
+    cache_creation_input_tokens: int | float | None = None,
+    reasoning_output_tokens: int | float | None = None,
+    audio_input_tokens: int | float | None = None,
+    audio_output_tokens: int | float | None = None,
+) -> dict[str, Any] | None:
+    return (
+        _compact(
+            {
+                "input_tokens": input_tokens,
+                "output_tokens": output_tokens,
+                "cache_read_input_tokens": cache_read_input_tokens,
+                "cache_creation_input_tokens": cache_creation_input_tokens,
+                "reasoning_output_tokens": reasoning_output_tokens,
+                "audio_input_tokens": audio_input_tokens,
+                "audio_output_tokens": audio_output_tokens,
+            }
+        )
+        or None
+    )
 
 
 def _span_build_kwargs(trace: "TraceContext", payload: dict[str, Any]) -> dict[str, Any]:
@@ -294,6 +303,16 @@ class SpanHandle:
     ended: bool = False
     user_facing_message: str | None = None
     open_kwargs: dict[str, Any] = field(default_factory=dict, repr=False)
+    tool_call_id: str | None = None
+    provider: str | None = None
+    invocation_parameters: Any = None
+    tools: Any = None
+    finish_reason: str | None = None
+    time_to_first_token_ms: int | float | None = None
+    retrieval_documents: list[Any] | None = None
+    reranker_input_documents: list[Any] | None = None
+    reranker_output_documents: list[Any] | None = None
+    guardrail_triggered: bool | None = None
 
     def end(self, **kwargs: Any) -> None:
         if self.ended:
@@ -303,16 +322,14 @@ class SpanHandle:
         resolved_usage = _resolve_usage(
             usage
             if usage is not None
-            else _compact(
-                {
-                    "input_tokens": kwargs.get("input_tokens"),
-                    "output_tokens": kwargs.get("output_tokens"),
-                    "cache_read_input_tokens": kwargs.get("cache_read_input_tokens"),
-                    "cache_creation_input_tokens": kwargs.get(
-                        "cache_creation_input_tokens"
-                    ),
-                    "reasoning_output_tokens": kwargs.get("reasoning_output_tokens"),
-                }
+            else _inline_usage_dict(
+                input_tokens=kwargs.get("input_tokens"),
+                output_tokens=kwargs.get("output_tokens"),
+                cache_read_input_tokens=kwargs.get("cache_read_input_tokens"),
+                cache_creation_input_tokens=kwargs.get("cache_creation_input_tokens"),
+                reasoning_output_tokens=kwargs.get("reasoning_output_tokens"),
+                audio_input_tokens=kwargs.get("audio_input_tokens"),
+                audio_output_tokens=kwargs.get("audio_output_tokens"),
             )
             or self.usage
         )
@@ -323,11 +340,21 @@ class SpanHandle:
             "attributes": self.attributes,
             "model": self.model,
             "tool_name": self.tool_name,
+            "tool_call_id": self.tool_call_id,
             "user_facing_message": self.user_facing_message,
+            "provider": self.provider,
             "llm_provider": self.llm_provider,
+            "invocation_parameters": self.invocation_parameters,
             "llm_invocation_parameters": self.llm_invocation_parameters,
             "llm_input_messages": self.llm_input_messages,
+            "tools": self.tools,
             "llm_tools": self.llm_tools,
+            "finish_reason": self.finish_reason,
+            "time_to_first_token_ms": self.time_to_first_token_ms,
+            "retrieval_documents": self.retrieval_documents,
+            "reranker_input_documents": self.reranker_input_documents,
+            "reranker_output_documents": self.reranker_output_documents,
+            "guardrail_triggered": self.guardrail_triggered,
             "id": self.id,
             "parent_id": self.parent_id,
             "type": self.type,
@@ -346,12 +373,34 @@ class SpanHandle:
             merged["model"] = self.model
         if not merged.get("tool_name"):
             merged["tool_name"] = self.tool_name
+        if not normalize_tool_call_id(merged.get("tool_call_id")):
+            merged["tool_call_id"] = self.tool_call_id
         if merged.get("user_facing_message") is None:
             merged["user_facing_message"] = self.user_facing_message
+        if merged.get("provider") is None:
+            merged["provider"] = self.provider
         if merged.get("llm_provider") is None:
             merged["llm_provider"] = self.llm_provider
+        if merged.get("invocation_parameters") is None:
+            merged["invocation_parameters"] = self.invocation_parameters
         if merged.get("llm_invocation_parameters") is None:
             merged["llm_invocation_parameters"] = self.llm_invocation_parameters
+        if merged.get("tools") is None:
+            merged["tools"] = self.tools
+        if merged.get("llm_tools") is None:
+            merged["llm_tools"] = self.llm_tools
+        if merged.get("finish_reason") is None:
+            merged["finish_reason"] = self.finish_reason
+        if merged.get("time_to_first_token_ms") is None:
+            merged["time_to_first_token_ms"] = self.time_to_first_token_ms
+        if merged.get("retrieval_documents") is None:
+            merged["retrieval_documents"] = self.retrieval_documents
+        if merged.get("reranker_input_documents") is None:
+            merged["reranker_input_documents"] = self.reranker_input_documents
+        if merged.get("reranker_output_documents") is None:
+            merged["reranker_output_documents"] = self.reranker_output_documents
+        if merged.get("guardrail_triggered") is None:
+            merged["guardrail_triggered"] = self.guardrail_triggered
         span = self.trace._build_span(**_span_build_kwargs(self.trace, merged))
         if self.payload is None:
             self.trace.spans.append(span)
@@ -369,25 +418,31 @@ class SpanHandle:
         """
         if self.ended:
             return
-        closed_at = max(ended_at, self.started_at)
+        start_utc = _utc_datetime(self.started_at)
+        closed_at = max(_utc_datetime(ended_at), start_utc)
         self.end(
             status="ERROR",
             error=error,
             ended_at=closed_at,
-            duration_ms=_duration_ms(self.started_at, closed_at),
+            duration_ms=_duration_ms(start_utc, closed_at),
         )
 
     def fill_container_io(self, input_value: Any, output: Any, own_output: bool) -> None:
         """Fill input or output after end() when a child model call finishes later.
 
         Input is written only while this span still has none. Output is replaced
-        when the span did not carry its own output.
+        when the span did not carry its own output and is not in ERROR status.
         """
         if not self.ended or self.payload is None:
             return
         if self.payload.get("input") is None and input_value is not None:
             self.payload["input"] = input_value
-        if not own_output and output is not None:
+        if (
+            not own_output
+            and output is not None
+            and self.payload.get("status") != "ERROR"
+            and self.payload.get("error") is None
+        ):
             self.payload["output"] = output
 
     def ensure_ended_at(self, ended_at: datetime | str) -> None:
@@ -401,7 +456,7 @@ class SpanHandle:
         next_end = _datetime_or_now(ended_at)
         started = self.payload.get("started_at")
         started_dt = (
-            started
+            _utc_datetime(started)
             if isinstance(started, datetime)
             else _parse_datetime(started)
             if isinstance(started, str)
@@ -411,7 +466,7 @@ class SpanHandle:
             return
         current_end = self.payload.get("ended_at")
         current_dt = (
-            current_end
+            _utc_datetime(current_end)
             if isinstance(current_end, datetime)
             else _parse_datetime(current_end)
             if isinstance(current_end, str)
@@ -438,6 +493,8 @@ class TraceContext:
     error: str | None = None
     spans: list[dict[str, Any]] = field(default_factory=list)
     _handles: dict[str, SpanHandle] = field(default_factory=dict, repr=False, compare=False)
+    environment: str | None = None
+    tags: list[str] | None = None
 
     def output(self, value: Any) -> None:
         self.output_value = value
@@ -468,7 +525,16 @@ class TraceContext:
         metadata: dict[str, Any] | None = None,
         attributes: dict[str, Any] | None = None,
         model: str | None = None,
+        provider: str | None = None,
+        invocation_parameters: Any = None,
+        tools: Any = None,
+        finish_reason: FinishReason | str | None = None,
+        time_to_first_token_ms: int | float | None = None,
+        prompt_template: str | None = None,
+        prompt_template_variables: Any = None,
+        prompt_template_version: str | None = None,
         tool_name: str | None = None,
+        tool_call_id: str | None = None,
         input_mime_type: str | None = None,
         output_mime_type: str | None = None,
         llm_provider: str | None = None,
@@ -484,12 +550,14 @@ class TraceContext:
         user_facing_message: str | None = None,
         tool_description: str | None = None,
         tool_parameters: Any = None,
+        retrieval_documents: list[Any] | None = None,
         embedding_model_name: str | None = None,
         embedding_invocation_parameters: Any = None,
         embedding_embeddings: Any = None,
         reranker_model_name: str | None = None,
         reranker_input_documents: list[Any] | None = None,
         reranker_output_documents: list[Any] | None = None,
+        guardrail_triggered: bool | None = None,
         started_at: datetime | str | None = None,
         ended_at: datetime | str | None = None,
         duration_ms: int | None = None,
@@ -504,21 +572,22 @@ class TraceContext:
         cache_read_input_tokens: int | float | None = None,
         cache_creation_input_tokens: int | float | None = None,
         reasoning_output_tokens: int | float | None = None,
+        audio_input_tokens: int | float | None = None,
+        audio_output_tokens: int | float | None = None,
         _debug_event: str = "span recorded",
     ) -> None:
         resolved_usage = _resolve_usage(
             usage
             if usage is not None
-            else _compact(
-                {
-                    "input_tokens": input_tokens,
-                    "output_tokens": output_tokens,
-                    "cache_read_input_tokens": cache_read_input_tokens,
-                    "cache_creation_input_tokens": cache_creation_input_tokens,
-                    "reasoning_output_tokens": reasoning_output_tokens,
-                }
+            else _inline_usage_dict(
+                input_tokens=input_tokens,
+                output_tokens=output_tokens,
+                cache_read_input_tokens=cache_read_input_tokens,
+                cache_creation_input_tokens=cache_creation_input_tokens,
+                reasoning_output_tokens=reasoning_output_tokens,
+                audio_input_tokens=audio_input_tokens,
+                audio_output_tokens=audio_output_tokens,
             )
-            or None
         )
         span = self._build_span(
             name=name,
@@ -527,7 +596,16 @@ class TraceContext:
             metadata=metadata,
             attributes=attributes,
             model=model,
+            provider=provider,
+            invocation_parameters=invocation_parameters,
+            tools=tools,
+            finish_reason=finish_reason,
+            time_to_first_token_ms=time_to_first_token_ms,
+            prompt_template=prompt_template,
+            prompt_template_variables=prompt_template_variables,
+            prompt_template_version=prompt_template_version,
             tool_name=tool_name,
+            tool_call_id=tool_call_id,
             input_mime_type=input_mime_type,
             output_mime_type=output_mime_type,
             llm_provider=llm_provider,
@@ -543,12 +621,14 @@ class TraceContext:
             user_facing_message=user_facing_message,
             tool_description=tool_description,
             tool_parameters=tool_parameters,
+            retrieval_documents=retrieval_documents,
             embedding_model_name=embedding_model_name,
             embedding_invocation_parameters=embedding_invocation_parameters,
             embedding_embeddings=embedding_embeddings,
             reranker_model_name=reranker_model_name,
             reranker_input_documents=reranker_input_documents,
             reranker_output_documents=reranker_output_documents,
+            guardrail_triggered=guardrail_triggered,
             usage=resolved_usage,
             started_at=started_at,
             ended_at=ended_at,
@@ -571,7 +651,16 @@ class TraceContext:
         metadata: dict[str, Any] | None = None,
         attributes: dict[str, Any] | None = None,
         model: str | None = None,
+        provider: str | None = None,
+        invocation_parameters: Any = None,
+        tools: Any = None,
+        finish_reason: FinishReason | str | None = None,
+        time_to_first_token_ms: int | float | None = None,
+        prompt_template: str | None = None,
+        prompt_template_variables: Any = None,
+        prompt_template_version: str | None = None,
         tool_name: str | None = None,
+        tool_call_id: str | None = None,
         user_facing_message: str | None = None,
         tool_description: str | None = None,
         tool_parameters: Any = None,
@@ -587,13 +676,15 @@ class TraceContext:
         llm_prompt_template: str | None = None,
         llm_prompt_template_variables: Any = None,
         llm_prompt_template_version: str | None = None,
+        retrieval_documents: list[Any] | None = None,
         embedding_model_name: str | None = None,
         embedding_invocation_parameters: Any = None,
         embedding_embeddings: Any = None,
         reranker_model_name: str | None = None,
         reranker_input_documents: list[Any] | None = None,
         reranker_output_documents: list[Any] | None = None,
-        usage: dict[str, int | float] | None = None,
+        guardrail_triggered: bool | None = None,
+        usage: Mapping[str, int | float] | None = None,
         started_at: datetime | str | None = None,
         ended_at: datetime | str | None = None,
         duration_ms: int | None = None,
@@ -604,54 +695,150 @@ class TraceContext:
         type: SpanType = "span",
         open_span: bool = False,
     ) -> dict[str, Any]:
+        del embedding_embeddings  # Dropped in canonical v1 schema.
+        span_type = _normalize_span_type(type)
         started = started_at or _now()
         ended_iso = None if open_span else _iso(ended_at or _now())
         resolved_usage = _resolve_usage(usage)
-        return _compact(
-            {
-                "id": id,
-                "parent_id": parent_id,
-                "name": name,
-                "type": type,
-                "input": input,
-                "output": output,
-                "metadata": metadata,
-                "attributes": _span_attributes(
-                    attributes,
-                    model=model,
-                    input_mime_type=input_mime_type,
-                    output_mime_type=output_mime_type,
-                    llm_provider=llm_provider,
-                    llm_model_name=llm_model_name,
-                    llm_system=llm_system,
-                    llm_invocation_parameters=llm_invocation_parameters,
-                    llm_input_messages=llm_input_messages,
-                    llm_output_messages=llm_output_messages,
-                    llm_tools=llm_tools,
-                    llm_prompt_template=llm_prompt_template,
-                    llm_prompt_template_variables=llm_prompt_template_variables,
-                    llm_prompt_template_version=llm_prompt_template_version,
-                    tool_description=tool_description,
-                    tool_parameters=tool_parameters,
-                    user_facing_message=user_facing_message,
-                    embedding_model_name=embedding_model_name,
-                    embedding_invocation_parameters=embedding_invocation_parameters,
-                    embedding_embeddings=embedding_embeddings,
-                    reranker_model_name=reranker_model_name,
-                    reranker_input_documents=reranker_input_documents,
-                    reranker_output_documents=reranker_output_documents,
-                    usage=resolved_usage,
-                ),
-                "started_at": _iso(started),
-                "ended_at": ended_iso,
-                "duration_ms": duration_ms,
-                "status": status or ("ERROR" if error is not None else None),
-                "error": _failure_message(error),
-                "model": model,
-                "tool_name": tool_name,
-                "usage": resolved_usage,
-            }
+        resolved_finish_reason = (
+            normalize_finish_reason(finish_reason)
+            if span_type == "generation"
+            else None
         )
+        raw_error = _failure_message(error)
+        is_error = (
+            raw_error is not None
+            or status == "ERROR"
+            or resolved_finish_reason == "error"
+        )
+        if is_error:
+            resolved_status: Status | None = "ERROR"
+            resolved_error: str | None = raw_error or "Unknown error"
+            resolved_output: Any = None
+        else:
+            resolved_status = status if status in ("OK", "ERROR") else None
+            resolved_error = None
+            resolved_output = output
+
+        resolved_input = input
+        span: dict[str, Any] = {
+            "id": normalize_single_line_string(id),
+            "parent_id": normalize_single_line_string(parent_id),
+            "name": _sanitize_name(name, span_type),
+            "type": span_type,
+            "started_at": _iso(started),
+            "ended_at": ended_iso,
+            "duration_ms": _non_negative_number(duration_ms),
+            "status": resolved_status,
+            "error": resolved_error,
+            "input_mime_type": normalize_single_line_string(input_mime_type),
+            "output_mime_type": normalize_single_line_string(output_mime_type),
+            "metadata": metadata if isinstance(metadata, dict) else None,
+            "attributes": _span_attributes(attributes),
+        }
+
+        resolved_provider = _first_single_line(provider, llm_provider, llm_system)
+
+        if span_type == "generation":
+            norm_input_msgs = normalize_canonical_messages(llm_input_messages)
+            norm_output_msgs = (
+                None
+                if is_error
+                else normalize_canonical_messages(llm_output_messages)
+            )
+            if norm_input_msgs:
+                resolved_input = None
+            else:
+                norm_input_msgs = None
+            if norm_output_msgs:
+                resolved_output = None
+            else:
+                norm_output_msgs = None
+            span.update(
+                {
+                    "model": _first_single_line(llm_model_name, model),
+                    "provider": resolved_provider,
+                    "invocation_parameters": normalize_json_object(
+                        invocation_parameters
+                        if invocation_parameters is not None
+                        else llm_invocation_parameters
+                    ),
+                    "tools": normalize_tool_definitions(
+                        tools if tools is not None else llm_tools
+                    ),
+                    "llm_input_messages": norm_input_msgs,
+                    "llm_output_messages": norm_output_msgs,
+                    "usage": resolved_usage,
+                    "finish_reason": resolved_finish_reason,
+                    "time_to_first_token_ms": _non_negative_number(
+                        time_to_first_token_ms
+                    ),
+                    "prompt_template": _non_empty_str(
+                        prompt_template
+                        if prompt_template is not None
+                        else llm_prompt_template
+                    ),
+                    "prompt_template_variables": normalize_json_object(
+                        prompt_template_variables
+                        if prompt_template_variables is not None
+                        else llm_prompt_template_variables
+                    ),
+                    "prompt_template_version": normalize_single_line_string(
+                        prompt_template_version
+                        if prompt_template_version is not None
+                        else llm_prompt_template_version
+                    ),
+                }
+            )
+        elif span_type == "tool":
+            span.update(
+                {
+                    "tool_name": normalize_single_line_string(tool_name),
+                    "tool_call_id": normalize_tool_call_id(tool_call_id),
+                    "tool_description": _non_empty_str(tool_description),
+                    "tool_parameters": normalize_json_object(tool_parameters),
+                    "user_facing_message": (
+                        user_facing_message
+                        if isinstance(user_facing_message, str)
+                        else None
+                    ),
+                }
+            )
+        elif span_type == "retrieval":
+            span["retrieval_documents"] = normalize_documents(retrieval_documents)
+        elif span_type == "embedding":
+            span.update(
+                {
+                    "model": _first_single_line(embedding_model_name, model),
+                    "provider": resolved_provider,
+                    "invocation_parameters": normalize_json_object(
+                        invocation_parameters
+                        if invocation_parameters is not None
+                        else embedding_invocation_parameters
+                    ),
+                    "usage": resolved_usage,
+                }
+            )
+        elif span_type == "reranker":
+            span.update(
+                {
+                    "model": _first_single_line(reranker_model_name, model),
+                    "provider": resolved_provider,
+                    "reranker_input_documents": normalize_documents(
+                        reranker_input_documents
+                    ),
+                    "reranker_output_documents": normalize_documents(
+                        reranker_output_documents
+                    ),
+                }
+            )
+        elif span_type == "guardrail":
+            if isinstance(guardrail_triggered, bool):
+                span["guardrail_triggered"] = guardrail_triggered
+
+        span["input"] = resolved_input
+        span["output"] = resolved_output
+        return _compact(span)
 
     record_span = span
 
@@ -662,6 +849,14 @@ class TraceContext:
         input: Any = None,
         output: Any = None,
         model: str | None = None,
+        provider: str | None = None,
+        invocation_parameters: Any = None,
+        tools: Any = None,
+        finish_reason: FinishReason | str | None = None,
+        time_to_first_token_ms: int | float | None = None,
+        prompt_template: str | None = None,
+        prompt_template_variables: Any = None,
+        prompt_template_version: str | None = None,
         metadata: dict[str, Any] | None = None,
         attributes: dict[str, Any] | None = None,
         input_mime_type: str | None = None,
@@ -685,6 +880,8 @@ class TraceContext:
         cache_read_input_tokens: int | float | None = None,
         cache_creation_input_tokens: int | float | None = None,
         reasoning_output_tokens: int | float | None = None,
+        audio_input_tokens: int | float | None = None,
+        audio_output_tokens: int | float | None = None,
         id: str | None = None,
         parent_id: str | None = None,
         started_at: datetime | str | None = None,
@@ -696,6 +893,14 @@ class TraceContext:
             input=input,
             output=output,
             model=model,
+            provider=provider,
+            invocation_parameters=invocation_parameters,
+            tools=tools,
+            finish_reason=finish_reason,
+            time_to_first_token_ms=time_to_first_token_ms,
+            prompt_template=prompt_template,
+            prompt_template_variables=prompt_template_variables,
+            prompt_template_version=prompt_template_version,
             metadata=metadata,
             attributes=attributes,
             input_mime_type=input_mime_type,
@@ -719,6 +924,8 @@ class TraceContext:
             cache_read_input_tokens=cache_read_input_tokens,
             cache_creation_input_tokens=cache_creation_input_tokens,
             reasoning_output_tokens=reasoning_output_tokens,
+            audio_input_tokens=audio_input_tokens,
+            audio_output_tokens=audio_output_tokens,
             id=id,
             parent_id=parent_id,
             started_at=started_at,
@@ -741,6 +948,7 @@ class TraceContext:
         tool_parameters: Any = None,
         user_facing_message: str | None = None,
         tool_name: str | None = None,
+        tool_call_id: str | None = None,
         duration_ms: int | None = None,
         status: Status | None = None,
         error: Any = None,
@@ -762,6 +970,7 @@ class TraceContext:
             tool_parameters=tool_parameters,
             user_facing_message=user_facing_message,
             tool_name=tool_name,
+            tool_call_id=tool_call_id,
             duration_ms=duration_ms,
             status=status,
             error=error,
@@ -773,11 +982,193 @@ class TraceContext:
 
     record_tool = tool
 
+    def retrieval(
+        self,
+        *,
+        name: str,
+        input: Any = None,
+        output: Any = None,
+        retrieval_documents: list[Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+        attributes: dict[str, Any] | None = None,
+        input_mime_type: str | None = None,
+        output_mime_type: str | None = None,
+        duration_ms: int | None = None,
+        status: Status | None = None,
+        error: Any = None,
+        id: str | None = None,
+        parent_id: str | None = None,
+        started_at: datetime | str | None = None,
+        ended_at: datetime | str | None = None,
+    ) -> None:
+        self.span(
+            name=name,
+            type="retrieval",
+            input=input,
+            output=output,
+            retrieval_documents=retrieval_documents,
+            metadata=metadata,
+            attributes=attributes,
+            input_mime_type=input_mime_type,
+            output_mime_type=output_mime_type,
+            duration_ms=duration_ms,
+            status=status,
+            error=error,
+            id=id,
+            parent_id=parent_id,
+            started_at=started_at,
+            ended_at=ended_at,
+        )
+
+    record_retrieval = retrieval
+
+    def embedding(
+        self,
+        *,
+        name: str,
+        input: Any = None,
+        output: Any = None,
+        model: str | None = None,
+        provider: str | None = None,
+        invocation_parameters: Any = None,
+        embedding_model_name: str | None = None,
+        embedding_invocation_parameters: Any = None,
+        usage: dict[str, int | float] | None = None,
+        input_tokens: int | float | None = None,
+        output_tokens: int | float | None = None,
+        metadata: dict[str, Any] | None = None,
+        attributes: dict[str, Any] | None = None,
+        input_mime_type: str | None = None,
+        output_mime_type: str | None = None,
+        duration_ms: int | None = None,
+        status: Status | None = None,
+        error: Any = None,
+        id: str | None = None,
+        parent_id: str | None = None,
+        started_at: datetime | str | None = None,
+        ended_at: datetime | str | None = None,
+    ) -> None:
+        self.span(
+            name=name,
+            type="embedding",
+            input=input,
+            output=output,
+            model=model,
+            provider=provider,
+            invocation_parameters=invocation_parameters,
+            embedding_model_name=embedding_model_name,
+            embedding_invocation_parameters=embedding_invocation_parameters,
+            usage=usage,
+            input_tokens=input_tokens,
+            output_tokens=output_tokens,
+            metadata=metadata,
+            attributes=attributes,
+            input_mime_type=input_mime_type,
+            output_mime_type=output_mime_type,
+            duration_ms=duration_ms,
+            status=status,
+            error=error,
+            id=id,
+            parent_id=parent_id,
+            started_at=started_at,
+            ended_at=ended_at,
+        )
+
+    record_embedding = embedding
+
+    def reranker(
+        self,
+        *,
+        name: str,
+        input: Any = None,
+        output: Any = None,
+        model: str | None = None,
+        provider: str | None = None,
+        reranker_model_name: str | None = None,
+        reranker_input_documents: list[Any] | None = None,
+        reranker_output_documents: list[Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+        attributes: dict[str, Any] | None = None,
+        input_mime_type: str | None = None,
+        output_mime_type: str | None = None,
+        duration_ms: int | None = None,
+        status: Status | None = None,
+        error: Any = None,
+        id: str | None = None,
+        parent_id: str | None = None,
+        started_at: datetime | str | None = None,
+        ended_at: datetime | str | None = None,
+    ) -> None:
+        self.span(
+            name=name,
+            type="reranker",
+            input=input,
+            output=output,
+            model=model,
+            provider=provider,
+            reranker_model_name=reranker_model_name,
+            reranker_input_documents=reranker_input_documents,
+            reranker_output_documents=reranker_output_documents,
+            metadata=metadata,
+            attributes=attributes,
+            input_mime_type=input_mime_type,
+            output_mime_type=output_mime_type,
+            duration_ms=duration_ms,
+            status=status,
+            error=error,
+            id=id,
+            parent_id=parent_id,
+            started_at=started_at,
+            ended_at=ended_at,
+        )
+
+    record_reranker = reranker
+
+    def guardrail(
+        self,
+        *,
+        name: str,
+        input: Any = None,
+        output: Any = None,
+        guardrail_triggered: bool | None = None,
+        metadata: dict[str, Any] | None = None,
+        attributes: dict[str, Any] | None = None,
+        input_mime_type: str | None = None,
+        output_mime_type: str | None = None,
+        duration_ms: int | None = None,
+        status: Status | None = None,
+        error: Any = None,
+        id: str | None = None,
+        parent_id: str | None = None,
+        started_at: datetime | str | None = None,
+        ended_at: datetime | str | None = None,
+    ) -> None:
+        self.span(
+            name=name,
+            type="guardrail",
+            input=input,
+            output=output,
+            guardrail_triggered=guardrail_triggered,
+            metadata=metadata,
+            attributes=attributes,
+            input_mime_type=input_mime_type,
+            output_mime_type=output_mime_type,
+            duration_ms=duration_ms,
+            status=status,
+            error=error,
+            id=id,
+            parent_id=parent_id,
+            started_at=started_at,
+            ended_at=ended_at,
+        )
+
+    record_guardrail = guardrail
+
     def _open_span(self, **kwargs: Any) -> SpanHandle:
         """Start an open span from canonical span() kwargs (journal replay)."""
         payload = dict(kwargs)
-        span_type = payload.pop("type", None) or "span"
-        name = payload.get("name") or "span"
+        span_type = _normalize_span_type(payload.pop("type", None) or "span")
+        name = payload.get("name") or span_type
         span_id = payload.get("id") or str(uuid.uuid4())
         parent_id = payload.get("parent_id")
         started_at = _datetime_or_now(payload.get("started_at"))
@@ -816,6 +1207,16 @@ class TraceContext:
             user_facing_message=payload.get("user_facing_message"),
             payload=span,
             open_kwargs=open_kwargs,
+            tool_call_id=payload.get("tool_call_id"),
+            provider=payload.get("provider"),
+            invocation_parameters=payload.get("invocation_parameters"),
+            tools=payload.get("tools"),
+            finish_reason=payload.get("finish_reason"),
+            time_to_first_token_ms=payload.get("time_to_first_token_ms"),
+            retrieval_documents=payload.get("retrieval_documents"),
+            reranker_input_documents=payload.get("reranker_input_documents"),
+            reranker_output_documents=payload.get("reranker_output_documents"),
+            guardrail_triggered=payload.get("guardrail_triggered"),
         )
         self.spans.append(span)
         self._handles[handle.id] = handle
@@ -829,40 +1230,24 @@ class TraceContext:
         input: Any = None,
         metadata: dict[str, Any] | None = None,
         attributes: dict[str, Any] | None = None,
+        input_mime_type: str | None = None,
+        output_mime_type: str | None = None,
         id: str | None = None,
         parent_id: str | None = None,
         started_at: datetime | str | None = None,
     ) -> SpanHandle:
-        handle = SpanHandle(
-            trace=self,
+        return self._open_span(
             name=name,
+            type="span",
             input=input,
             metadata=metadata,
             attributes=attributes,
-            id=id or str(uuid.uuid4()),
+            input_mime_type=input_mime_type,
+            output_mime_type=output_mime_type,
+            id=id,
             parent_id=parent_id,
-            started_at=_datetime_or_now(started_at),
+            started_at=started_at,
         )
-        handle.payload = _compact(
-            {
-                "id": handle.id,
-                "parent_id": parent_id,
-                "name": name,
-                "type": "span",
-                "input": input,
-                "metadata": metadata,
-                "attributes": attributes,
-                "started_at": _iso(handle.started_at),
-                "ended_at": None,
-            }
-        )
-        self.spans.append(handle.payload)
-        self._handles[handle.id] = handle
-        self._debug_span(
-            "span started",
-            handle.payload,
-        )
-        return handle
 
     def start_generation(
         self,
@@ -875,55 +1260,34 @@ class TraceContext:
         parent_id: str | None = None,
         started_at: datetime | str | None = None,
         model: str | None = None,
+        provider: str | None = None,
+        invocation_parameters: Any = None,
+        tools: Any = None,
         llm_provider: str | None = None,
+        llm_system: str | None = None,
         llm_invocation_parameters: Any = None,
         llm_input_messages: list[Any] | None = None,
         llm_tools: Any = None,
     ) -> SpanHandle:
-        handle = SpanHandle(
-            trace=self,
+        return self._open_span(
             name=name,
+            type="generation",
             input=input,
             metadata=metadata,
             attributes=attributes,
-            type="generation",
-            id=id or str(uuid.uuid4()),
+            id=id,
             parent_id=parent_id,
-            started_at=_datetime_or_now(started_at),
+            started_at=started_at,
             model=model,
+            provider=provider,
+            invocation_parameters=invocation_parameters,
+            tools=tools,
             llm_provider=llm_provider,
+            llm_system=llm_system,
             llm_invocation_parameters=llm_invocation_parameters,
             llm_input_messages=llm_input_messages,
             llm_tools=llm_tools,
         )
-        handle.payload = _compact(
-            {
-                "id": handle.id,
-                "parent_id": parent_id,
-                "name": name,
-                "type": "generation",
-                "input": input,
-                "metadata": metadata,
-                "attributes": _span_attributes(
-                    attributes,
-                    model=model,
-                    llm_provider=llm_provider,
-                    llm_invocation_parameters=llm_invocation_parameters,
-                    llm_input_messages=llm_input_messages,
-                    llm_tools=llm_tools,
-                ),
-                "model": model,
-                "started_at": _iso(handle.started_at),
-                "ended_at": None,
-            }
-        )
-        self.spans.append(handle.payload)
-        self._handles[handle.id] = handle
-        self._debug_span(
-            "span started",
-            handle.payload,
-        )
-        return handle
 
     def start_tool(
         self,
@@ -936,44 +1300,130 @@ class TraceContext:
         parent_id: str | None = None,
         started_at: datetime | str | None = None,
         tool_name: str | None = None,
+        tool_call_id: str | None = None,
+        tool_description: str | None = None,
+        tool_parameters: Any = None,
         user_facing_message: str | None = None,
     ) -> SpanHandle:
-        handle = SpanHandle(
-            trace=self,
+        return self._open_span(
             name=name,
+            type="tool",
             input=input,
             metadata=metadata,
             attributes=attributes,
-            type="tool",
-            id=id or str(uuid.uuid4()),
+            id=id,
             parent_id=parent_id,
-            started_at=_datetime_or_now(started_at),
+            started_at=started_at,
             tool_name=tool_name,
+            tool_call_id=tool_call_id,
+            tool_description=tool_description,
+            tool_parameters=tool_parameters,
             user_facing_message=user_facing_message,
         )
-        handle.payload = _compact(
-            {
-                "id": handle.id,
-                "parent_id": parent_id,
-                "name": name,
-                "type": "tool",
-                "input": input,
-                "metadata": metadata,
-                "attributes": _span_attributes(
-                    attributes, user_facing_message=user_facing_message
-                ),
-                "tool_name": tool_name,
-                "started_at": _iso(handle.started_at),
-                "ended_at": None,
-            }
+
+    def start_retrieval(
+        self,
+        *,
+        name: str,
+        input: Any = None,
+        retrieval_documents: list[Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+        attributes: dict[str, Any] | None = None,
+        id: str | None = None,
+        parent_id: str | None = None,
+        started_at: datetime | str | None = None,
+    ) -> SpanHandle:
+        return self._open_span(
+            name=name,
+            type="retrieval",
+            input=input,
+            retrieval_documents=retrieval_documents,
+            metadata=metadata,
+            attributes=attributes,
+            id=id,
+            parent_id=parent_id,
+            started_at=started_at,
         )
-        self.spans.append(handle.payload)
-        self._handles[handle.id] = handle
-        self._debug_span(
-            "span started",
-            handle.payload,
+
+    def start_embedding(
+        self,
+        *,
+        name: str,
+        input: Any = None,
+        model: str | None = None,
+        provider: str | None = None,
+        invocation_parameters: Any = None,
+        metadata: dict[str, Any] | None = None,
+        attributes: dict[str, Any] | None = None,
+        id: str | None = None,
+        parent_id: str | None = None,
+        started_at: datetime | str | None = None,
+    ) -> SpanHandle:
+        return self._open_span(
+            name=name,
+            type="embedding",
+            input=input,
+            model=model,
+            provider=provider,
+            invocation_parameters=invocation_parameters,
+            metadata=metadata,
+            attributes=attributes,
+            id=id,
+            parent_id=parent_id,
+            started_at=started_at,
         )
-        return handle
+
+    def start_reranker(
+        self,
+        *,
+        name: str,
+        input: Any = None,
+        model: str | None = None,
+        provider: str | None = None,
+        reranker_input_documents: list[Any] | None = None,
+        metadata: dict[str, Any] | None = None,
+        attributes: dict[str, Any] | None = None,
+        id: str | None = None,
+        parent_id: str | None = None,
+        started_at: datetime | str | None = None,
+    ) -> SpanHandle:
+        return self._open_span(
+            name=name,
+            type="reranker",
+            input=input,
+            model=model,
+            provider=provider,
+            reranker_input_documents=reranker_input_documents,
+            metadata=metadata,
+            attributes=attributes,
+            id=id,
+            parent_id=parent_id,
+            started_at=started_at,
+        )
+
+    def start_guardrail(
+        self,
+        *,
+        name: str,
+        input: Any = None,
+        guardrail_triggered: bool | None = None,
+        metadata: dict[str, Any] | None = None,
+        attributes: dict[str, Any] | None = None,
+        id: str | None = None,
+        parent_id: str | None = None,
+        started_at: datetime | str | None = None,
+    ) -> SpanHandle:
+        return self._open_span(
+            name=name,
+            type="guardrail",
+            input=input,
+            guardrail_triggered=guardrail_triggered,
+            metadata=metadata,
+            attributes=attributes,
+            id=id,
+            parent_id=parent_id,
+            started_at=started_at,
+        )
 
     def payload(
         self,
@@ -981,25 +1431,35 @@ class TraceContext:
         started_at: datetime,
         ended_at: datetime,
     ) -> dict[str, Any]:
-        return {
-            "project_id": project_id,
-            "trace": {
-                "id": self.id,
-                "name": self.name,
+        resolved_error = _failure_message(self.error)
+        trace_id = normalize_single_line_string(self.id) or str(uuid.uuid4())
+        trace_payload = _compact(
+            {
+                "id": trace_id,
+                "name": _sanitize_name(self.name, "trace"),
                 "input": self.input,
-                "output": self.output_value,
-                "metadata": self.metadata,
+                "output": None if resolved_error is not None else self.output_value,
+                "metadata": self.metadata if isinstance(self.metadata, dict) else None,
                 "thread_id": id_string(self.thread_id),
                 "user_id": id_string(self.user_id),
+                "environment": normalize_environment(self.environment),
+                "tags": normalize_tags(self.tags),
                 "started_at": _iso(started_at),
                 "ended_at": _iso(ended_at),
-                "duration_ms": self.duration_ms
-                if self.duration_ms is not None
-                else _duration_ms(started_at, ended_at),
-                "status": "ERROR" if self.error else None,
-                "error": self.error,
+                "duration_ms": (
+                    _non_negative_number(self.duration_ms)
+                    if self.duration_ms is not None
+                    else _duration_ms(started_at, ended_at)
+                ),
+                "status": "ERROR" if resolved_error is not None else None,
+                "error": resolved_error,
                 "spans": self.spans,
-            },
+            }
+        )
+        return {
+            "schema_version": SCHEMA_VERSION,
+            "project_id": project_id,
+            "trace": trace_payload,
         }
 
 
@@ -1016,6 +1476,8 @@ class TraceHandle(TraceContext):
         thread_id: str | None = None,
         user_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        environment: str | None = None,
+        tags: list[str] | None = None,
         duration_ms: int | None = None,
         started_at: datetime | str | None = None,
     ) -> None:
@@ -1027,6 +1489,8 @@ class TraceHandle(TraceContext):
             thread_id=thread_id,
             user_id=user_id,
             duration_ms=duration_ms,
+            environment=environment,
+            tags=tags,
         )
         self._lemma = lemma
         self.started_at = _datetime_or_now(started_at)
@@ -1065,6 +1529,8 @@ class Lemma:
         api_key: str | None = None,
         project_id: str | None = None,
         release: str | None = None,
+        environment: str | None = None,
+        tags: Iterable[str] | None = None,
         base_url: str | None = None,
         transport: (
             Callable[
@@ -1076,6 +1542,8 @@ class Lemma:
         before_send: BeforeSend | None = None,
         max_payload_bytes: int | None = None,
         deduplicate_span_content: bool = False,
+        deduplicate_span_inputs: bool = False,
+        gzip: bool = False,
     ) -> None:
         self.api_key = api_key or os.environ.get("LEMMA_API_KEY")
         self.project_id = project_id or os.environ.get("LEMMA_PROJECT_ID")
@@ -1088,6 +1556,12 @@ class Lemma:
         self.release = normalize_release(
             release if release is not None else os.environ.get("LEMMA_RELEASE")
         )
+        self.environment = normalize_environment(
+            environment
+            if environment is not None
+            else os.environ.get("LEMMA_ENVIRONMENT")
+        )
+        self.tags = normalize_tags(tags)
         if base_url is None:
             base_url = (
                 os.environ.get("LEMMA_BASE_URL", "").strip() or PRODUCTION_BASE_URL
@@ -1095,7 +1569,11 @@ class Lemma:
         self.base_url = base_url.rstrip("/")
         self.before_send = before_send
         self.max_payload_bytes = max_payload_bytes
-        self.deduplicate_span_content = deduplicate_span_content
+        self.deduplicate_span_content = bool(
+            deduplicate_span_content or deduplicate_span_inputs
+        )
+        self.deduplicate_span_inputs = self.deduplicate_span_content
+        self.gzip = bool(gzip)
         self._config_logged = False
         self.transport = self._wrap_transport(transport or self._urllib_transport)
         self._log_init_config_once()
@@ -1129,7 +1607,9 @@ class Lemma:
         )
         ctx.output("ok")
         started_at = _now()
-        payload = self._stamp_release(ctx.payload(self.project_id or "", started_at, _now()))
+        payload = self._stamp_defaults(
+            ctx.payload(self.project_id or "", started_at, _now())
+        )
         body = encode_payload(payload)
         url = f"{self.base_url}{INGEST_PATH}"
 
@@ -1197,6 +1677,8 @@ class Lemma:
         thread_id: str | None = None,
         user_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        environment: str | None = None,
+        tags: list[str] | None = None,
         duration_ms: int | None = None,
     ) -> T:
         ctx = TraceContext(
@@ -1205,6 +1687,8 @@ class Lemma:
             metadata=metadata,
             thread_id=thread_id,
             user_id=user_id,
+            environment=environment,
+            tags=tags,
             duration_ms=duration_ms,
         )
         started_at = _now()
@@ -1249,6 +1733,8 @@ class Lemma:
         thread_id: str | None = None,
         user_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        environment: str | None = None,
+        tags: list[str] | None = None,
         duration_ms: int | None = None,
     ) -> T:
         ctx = TraceContext(
@@ -1257,6 +1743,8 @@ class Lemma:
             metadata=metadata,
             thread_id=thread_id,
             user_id=user_id,
+            environment=environment,
+            tags=tags,
             duration_ms=duration_ms,
         )
         started_at = _now()
@@ -1327,6 +1815,8 @@ class Lemma:
         thread_id: str | None = None,
         user_id: str | None = None,
         metadata: dict[str, Any] | None = None,
+        environment: str | None = None,
+        tags: list[str] | None = None,
         duration_ms: int | None = None,
         started_at: datetime | str | None = None,
     ) -> TurnHandle:
@@ -1340,6 +1830,8 @@ class Lemma:
             thread_id=thread_id,
             user_id=user_id,
             metadata=metadata,
+            environment=environment,
+            tags=tags,
             duration_ms=duration_ms,
             started_at=started_at,
         )
@@ -1350,10 +1842,21 @@ class Lemma:
 
         return attach_turn(token)
 
-    def _stamp_release(self, payload: dict[str, Any]) -> dict[str, Any]:
-        if self.release:
-            payload["trace"]["release"] = self.release
+    def _stamp_defaults(self, payload: dict[str, Any]) -> dict[str, Any]:
+        trace = payload["trace"]
+        if self.release and "release" not in trace:
+            trace["release"] = self.release
+        if self.environment and "environment" not in trace:
+            trace["environment"] = self.environment
+        if self.tags:
+            merged = normalize_tags(
+                [*(self.tags or []), *(trace.get("tags") or [])]
+            )
+            if merged:
+                trace["tags"] = merged
         return payload
+
+    _stamp_release = _stamp_defaults
 
     async def _deliver_automatic_awaited(
         self,
@@ -1438,7 +1941,7 @@ class Lemma:
         if self.max_payload_bytes is not None:
             payload = apply_payload_cap(payload, self.max_payload_bytes)
         if self.before_send is not None:
-            payload = apply_before_send(payload, self.before_send)
+            return apply_before_send(payload, self.before_send)
         return payload
 
     def _send_trace(
@@ -1469,9 +1972,12 @@ class Lemma:
         if built is None:
             return None
         payload, body = built
+        raw_trace = payload.get("trace")
+        trace_meta: dict[str, Any] = raw_trace if isinstance(raw_trace, dict) else {}
+        trace_id = trace_meta.get("id") or ctx.id
         result = deliver(
             lambda: self._post_ingest(body),
-            {"trace_id": payload["trace"]["id"], "project_id": payload["project_id"]},
+            {"trace_id": trace_id, "project_id": payload.get("project_id", self.project_id)},
             max_attempts=max_attempts,
         )
         if isinstance(result, DeliveryFailure):
@@ -1502,7 +2008,9 @@ class Lemma:
         dedupes an earlier attempt that landed unseen.
         """
         payload = self._shape_payload(
-            self._stamp_release(ctx.payload(self.project_id or "", started_at, ended_at))
+            self._stamp_defaults(
+                ctx.payload(self.project_id or "", started_at, ended_at)
+            )
         )
         if payload is None:
             _lemma_debug(
@@ -1513,13 +2021,15 @@ class Lemma:
             )
             return None
         body = encode_payload(payload)
+        raw_trace = payload.get("trace")
+        trace_meta: dict[str, Any] = raw_trace if isinstance(raw_trace, dict) else {}
         _lemma_debug(
             "client",
             "sending trace",
-            trace_id=payload["trace"]["id"],
-            name=payload["trace"]["name"],
-            span_count=len(payload["trace"]["spans"]),
-            project_id=payload["project_id"],
+            trace_id=trace_meta.get("id") or ctx.id,
+            name=trace_meta.get("name") or ctx.name,
+            span_count=len(trace_meta.get("spans") or []),
+            project_id=payload.get("project_id", self.project_id),
             body_bytes=len(body),
             requested_at=_iso(_now()),
             url=f"{self.base_url}{INGEST_PATH}",
@@ -1527,13 +2037,18 @@ class Lemma:
         return payload, body
 
     def _post_ingest(self, body: bytes) -> tuple[int, str, dict[str, str]]:
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        wire_body = body
+        if self.gzip:
+            wire_body = gzip_lib.compress(body)
+            headers["Content-Encoding"] = "gzip"
         return self.transport(
             f"{self.base_url}{INGEST_PATH}",
-            {
-                "Authorization": f"Bearer {self.api_key}",
-                "Content-Type": "application/json",
-            },
-            body,
+            headers,
+            wire_body,
         )
 
     def _after_trace_sent(self, payload: dict[str, Any], sent: Delivered) -> None:
@@ -1542,11 +2057,13 @@ class Lemma:
             sent_warnings.append(
                 f"expected status {EXPECTED_INGEST_SUCCESS_STATUS}, got {sent.status} (wrong endpoint?)"
             )
+        raw_trace = payload.get("trace")
+        trace_meta: dict[str, Any] = raw_trace if isinstance(raw_trace, dict) else {}
         _lemma_debug(
             "client",
             "trace sent",
-            trace_id=payload["trace"]["id"],
-            project_id=payload["project_id"],
+            trace_id=trace_meta.get("id"),
+            project_id=payload.get("project_id"),
             status=sent.status,
             **pick_response_headers(sent.headers),
             **({"warnings": sent_warnings} if sent_warnings else {}),

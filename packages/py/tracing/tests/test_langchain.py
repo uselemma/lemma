@@ -69,13 +69,19 @@ def test_langchain_records_generation_retriever_and_tool_children():
     generation, retriever, tool = body["trace"]["spans"]
     assert generation["name"] == "ChatOpenAI"
     assert generation["type"] == "generation"
-    assert generation["input"] == ["where is my order?"]
-    assert generation["output"] == "I should search docs."
+    assert generation["llm_input_messages"] == [
+        {"role": "user", "content": "where is my order?"}
+    ]
+    assert generation["llm_output_messages"] == [
+        {"role": "assistant", "content": "I should search docs."}
+    ]
+    assert "input" not in generation
+    assert "output" not in generation
     assert generation["model"] == "gpt-4o"
-    assert generation["attributes"]["llm.provider"] == "openai"
+    assert generation["provider"] == "openai"
     assert retriever["name"] == "VectorStoreRetriever"
-    assert retriever["type"] == "span"
-    assert retriever["output"] == [{"page_content": "Shipping docs"}]
+    assert retriever["type"] == "retrieval"
+    assert retriever["retrieval_documents"] == [{"content": "Shipping docs"}]
     assert tool["name"] == "search_docs"
     assert tool["type"] == "tool"
     assert tool["tool_name"] == "search_docs"
@@ -112,8 +118,9 @@ def test_llm_end_emits_usage_from_llm_output_token_usage():
     body = calls[0]["body"]
     span = body["trace"]["spans"][0]
     assert span["usage"] == {"input_tokens": 12, "output_tokens": 3}
-    assert span["attributes"]["llm.provider"] == "openai"
-    assert span["attributes"]["gen_ai.usage.input_tokens"] == 12
+    assert span["provider"] == "openai"
+    assert "llm.provider" not in span["attributes"]
+    assert "gen_ai.usage.input_tokens" not in span["attributes"]
     assert span["attributes"]["lemma.sdk.integration"] == "langchain"
     assert span["attributes"]["lemma.sdk.language"] == "python"
 
@@ -156,9 +163,9 @@ def test_chat_model_end_stamps_response_metadata_model_name():
     span = calls[0]["body"]["trace"]["spans"][0]
     assert span["type"] == "generation"
     assert span["model"] == "gpt-4o-mini"
-    assert span["attributes"]["llm.model_name"] == "gpt-4o-mini"
-    assert span["attributes"]["gen_ai.request.model"] == "gpt-4o-mini"
-    assert span["attributes"]["ai.model.id"] == "gpt-4o-mini"
+    assert "llm.model_name" not in span["attributes"]
+    assert "gen_ai.request.model" not in span["attributes"]
+    assert "ai.model.id" not in span["attributes"]
 
 
 def test_chat_model_reads_ls_model_name_from_run_metadata():
@@ -198,8 +205,9 @@ def test_chat_model_reads_ls_model_name_from_run_metadata():
         s for s in calls[0]["body"]["trace"]["spans"] if s.get("type") == "generation"
     )
     assert span["model"] == "sonar-pro"
-    assert span["attributes"]["llm.model_name"] == "sonar-pro"
-    assert span["attributes"]["llm.provider"] == "perplexity"
+    assert span["provider"] == "perplexity"
+    assert "llm.model_name" not in span["attributes"]
+    assert "llm.provider" not in span["attributes"]
 
 
 def test_llm_start_reads_ls_identity_from_run_metadata_when_class_id_is_unknown():
@@ -224,7 +232,7 @@ def test_llm_start_reads_ls_identity_from_run_metadata_when_class_id_is_unknown(
 
     span = calls[0]["body"]["trace"]["spans"][0]
     assert span["model"] == "custom-7b"
-    assert span["attributes"]["llm.provider"] == "acme"
+    assert span["provider"] == "acme"
 
 
 def test_serialized_kwargs_model_wins_over_run_metadata():
@@ -252,7 +260,7 @@ def test_serialized_kwargs_model_wins_over_run_metadata():
 
     span = calls[0]["body"]["trace"]["spans"][0]
     assert span["model"] == "gpt-4o"
-    assert span["attributes"]["llm.provider"] == "openai"
+    assert span["provider"] == "openai"
 
 
 def test_standalone_chat_model_finalizes_one_owned_trace():
@@ -304,17 +312,18 @@ def test_standalone_chat_model_finalizes_one_owned_trace():
     assert body["trace"]["output"] == {
         "role": "assistant",
         "content": "hi there",
-        "tool_calls": [{"id": "call_1", "name": "noop", "args": {}}],
+        "tool_calls": [{"id": "call_1", "name": "noop", "arguments": "{}"}],
     }
     assert body["trace"]["thread_id"] == "conv-9"
     span = body["trace"]["spans"][0]
     assert span["type"] == "generation"
     assert span["model"] == "gpt-4o-mini"
-    assert span["attributes"]["llm.provider"] == "openai"
-    assert span["input"] == [
+    assert span["provider"] == "openai"
+    assert span["llm_input_messages"] == [
         {"role": "system", "content": "Be brief."},
         {"role": "user", "content": "hello"},
     ]
+    assert "input" not in span
 
 
 def test_configurable_conversation_and_user_keys():
@@ -671,8 +680,12 @@ def test_records_inputs_outputs_and_errors():
     assert body["trace"]["error"] == "RuntimeError: failed"
     assert body["trace"]["spans"][0]["type"] == "generation"
     assert body["trace"]["spans"][0]["model"] == "gpt-4o"
-    assert body["trace"]["spans"][0]["input"] == ["secret"]
-    assert body["trace"]["spans"][0]["output"] == "secret-out"
+    assert body["trace"]["spans"][0]["llm_input_messages"] == [
+        {"role": "user", "content": "secret"}
+    ]
+    assert body["trace"]["spans"][0]["llm_output_messages"] == [
+        {"role": "assistant", "content": "secret-out"}
+    ]
     assert body["trace"]["spans"][1]["status"] == "ERROR"
     assert body["trace"]["spans"][1]["error"] == "RuntimeError: boom"
     assert body["trace"]["spans"][1]["input"] == {"q": "secret"}
@@ -752,23 +765,33 @@ def test_message_normalization_and_provider_from_class():
     handler.flush()
 
     span = calls[0]["body"]["trace"]["spans"][0]
-    assert span["attributes"]["llm.provider"] == "anthropic"
+    assert span["provider"] == "anthropic"
     assert span["model"] == "claude-3"
-    assert span["input"] == [
+    assert span["llm_input_messages"] == [
         {"role": "system", "content": "sys"},
         {"role": "user", "content": "ask"},
         {
             "role": "assistant",
             "content": "prior",
-            "tool_calls": [{"id": "c0", "name": "x", "args": {}}],
+            "tool_calls": [{"id": "c0", "name": "x", "arguments": "{}"}],
         },
-        {"role": "tool", "content": "tool-result", "tool_call_id": "c0"},
+        {
+            "role": "tool",
+            "content": "tool-result",
+            "tool_call_id": "c0",
+            "name": "x",
+            "is_error": False,
+        },
     ]
-    assert span["output"] == {
-        "role": "assistant",
-        "content": "done",
-        "tool_calls": [{"id": "c1", "name": "search", "args": {"q": "1"}}],
-    }
+    assert span["llm_output_messages"] == [
+        {
+            "role": "assistant",
+            "content": "done",
+            "tool_calls": [{"id": "c1", "name": "search", "arguments": '{"q":"1"}'}],
+        }
+    ]
+    assert "input" not in span
+    assert "output" not in span
 
 
 def test_flush_finalizes_once_and_shutdown_does_not_resend():
@@ -848,7 +871,7 @@ def test_langgraph_uses_default_agent_name_and_nested_node_spans():
     assert names == ["retrieve", "answer", "ChatOpenAI"]
     assert body["trace"]["spans"][0]["output"] == {"docs": ["one"]}
     assert body["trace"]["spans"][2]["parent_id"] == body["trace"]["spans"][1]["id"]
-    assert body["trace"]["spans"][2]["attributes"]["llm.provider"] == "openai"
+    assert body["trace"]["spans"][2]["provider"] == "openai"
 
 
 def test_langgraph_extracts_current_turn_from_message_state():
@@ -1647,3 +1670,75 @@ def test_a_callback_reentered_on_its_thread_delivers_after_the_lock_is_released(
     assert not reentering.is_alive()
     assert [call["trace"]["name"] for call in calls] == ["first"]
     assert lock_free_while_sending == [True]
+
+
+def test_langchain_records_tool_call_id_from_kwarg_metadata_output_and_error():
+    calls = []
+    handler = langchain(
+        api_key="key",
+        project_id=PROJECT_ID,
+        transport=make_transport(calls),
+    )
+
+    handler.on_chain_start({"name": "AgentExecutor"}, {"input": "hi"}, run_id="chain-1")
+
+    handler.on_tool_start(
+        {"name": "lookup"},
+        '{"id": 1}',
+        run_id="tool-direct",
+        parent_run_id="chain-1",
+        tool_call_id="call_py_direct",
+    )
+    handler.on_tool_end("ok", run_id="tool-direct")
+
+    handler.on_tool_start(
+        {"name": "meta_tool"},
+        '{"id": 2}',
+        run_id="tool-meta",
+        parent_run_id="chain-1",
+        metadata={"tool_call_id": "call_py_meta"},
+    )
+    handler.on_tool_end("ok", run_id="tool-meta")
+
+    handler.on_tool_start(
+        {"name": "output_tool"},
+        '{"id": 3}',
+        run_id="tool-output",
+        parent_run_id="chain-1",
+    )
+    handler.on_tool_end(
+        {"content": "result", "tool_call_id": "call_py_output"},
+        run_id="tool-output",
+    )
+
+    handler.on_tool_start(
+        {"name": "error_tool"},
+        "{}",
+        run_id="tool-err",
+        parent_run_id="chain-1",
+    )
+    handler.on_tool_error(
+        RuntimeError("boom"),
+        run_id="tool-err",
+        tool_call_id="call_py_err",
+    )
+
+    handler.on_tool_start(
+        {"name": "blank_tool"},
+        "{}",
+        run_id="tool-blank",
+        parent_run_id="chain-1",
+        tool_call_id="   ",
+    )
+    handler.on_tool_end("ok", run_id="tool-blank")
+
+    handler.on_chain_end({"output": "done"}, run_id="chain-1")
+    handler.flush()
+
+    spans = {span["name"]: span for span in calls[0]["body"]["trace"]["spans"]}
+    assert spans["lookup"]["tool_call_id"] == "call_py_direct"
+    assert spans["meta_tool"]["tool_call_id"] == "call_py_meta"
+    assert spans["output_tool"]["tool_call_id"] == "call_py_output"
+    assert spans["error_tool"]["tool_call_id"] == "call_py_err"
+    assert "tool_call_id" not in spans["blank_tool"]
+

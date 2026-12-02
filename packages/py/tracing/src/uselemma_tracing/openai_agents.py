@@ -11,6 +11,7 @@ from datetime import datetime
 from types import CodeType
 from typing import Any
 
+from .canonical import normalize_content_blocks, normalize_single_line
 from .client import Lemma, SpanHandle, TraceContext, _datetime_or_now, _duration_ms, _now
 from . import off_loop
 from .debug_mode import _lemma_debug
@@ -22,9 +23,16 @@ from .openai_agents_containers import (
     propagate_generation_io,
 )
 from .openai_agents_generation import (
+    as_response_dict,
     generation_snapshot,
     reply_from_response,
     span_data_for_attribute,
+)
+from .openai_agents_tool_calls import (
+    PendingToolCall,
+    consume_matching_tool_call_id,
+    direct_tool_call_id,
+    extract_pending_tool_calls,
 )
 from .payload import lookup_id
 from .reply_text import generation_output
@@ -48,6 +56,11 @@ _LIVE_SPAN_DATA_KEYS = (
     "_input",
     "_response",
     "usage",
+    "call_id",
+    "callId",
+    "tool_call_id",
+    "toolCallId",
+    "triggered",
 )
 
 
@@ -62,6 +75,10 @@ class _StoredTrace:
     earliest_start: datetime | None = None
     latest_end: datetime | None = None
     _has_root_input: bool = False
+    pending_tool_calls: list[PendingToolCall] = field(default_factory=list)
+    generation_seq: int = 0
+    tool_call_names: dict[str, str] = field(default_factory=dict)
+    failed_tool_call_ids: set[str] = field(default_factory=set)
 
 
 def _get(obj: Any, name: str, default: Any = None) -> Any:
@@ -129,7 +146,10 @@ def _message_content(message: Any) -> Any:
     if not isinstance(message, dict):
         return message
     if "content" in message:
-        return message["content"]
+        content = message["content"]
+        if isinstance(content, list):
+            return normalize_content_blocks(content, collapse_text_only=True)
+        return content
     return message
 
 
@@ -145,8 +165,6 @@ def _root_trace_input(input_value: Any) -> Any:
             return _message_content(message)
 
     return _message_content(input_value[-1])
-
-
 
 
 def _span_name(data: dict[str, Any]) -> str:
@@ -214,6 +232,21 @@ def _error_payload(error: Any) -> Any:
     return payload
 
 
+def _response_status_error(data: dict[str, Any]) -> str | None:
+    response = as_response_dict(
+        data.get("response") if data.get("response") is not None else data.get("_response")
+    )
+    if response is None:
+        return None
+    resp_error = response.get("error")
+    if resp_error is not None:
+        return describe_error(_error_payload(resp_error))
+    status = response.get("status")
+    if isinstance(status, str) and status.strip().lower() in {"failed", "cancelled", "canceled"}:
+        return f"Response {status.strip().lower()}"
+    return None
+
+
 def _interrupted_generation_error(data: dict[str, Any], raw_output: Any) -> str | None:
     """Why a model call ended with no result, when the SDK reported no error.
 
@@ -235,7 +268,60 @@ def _interrupted_generation_error(data: dict[str, Any], raw_output: Any) -> str 
 
 
 def _span_input(data: dict[str, Any]) -> Any:
-    return _parse_maybe_json(data.get("input") if data.get("input") is not None else data.get("_input"))
+    return _parse_maybe_json(
+        data.get("input") if data.get("input") is not None else data.get("_input")
+    )
+
+
+def _ancestor_ids_above(
+    parent_id: Any,
+    active_spans: dict[str, SpanRecord],
+    ended_spans: dict[str, SpanRecord],
+) -> list[str]:
+    """Walk ancestors above ``parent_id`` within the same agent/function scope
+    so a custom wrapper span around a tool call still finds its enclosing
+    generation, without crossing agent or function boundaries."""
+    ancestors: list[str] = []
+    seen: set[str] = set()
+    parent_record = (
+        ended_spans.get(parent_id) or active_spans.get(parent_id)
+        if isinstance(parent_id, str) and parent_id
+        else None
+    )
+    if parent_record is None or parent_record.type in {"agent", "function"}:
+        return ancestors
+    if isinstance(parent_id, str) and parent_id:
+        seen.add(parent_id)
+    current = parent_record.parent_id
+    while isinstance(current, str) and current and current not in seen:
+        seen.add(current)
+        ancestors.append(current)
+        record = ended_spans.get(current) or active_spans.get(current)
+        if record is None or record.type in {"agent", "function"}:
+            break
+        current = record.parent_id
+    return ancestors
+
+
+def _record_message_tool_names(
+    messages: list[dict[str, Any]] | None,
+    target: dict[str, str],
+) -> None:
+    if not messages:
+        return
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        calls = msg.get("tool_calls")
+        if not isinstance(calls, list):
+            continue
+        for call in calls:
+            if not isinstance(call, dict):
+                continue
+            call_id = call.get("id")
+            name = call.get("name")
+            if isinstance(call_id, str) and call_id and isinstance(name, str) and name:
+                target[call_id] = name
 
 
 @functools.cache
@@ -286,7 +372,15 @@ class LemmaOpenAIAgentsProcessor:
         api_key: str | None = None,
         project_id: str | None = None,
         release: str | None = None,
+        environment: str | None = None,
+        tags: list[str] | None = None,
         base_url: str | None = None,
+        transport: Any = None,
+        before_send: Any = None,
+        max_payload_bytes: int | None = None,
+        deduplicate_span_content: bool = False,
+        deduplicate_span_inputs: bool = False,
+        gzip: bool = False,
         metadata: dict[str, Any] | None = None,
         thread_id_key: str = "thread_id",
         user_id_key: str | None = None,
@@ -295,7 +389,15 @@ class LemmaOpenAIAgentsProcessor:
             api_key=api_key,
             project_id=project_id,
             release=release,
+            environment=environment,
+            tags=tags,
             base_url=base_url,
+            transport=transport,
+            before_send=before_send,
+            max_payload_bytes=max_payload_bytes,
+            deduplicate_span_content=deduplicate_span_content,
+            deduplicate_span_inputs=deduplicate_span_inputs,
+            gzip=gzip,
         )
         self.metadata = metadata
         self.thread_id_key = thread_id_key
@@ -541,7 +643,7 @@ class LemmaOpenAIAgentsProcessor:
             "parent_id": _get(span, "parent_id"),
             "name": _span_name(data),
             "input": input_value,
-            "metadata": self.metadata,
+            "metadata": dict(self.metadata) if self.metadata else None,
             "attributes": _attributes(span, data),
             "started_at": span_started_at,
         }
@@ -549,12 +651,27 @@ class LemmaOpenAIAgentsProcessor:
             return stored.context.start_generation(
                 **common,
                 model=pick_model_identity(data),
-                llm_provider="openai",
+                provider="openai",
             )
         if span_type == "function":
+            tool_name = normalize_single_line(data.get("name"))
+            tool_call_id = direct_tool_call_id(data)
+            if tool_call_id and tool_name:
+                stored.tool_call_names[tool_call_id] = tool_name
             return stored.context.start_tool(
                 **common,
-                tool_name=data.get("name") if isinstance(data.get("name"), str) else None,
+                tool_name=tool_name,
+                tool_call_id=tool_call_id,
+            )
+        if span_type == "guardrail":
+            triggered = (
+                data.get("triggered")
+                if isinstance(data.get("triggered"), bool)
+                else None
+            )
+            return stored.context.start_guardrail(
+                **common,
+                guardrail_triggered=triggered,
             )
         return stored.context.start_span(**common)
 
@@ -588,7 +705,12 @@ class LemmaOpenAIAgentsProcessor:
             self._note_root_input(stored, input_value)
 
         snapshot = (
-            generation_snapshot(data, input_value)
+            generation_snapshot(
+                data,
+                input_value,
+                tool_call_names=stored.tool_call_names,
+                failed_tool_call_ids=stored.failed_tool_call_ids,
+            )
             if _is_generation_type(span_type)
             else None
         )
@@ -603,12 +725,16 @@ class LemmaOpenAIAgentsProcessor:
             )
         else:
             raw_output = _parse_maybe_json(
-                data.get("output") if data.get("output") is not None else data.get("_response")
+                data.get("output")
+                if data.get("output") is not None
+                else data.get("_response")
             )
 
         # Keep the failure even when the SDK reports an error with no message.
         error = _get(span, "error")
         hard_error = describe_error(_error_payload(error)) if error is not None else None
+        if hard_error is None and _is_generation_type(span_type):
+            hard_error = _response_status_error(data)
         if hard_error is None and _is_generation_type(span_type):
             hard_error = _interrupted_generation_error(data, raw_output)
 
@@ -637,7 +763,11 @@ class LemmaOpenAIAgentsProcessor:
             meta.own_output = data.get("output") is not None
             if ended_input is None:
                 ended_input = meta.child_input
-            if not meta.own_output and not error_message and meta.child_output is not None:
+            if (
+                not meta.own_output
+                and not error_message
+                and meta.child_output is not None
+            ):
                 ended_output = meta.child_output
 
         # Prefer the original string timestamp so payload ISO matches the SDK.
@@ -650,6 +780,24 @@ class LemmaOpenAIAgentsProcessor:
             late_input["input"] = ended_input
         if snapshot is not None:
             late_input.update(snapshot["fields"])
+            _record_message_tool_names(
+                snapshot["fields"].get("llm_input_messages"), stored.tool_call_names
+            )
+            _record_message_tool_names(
+                snapshot["output_messages"], stored.tool_call_names
+            )
+            if not error_message:
+                stored.generation_seq += 1
+                extracted = extract_pending_tool_calls(
+                    snapshot["raw_output_messages"],
+                    generation_span_id=str(_get(span, "span_id") or ""),
+                    parent_id=_get(span, "parent_id"),
+                    generation_seq=stored.generation_seq,
+                )
+                for call in extracted:
+                    stored.pending_tool_calls.append(call)
+                    if call.call_id:
+                        stored.tool_call_names[call.call_id] = call.name
         messages = (
             None
             if error_message or snapshot is None
@@ -657,6 +805,35 @@ class LemmaOpenAIAgentsProcessor:
         )
         if messages is not None:
             late_input["llm_output_messages"] = messages
+
+        if span_type == "function":
+            tool_name = normalize_single_line(data.get("name"))
+            raw_tool_input = (
+                data.get("input")
+                if data.get("input") is not None
+                else data.get("_input")
+            )
+            parent_id_val = _get(span, "parent_id")
+            resolved_tcid = consume_matching_tool_call_id(
+                stored.pending_tool_calls,
+                tool_name=tool_name,
+                raw_input=raw_tool_input,
+                parent_id=parent_id_val,
+                ancestor_ids=_ancestor_ids_above(
+                    parent_id_val, self._spans, self._ended_spans
+                ),
+                direct_call_id=direct_tool_call_id(data) or handle.tool_call_id,
+            )
+            if resolved_tcid is not None:
+                late_input["tool_call_id"] = resolved_tcid
+                if tool_name:
+                    stored.tool_call_names.setdefault(resolved_tcid, tool_name)
+                if error_message:
+                    stored.failed_tool_call_ids.add(resolved_tcid)
+        elif span_type == "guardrail":
+            if isinstance(data.get("triggered"), bool):
+                late_input["guardrail_triggered"] = data["triggered"]
+
         handle.end(
             **late_input,
             attributes=_attributes(span, data),
@@ -695,7 +872,15 @@ def openai_agents(
     api_key: str | None = None,
     project_id: str | None = None,
     release: str | None = None,
+    environment: str | None = None,
+    tags: list[str] | None = None,
     base_url: str | None = None,
+    transport: Any = None,
+    before_send: Any = None,
+    max_payload_bytes: int | None = None,
+    deduplicate_span_content: bool = False,
+    deduplicate_span_inputs: bool = False,
+    gzip: bool = False,
     metadata: dict[str, Any] | None = None,
     thread_id_key: str = "thread_id",
     user_id_key: str | None = None,
@@ -705,7 +890,15 @@ def openai_agents(
         api_key=api_key,
         project_id=project_id,
         release=release,
+        environment=environment,
+        tags=tags,
         base_url=base_url,
+        transport=transport,
+        before_send=before_send,
+        max_payload_bytes=max_payload_bytes,
+        deduplicate_span_content=deduplicate_span_content,
+        deduplicate_span_inputs=deduplicate_span_inputs,
+        gzip=gzip,
         metadata=metadata,
         thread_id_key=thread_id_key,
         user_id_key=user_id_key,

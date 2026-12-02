@@ -144,6 +144,7 @@ def test_lemma_trace_posts_completed_trace():
     url, headers, body = calls[0]
     assert url == "https://api.example.test/traces/ingest"
     assert headers["Authorization"] == "Bearer key"
+    assert body["schema_version"] == 1
     assert body["project_id"] == PROJECT_ID
     assert body["trace"]["name"] == "support-agent"
     assert body["trace"]["input"] == "where is my order?"
@@ -153,20 +154,20 @@ def test_lemma_trace_posts_completed_trace():
     assert body["trace"]["duration_ms"] == 1234
     assert body["trace"]["spans"][0]["type"] == "tool"
     assert body["trace"]["spans"][0]["duration_ms"] == 25
+    assert body["trace"]["spans"][0]["tool_parameters"] == {"query": "string"}
     assert body["trace"]["spans"][0]["attributes"] == {
-        "tool.parameters": '{"query":"string"}',
         "lemma.sdk.language": "python",
         "lemma.sdk.integration": "manual",
     }
     assert body["trace"]["spans"][1]["type"] == "generation"
     assert body["trace"]["spans"][1]["duration_ms"] == 40
+    assert body["trace"]["spans"][1]["model"] == "gpt-4o"
+    assert body["trace"]["spans"][1]["invocation_parameters"] == {"temperature": 0.2}
+    assert body["trace"]["spans"][1]["llm_input_messages"] == [
+        {"role": "user", "content": "where is my order?"}
+    ]
+    assert "input" not in body["trace"]["spans"][1]
     assert body["trace"]["spans"][1]["attributes"] == {
-        "llm.invocation_parameters": '{"temperature":0.2}',
-        "llm.input_messages.0.message.role": "user",
-        "llm.input_messages.0.message.content": "where is my order?",
-        "llm.model_name": "gpt-4o",
-        "gen_ai.request.model": "gpt-4o",
-        "ai.model.id": "gpt-4o",
         "lemma.sdk.language": "python",
         "lemma.sdk.integration": "manual",
     }
@@ -216,13 +217,13 @@ def test_record_generation_emits_usage_wire_format_and_attributes():
         "cache_read_input_tokens": 40,
         "reasoning_output_tokens": 5,
     }
-    assert spans[0]["attributes"]["gen_ai.usage.input_tokens"] == 100
-    assert spans[0]["attributes"]["gen_ai.system"] == "openai"
-    assert spans[0]["attributes"]["llm.provider"] == "openai"
+    assert spans[0]["provider"] == "openai"
+    assert "gen_ai.usage.input_tokens" not in spans[0]["attributes"]
+    assert "llm.provider" not in spans[0]["attributes"]
     assert "usage" not in spans[1]
     assert "gen_ai.usage.input_tokens" not in spans[1]["attributes"]
     assert spans[2]["usage"] == {"input_tokens": 0, "output_tokens": 0}
-    assert spans[2]["attributes"]["gen_ai.usage.input_tokens"] == 0
+    assert "gen_ai.usage.input_tokens" not in spans[2]["attributes"]
 
 
 def test_lemma_trace_omits_unspecified_child_duration():
@@ -337,12 +338,12 @@ def test_user_facing_tool_message_preserves_raw_input():
         "message": "Your order arrives Friday.",
         "sendAsVoiceNote": False,
     }
+    assert spans[0]["user_facing_message"] == "Your order arrives Friday."
     assert spans[0]["attributes"] == {
-        "lemma.tool.kind": "user_message",
-        "lemma.tool.message": "Your order arrives Friday.",
         "lemma.sdk.language": "python",
         "lemma.sdk.integration": "manual",
     }
+    assert "user_facing_message" not in spans[1]
     assert spans[1]["attributes"] == {
         "lemma.sdk.language": "python",
         "lemma.sdk.integration": "manual",
@@ -368,9 +369,8 @@ def test_live_tool_preserves_user_facing_message():
 
     lemma.trace("support-agent", run)
 
+    assert calls[0]["trace"]["spans"][0]["user_facing_message"] == "I found it."
     assert calls[0]["trace"]["spans"][0]["attributes"] == {
-        "lemma.tool.kind": "user_message",
-        "lemma.tool.message": "I found it.",
         "lemma.sdk.language": "python",
         "lemma.sdk.integration": "manual",
     }
@@ -632,7 +632,7 @@ def test_ingest_surfaces_failures_without_fabricating_status():
 
     # Producers keep their own retry backlog, so ingest() sends once.
     assert len(calls) == 1
-    assert calls[0]["trace"]["status"] is None
+    assert calls[0]["trace"].get("status") is None
 
 
 def test_ingest_throws_on_transport_error_without_fabricating_status():
@@ -1361,7 +1361,7 @@ def test_ingest_body_cuts_every_long_string_field():
     assert trace["output"] == "summary"
     assert tool["output"] == cut
     assert tool["metadata"] == {"preview": cut}
-    assert generation["attributes"]["llm.input_messages.0.message.content"] == cut
+    assert generation["llm_input_messages"][0]["content"] == cut
 
 
 def test_deduplicate_span_content_stores_parent_reference():
@@ -1427,9 +1427,7 @@ def test_trace_with_non_finite_numbers_is_delivered_with_them_as_null():
     assert trace["output"] == {"score": None}
     assert trace["metadata"] == {"threshold": None}
     assert generation["output"] == {"confidence": None}
-    assert json.loads(generation["attributes"]["llm.invocation_parameters"]) == {
-        "temperature": None
-    }
+    assert generation["invocation_parameters"] == {"temperature": None}
     assert tool["output"] == [{"revenue": None}, {"revenue": 12.5}]
     assert tool["attributes"]["rows.mean"] is None
 
@@ -1465,7 +1463,7 @@ def test_trace_with_an_unencodable_value_keeps_every_other_field():
     assert agent["input"] == {"id": "doc-1", "parent": "[unserializable: dict]"}
     assert tool["input"]["__lemma_deduplicated__"] is True
     assert tool["output"] == {"id": "doc-1", "parent": "[unserializable: dict]"}
-    assert json.loads(generation["attributes"]["llm.invocation_parameters"]) == {
+    assert generation["invocation_parameters"] == {
         "id": "doc-1",
         "parent": "[unserializable: dict]",
     }
@@ -1495,14 +1493,50 @@ def test_attribute_values_that_are_not_json_types_are_sent_json_encoded():
         trace.record_generation(
             name="answer",
             model="gpt-4o",
-            llm_invocation_parameters={"temperature": Decimal("0.2"), "seed": 7},
-            llm_prompt_template_variables=Decimal("1.5"),
+            invocation_parameters={"temperature": Decimal("0.2"), "seed": 7},
+            prompt_template_variables={"rate": Decimal("1.5")},
         )
         return "ok"
 
     lemma.trace("support-agent", run)
 
-    attributes = calls[0]["body"]["trace"]["spans"][0]["attributes"]
-    # JSON text, as the TypeScript SDK's JSON.stringify writes it.
-    assert attributes["llm.invocation_parameters"] == '{"temperature":"0.2","seed":7}'
-    assert attributes["llm.prompt_template.variables"] == '"1.5"'
+    span = calls[0]["body"]["trace"]["spans"][0]
+    assert span["invocation_parameters"] == {"temperature": "0.2", "seed": 7}
+    assert span["prompt_template_variables"] == {"rate": "1.5"}
+
+
+def test_tool_call_id_on_tool_and_start_tool_and_omits_blank():
+    calls = []
+    lemma = Lemma(api_key="key", project_id=PROJECT_ID, transport=make_transport(calls))
+
+    def run(trace):
+        trace.record_tool(
+            name="lookup",
+            tool_name="lookup",
+            tool_call_id="  call_recorded  ",
+            input={"id": 1},
+            output={"ok": True},
+        )
+        started = trace.start_tool(
+            name="search",
+            tool_name="search",
+            tool_call_id="call_started",
+        )
+        started.end(output="done", tool_call_id="   ")
+
+        late_filled = trace.start_tool(name="late", tool_name="late")
+        late_filled.end(output="done", tool_call_id="call_late")
+
+        trace.record_tool(name="blank", tool_name="blank", tool_call_id="   ")
+        trace.record_tool(name="missing", tool_name="missing")
+        return "done"
+
+    lemma.trace("tool-agent", run)
+
+    spans = calls[0]["body"]["trace"]["spans"]
+    assert spans[0]["tool_call_id"] == "call_recorded"
+    assert spans[1]["tool_call_id"] == "call_started"
+    assert spans[2]["tool_call_id"] == "call_late"
+    assert "tool_call_id" not in spans[3]
+    assert "tool_call_id" not in spans[4]
+

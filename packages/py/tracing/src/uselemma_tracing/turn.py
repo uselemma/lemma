@@ -6,6 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
+from .canonical import normalize_environment, normalize_tags
 from .client import Lemma, TraceContext, TraceHandle, _datetime_or_now, _iso, _now
 from .payload import id_string
 
@@ -146,6 +147,8 @@ def assemble_turn(
     metadata: dict[str, Any] | None = None,
     thread_id: str | None = None,
     user_id: str | None = None,
+    environment: str | None = None,
+    tags: list[str] | None = None,
     duration_ms: int | None = None,
 ) -> tuple[TraceContext, datetime]:
     parsed = parse_turn_context_token(token)
@@ -157,6 +160,8 @@ def assemble_turn(
         metadata=metadata,
         thread_id=thread_id or parsed.get("threadId"),
         user_id=user_id or parsed.get("userId"),
+        environment=environment or parsed.get("environment"),
+        tags=tags if tags is not None else parsed.get("tags"),
         duration_ms=duration_ms,
     )
     if output is not None:
@@ -164,6 +169,17 @@ def assemble_turn(
     if journal is not None:
         apply_turn_journal(context, journal)
     return context, started_at
+
+
+_INLINE_USAGE_KEYS: tuple[str, ...] = (
+    "input_tokens",
+    "output_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+    "reasoning_output_tokens",
+    "audio_input_tokens",
+    "audio_output_tokens",
+)
 
 
 def _record_fields(
@@ -176,6 +192,14 @@ def _record_fields(
     started = kwargs.get("started_at")
     ended = kwargs.get("ended_at")
     values = dict(kwargs)
+    if values.get("usage") is None:
+        inline_usage = {
+            key: values[key]
+            for key in _INLINE_USAGE_KEYS
+            if values.get(key) is not None
+        }
+        if inline_usage:
+            values["usage"] = inline_usage
     values["id"] = kwargs.get("id") or str(uuid.uuid4())
     values["parent_id"] = kwargs.get("parent_id", fallback_parent_id)
     values["type"] = span_type
@@ -225,6 +249,22 @@ class AttachedSpanHandle:
         kwargs.setdefault("parent_id", self.id)
         return self._recorder.start_tool(**kwargs)
 
+    def start_retrieval(self, **kwargs: Any) -> AttachedSpanHandle:
+        kwargs.setdefault("parent_id", self.id)
+        return self._recorder.start_retrieval(**kwargs)
+
+    def start_embedding(self, **kwargs: Any) -> AttachedSpanHandle:
+        kwargs.setdefault("parent_id", self.id)
+        return self._recorder.start_embedding(**kwargs)
+
+    def start_reranker(self, **kwargs: Any) -> AttachedSpanHandle:
+        kwargs.setdefault("parent_id", self.id)
+        return self._recorder.start_reranker(**kwargs)
+
+    def start_guardrail(self, **kwargs: Any) -> AttachedSpanHandle:
+        kwargs.setdefault("parent_id", self.id)
+        return self._recorder.start_guardrail(**kwargs)
+
     def record_span(self, **kwargs: Any) -> None:
         kwargs.setdefault("parent_id", self.id)
         self._recorder.record_span(**kwargs)
@@ -236,6 +276,22 @@ class AttachedSpanHandle:
     def record_tool(self, **kwargs: Any) -> None:
         kwargs.setdefault("parent_id", self.id)
         self._recorder.record_tool(**kwargs)
+
+    def record_retrieval(self, **kwargs: Any) -> None:
+        kwargs.setdefault("parent_id", self.id)
+        self._recorder.record_retrieval(**kwargs)
+
+    def record_embedding(self, **kwargs: Any) -> None:
+        kwargs.setdefault("parent_id", self.id)
+        self._recorder.record_embedding(**kwargs)
+
+    def record_reranker(self, **kwargs: Any) -> None:
+        kwargs.setdefault("parent_id", self.id)
+        self._recorder.record_reranker(**kwargs)
+
+    def record_guardrail(self, **kwargs: Any) -> None:
+        kwargs.setdefault("parent_id", self.id)
+        self._recorder.record_guardrail(**kwargs)
 
 
 class AttachedTurn:
@@ -266,6 +322,18 @@ class AttachedTurn:
     def start_tool(self, **kwargs: Any) -> AttachedSpanHandle:
         return self._start("tool", kwargs)
 
+    def start_retrieval(self, **kwargs: Any) -> AttachedSpanHandle:
+        return self._start("retrieval", kwargs)
+
+    def start_embedding(self, **kwargs: Any) -> AttachedSpanHandle:
+        return self._start("embedding", kwargs)
+
+    def start_reranker(self, **kwargs: Any) -> AttachedSpanHandle:
+        return self._start("reranker", kwargs)
+
+    def start_guardrail(self, **kwargs: Any) -> AttachedSpanHandle:
+        return self._start("guardrail", kwargs)
+
     def record_span(self, **kwargs: Any) -> None:
         self._record("span", kwargs)
 
@@ -274,6 +342,18 @@ class AttachedTurn:
 
     def record_tool(self, **kwargs: Any) -> None:
         self._record("tool", kwargs)
+
+    def record_retrieval(self, **kwargs: Any) -> None:
+        self._record("retrieval", kwargs)
+
+    def record_embedding(self, **kwargs: Any) -> None:
+        self._record("embedding", kwargs)
+
+    def record_reranker(self, **kwargs: Any) -> None:
+        self._record("reranker", kwargs)
+
+    def record_guardrail(self, **kwargs: Any) -> None:
+        self._record("guardrail", kwargs)
 
     def _start(self, span_type: str, kwargs: dict[str, Any]) -> AttachedSpanHandle:
         kwargs = dict(kwargs)
@@ -318,6 +398,8 @@ class TurnHandle(TraceHandle):
                 # payload sends these ids as they are.
                 "threadId": id_string(self.thread_id),
                 "userId": id_string(self.user_id),
+                "environment": normalize_environment(self.environment),
+                "tags": normalize_tags(self.tags),
                 "startedAt": _iso(self.started_at),
                 "name": self.name,
             }

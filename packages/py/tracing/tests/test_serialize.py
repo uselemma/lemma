@@ -385,10 +385,10 @@ def test_datetimes_enums_sets_and_bytes_are_sent_as_json_values():
         "time": "03:04:05",
         "status": "shipped",
         "ids": [7],
-        "text": "plain text",
+        "text": "[binary 10 bytes]",
         "image": "[binary 4 bytes]",
         "buffer": "[binary 2 bytes]",
-        "view": "view",
+        "view": "[binary 4 bytes]",
     }
 
 
@@ -413,9 +413,8 @@ def test_langchain_messages_are_sent_with_role_and_tool_call_fields():
                 "tool_calls": [
                     {
                         "name": "lookup_order",
-                        "args": {"id": 1843},
+                        "arguments": '{"id":1843}',
                         "id": "call-1",
-                        "type": "tool_call",
                     }
                 ],
             },
@@ -424,6 +423,7 @@ def test_langchain_messages_are_sent_with_role_and_tool_call_fields():
                 "content": '{"eta": "Friday"}',
                 "tool_call_id": "call-1",
                 "name": "lookup_order",
+                "is_error": False,
             },
         ]
     }

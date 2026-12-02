@@ -59,7 +59,15 @@ def test_reasoning_content_blocks_flatten_to_text_for_root_output():
 
     body = calls[0]["body"]
     assert body["trace"]["output"] == "Your cortisol is elevated."
-    assert body["trace"]["spans"][0]["output"] == BEDROCK_REASONING_BLOCKS
+    assert body["trace"]["spans"][0]["llm_output_messages"] == [
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "reasoning", "text": "internal chain of thought"},
+                {"type": "text", "text": "Your cortisol is elevated."},
+            ],
+        }
+    ]
 
 
 def test_github_90_flattens_aimessage_reasoning_content_blocks():
@@ -170,8 +178,11 @@ def test_root_trace_output_keeps_plain_string_tool_calls_and_reasoning_only():
         }
     ) == {
         "role": "assistant",
-        "content": BEDROCK_REASONING_BLOCKS,
-        "tool_calls": tool_calls,
+        "content": [
+            {"type": "reasoning", "text": "internal chain of thought"},
+            {"type": "text", "text": "Your cortisol is elevated."},
+        ],
+        "tool_calls": [{"id": "call_1", "name": "lookup", "arguments": "{}"}],
     }
     reasoning_only = [
         {
@@ -181,7 +192,7 @@ def test_root_trace_output_keeps_plain_string_tool_calls_and_reasoning_only():
     ]
     assert (
         root_trace_output({"messages": [{"type": "ai", "content": reasoning_only}]})
-        == reasoning_only
+        == [{"type": "reasoning", "text": "internal chain of thought"}]
     )
     assert root_trace_output({"answer": BEDROCK_REASONING_BLOCKS}) == (
         "Your cortisol is elevated."

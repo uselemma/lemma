@@ -167,15 +167,18 @@ def test_openai_agents_records_generations_and_function_children():
     assert trace["metadata"]["openai_agents_trace_id"] == "trace_openai_1"
     assert trace["spans"][0]["id"] == "span_generation_1"
     assert trace["spans"][0]["type"] == "generation"
-    assert trace["spans"][0]["output"] == "It arrives Friday."
+    assert trace["spans"][0]["llm_output_messages"] == [
+        {"role": "assistant", "content": "It arrives Friday."}
+    ]
+    assert "output" not in trace["spans"][0]
     assert trace["spans"][0]["model"] == "gpt-4o"
     assert trace["spans"][0]["duration_ms"] == 125
     assert trace["spans"][0]["ended_at"] == "2026-06-29T10:00:00.125Z"
-    assert trace["spans"][0]["attributes"]["llm.provider"] == "openai"
-    assert (
-        trace["spans"][0]["attributes"]["llm.input_messages.0.message.content"]
-        == "where is my order?"
-    )
+    assert trace["spans"][0]["provider"] == "openai"
+    assert trace["spans"][0]["llm_input_messages"] == [
+        {"role": "user", "content": "where is my order?"}
+    ]
+    assert "input" not in trace["spans"][0]
     assert trace["spans"][1]["id"] == "span_tool_1"
     assert trace["spans"][1]["parent_id"] == "span_generation_1"
     assert trace["spans"][1]["type"] == "tool"
@@ -460,7 +463,10 @@ def test_openai_agents_response_span_reads_live_response_attributes():
     assert trace["output"] == "Shipped yesterday."
     span = trace["spans"][0]
     assert span["type"] == "generation"
-    assert span["output"] == "Shipped yesterday."
+    assert span["llm_output_messages"] == [
+        {"role": "assistant", "content": "Shipped yesterday."}
+    ]
+    assert "output" not in span
 
 
 def test_openai_agents_records_inputs_and_outputs():
@@ -505,8 +511,10 @@ def test_openai_agents_records_inputs_and_outputs():
     assert trace["status"] == "ERROR"
     assert trace["error"] == "agent failed hard"
     gen = next(span for span in trace["spans"] if span["id"] == "span_gen")
-    assert gen["input"] == [{"role": "user", "content": "secret prompt"}]
-    assert gen["output"] == "secret answer"
+    assert gen["llm_input_messages"] == [{"role": "user", "content": "secret prompt"}]
+    assert gen["llm_output_messages"] == [{"role": "assistant", "content": "secret answer"}]
+    assert "input" not in gen
+    assert "output" not in gen
 
 
 def test_openai_agents_records_input_set_after_span_start():
@@ -550,12 +558,9 @@ def test_openai_agents_records_input_set_after_span_start():
 
     trace = calls[0]["trace"]
     gen = next(span for span in trace["spans"] if span["id"] == "span_generation_late")
-    assert gen["input"] == [{"role": "user", "content": "push the repo"}]
-    assert gen["attributes"]["llm.input_messages.0.message.role"] == "user"
-    assert gen["attributes"]["llm.input_messages.0.message.content"] == "push the repo"
-    assert json.loads(gen["attributes"]["openai.agents.span_data"])["input"] == [
-        {"role": "user", "content": "push the repo"}
-    ]
+    assert gen["llm_input_messages"] == [{"role": "user", "content": "push the repo"}]
+    assert "input" not in gen
+    assert "input" not in json.loads(gen["attributes"]["openai.agents.span_data"])
     tool_span = next(span for span in trace["spans"] if span["id"] == "span_tool_late")
     assert tool_span["input"] == {"repo": "acme/app"}
     assert tool_span["output"] == {"status": "committed"}
@@ -921,9 +926,9 @@ def test_openai_agents_copies_model_from_response_when_span_data_omits_it():
     span = calls[0]["trace"]["spans"][0]
     assert span["type"] == "generation"
     assert span["model"] == "o3-mini"
-    assert span["attributes"]["llm.model_name"] == "o3-mini"
-    assert span["attributes"]["gen_ai.request.model"] == "o3-mini"
-    assert span["attributes"]["ai.model.id"] == "o3-mini"
+    assert "llm.model_name" not in span["attributes"]
+    assert "gen_ai.request.model" not in span["attributes"]
+    assert "ai.model.id" not in span["attributes"]
 
 
 def test_openai_agents_streamed_response_records_model_prompt_tools_and_settings():
@@ -974,17 +979,19 @@ def test_openai_agents_streamed_response_records_model_prompt_tools_and_settings
     recorded = calls[0]["trace"]["spans"][0]
     attributes = recorded["attributes"]
     assert recorded["model"] == "gpt-4.1"
-    assert attributes["llm.model_name"] == "gpt-4.1"
-    assert attributes["gen_ai.request.model"] == "gpt-4.1"
-    assert attributes["ai.model.id"] == "gpt-4.1"
-    assert attributes["llm.input_messages.0.message.role"] == "system"
-    assert attributes["llm.input_messages.0.message.content"] == "Answer briefly."
-    assert attributes["llm.input_messages.1.message.role"] == "user"
-    assert attributes["llm.input_messages.1.message.content"] == "where is my order?"
-    assert attributes["llm.output_messages.0.message.role"] == "assistant"
-    assert attributes["llm.output_messages.0.message.type"] == "message"
-    assert json.loads(attributes["llm.tools"]) == tools
-    assert json.loads(attributes["llm.invocation_parameters"]) == {
+    assert recorded["provider"] == "openai"
+    assert "llm.model_name" not in attributes
+    assert recorded["llm_input_messages"] == [
+        {"role": "system", "content": "Answer briefly."},
+        {"role": "user", "content": "where is my order?"},
+    ]
+    assert recorded["llm_output_messages"] == [
+        {"role": "assistant", "content": "It arrives Friday."}
+    ]
+    assert recorded["tools"] == [
+        {"name": "lookup_order", "parameters": {"type": "object"}}
+    ]
+    assert recorded["invocation_parameters"] == {
         "temperature": 0.2,
         "top_p": 1,
         "max_output_tokens": 256,

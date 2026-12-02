@@ -441,7 +441,7 @@ def test_tool_called_with_a_tool_call_keeps_a_successful_result():
     assert span.get("status") is None
     assert "error" not in span
     assert "output" in span
-    assert trace["error"] is None
+    assert "error" not in trace
 
 
 def test_create_agent_records_a_soft_tool_error():
@@ -549,5 +549,6 @@ def test_cancelled_ainvoke_closes_the_open_model_call_as_failed():
     assert generation["ended_at"]
     assert generation.get("output") is None
     assert generation["model"] == "stalled-model"
-    assert generation["input"] == [{"role": "user", "content": "hello"}]
+    assert generation["llm_input_messages"] == [{"role": "user", "content": "hello"}]
+    assert "input" not in generation
 

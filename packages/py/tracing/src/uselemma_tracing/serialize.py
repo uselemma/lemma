@@ -122,13 +122,8 @@ def _pydantic_alias_options() -> dict[str, Any]:
 
 
 def _bytes(value: bytes | bytearray | memoryview) -> str:
-    data = bytes(value)
-    try:
-        return data.decode("utf-8")
-    except UnicodeDecodeError:
-        # Raw binary bloats the payload and isn't readable, so only its size
-        # is sent.
-        return f"[binary {len(data)} bytes]"
+    size = value.nbytes if isinstance(value, memoryview) else len(value)
+    return f"[binary {size} bytes]"
 
 
 def _placeholder(value: Any) -> str:

@@ -284,6 +284,7 @@ def test_apply_start_end_preserves_llm_and_tool_journal_fields():
                     "parentId": "sandbox-1",
                     "name": "search",
                     "type": "tool",
+                    "toolCallId": "call_journal_1",
                     "userFacingMessage": "Looking it up",
                     "startedAt": "2026-09-03T00:00:02.000Z",
                 },
@@ -299,14 +300,15 @@ def test_apply_start_end_preserves_llm_and_tool_journal_fields():
     )
     turn.end(output="ok")
     by_id = {span["id"]: span for span in calls[0]["trace"]["spans"]}
-    gen_attrs = by_id["gen-1"]["attributes"]
-    assert gen_attrs["llm.model_name"] == "gpt-4o-mini"
-    assert gen_attrs["llm.system"] == "openai"
-    assert gen_attrs["llm.prompt_template.template"] == "Say {x}"
-    assert gen_attrs["llm.prompt_template.version"] == "1"
-    assert gen_attrs["input.mime_type"] == "text/plain"
-    assert gen_attrs["embedding.model_name"] == "text-embedding-3"
-    assert by_id["tool-1"]["attributes"]["lemma.tool.message"] == "Looking it up"
+    gen = by_id["gen-1"]
+    assert gen["model"] == "gpt-4o-mini"
+    assert gen["provider"] == "openai"
+    assert gen["prompt_template"] == "Say {x}"
+    assert gen["prompt_template_version"] == "1"
+    assert gen["input_mime_type"] == "text/plain"
+    assert "llm.model_name" not in gen["attributes"]
+    assert by_id["tool-1"]["tool_call_id"] == "call_journal_1"
+    assert by_id["tool-1"]["user_facing_message"] == "Looking it up"
     assert by_id["gen-1"]["input"] == "Say hi"
     assert by_id["gen-1"]["output"] == "hello"
 

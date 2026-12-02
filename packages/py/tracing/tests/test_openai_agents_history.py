@@ -65,17 +65,24 @@ def test_openai_agents_history_items_get_roles():
     )
     processor.on_trace_end(FakeTrace(trace_id="trace_roles", name="support-agent"))
 
-    attributes = calls[0]["trace"]["spans"][0]["attributes"]
-    assert attributes["llm.input_messages.0.message.role"] == "user"
-    assert attributes["llm.input_messages.1.message.role"] == "assistant"
-    assert attributes["llm.input_messages.1.message.type"] == "function_call"
-    assert attributes["llm.input_messages.2.message.role"] == "tool"
-    assert attributes["llm.input_messages.2.message.type"] == "function_call_output"
-    assert attributes["llm.input_messages.3.message.role"] == "assistant"
-    assert attributes["llm.input_messages.3.message.type"] == "reasoning"
-    assert attributes["llm.input_messages.4.message.role"] == "tool"
-    assert attributes["llm.input_messages.4.message.type"] == "function_call_result"
-    assert attributes["llm.input_messages.5.message.role"] == "user"
+    messages = calls[0]["trace"]["spans"][0]["llm_input_messages"]
+    assert [msg["role"] for msg in messages] == [
+        "user",
+        "assistant",
+        "tool",
+        "assistant",
+        "tool",
+        "user",
+    ]
+    assert messages[1]["tool_calls"] == [
+        {"id": "call_1", "name": "lookup_order", "arguments": "{}"}
+    ]
+    assert messages[2]["tool_call_id"] == "call_1"
+    assert messages[2]["name"] == "lookup_order"
+    assert messages[2]["is_error"] is False
+    assert messages[3]["content"] == [{"type": "reasoning", "text": ""}]
+    assert messages[4]["tool_call_id"] == "call_2"
+    assert messages[4]["is_error"] is False
 
 
 def test_openai_agents_non_mapping_response_stays_the_output():

@@ -19,32 +19,119 @@ do not invent an input/output split.
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from typing import Any
 
 
-def _as_finite_number(value: Any) -> int | float | None:
+def _as_non_negative_int(value: Any) -> int | None:
     if isinstance(value, bool):
         return None
-    if isinstance(value, (int, float)) and math.isfinite(value):  # not NaN/inf
+    if isinstance(value, int) and value >= 0:
         return value
+    if (
+        isinstance(value, float)
+        and math.isfinite(value)
+        and value >= 0
+        and value.is_integer()
+    ):
+        return int(value)
     return None
 
 
-def _pick_number(source: dict[str, Any], keys: tuple[str, ...]) -> int | float | None:
+def _pick_number(source: dict[str, Any], keys: tuple[str, ...]) -> int | None:
     for key in keys:
-        value = _as_finite_number(source.get(key))
+        value = _as_non_negative_int(source.get(key))
         if value is not None:
             return value
     return None
 
 
+_USAGE_ATTR_KEYS: tuple[str, ...] = (
+    "tokenUsage",
+    "token_usage",
+    "usage_metadata",
+    "usage",
+    "inputTokens",
+    "input_tokens",
+    "promptTokens",
+    "prompt_tokens",
+    "outputTokens",
+    "output_tokens",
+    "completionTokens",
+    "completion_tokens",
+    "prompt_tokens_details",
+    "promptTokensDetails",
+    "input_tokens_details",
+    "inputTokensDetails",
+    "input_token_details",
+    "inputTokenDetails",
+    "completion_tokens_details",
+    "completionTokensDetails",
+    "output_tokens_details",
+    "outputTokensDetails",
+    "output_token_details",
+    "outputTokenDetails",
+    "cacheReadInputTokens",
+    "cache_read_input_tokens",
+    "cachedInputTokens",
+    "cached_input_tokens",
+    "cache_read",
+    "cached_tokens",
+    "cachedTokens",
+    "cacheRead",
+    "cacheReadTokens",
+    "cache_read_tokens",
+    "cacheCreationInputTokens",
+    "cache_creation_input_tokens",
+    "cache_creation",
+    "cacheCreation",
+    "cache_write",
+    "cacheWrite",
+    "cacheWriteTokens",
+    "cache_write_tokens",
+    "reasoningOutputTokens",
+    "reasoning_output_tokens",
+    "reasoningTokens",
+    "reasoning_tokens",
+    "reasoning",
+    "audioInputTokens",
+    "audio_input_tokens",
+    "audioOutputTokens",
+    "audio_output_tokens",
+    "audio_tokens",
+    "audioTokens",
+    "audio",
+)
+
+
 def _as_dict(value: Any) -> dict[str, Any] | None:
     if isinstance(value, dict):
         return value
-    return None
+    if isinstance(value, Mapping):
+        return dict(value)
+    if value is None or isinstance(
+        value, (str, bytes, bytearray, memoryview, int, float, bool, list, tuple)
+    ):
+        return None
+    for dump_name in ("model_dump", "dict"):
+        dumper = getattr(value, dump_name, None)
+        if callable(dumper):
+            try:
+                dumped = dumper()
+            except Exception:
+                dumped = None
+            if isinstance(dumped, Mapping):
+                return dict(dumped)
+    extracted: dict[str, Any] = {}
+    for key in _USAGE_ATTR_KEYS:
+        if hasattr(value, key):
+            attr = getattr(value, key)
+            if not callable(attr):
+                extracted[key] = attr
+    return extracted or None
 
 
-def normalize_token_usage(raw: Any) -> dict[str, int | float] | None:
+def normalize_token_usage(raw: Any) -> dict[str, int] | None:
     """Normalize provider-specific usage into snake_case TokenUsage.
 
     Accepts camelCase / snake_case / prompt+completion aliases, OpenAI nested
@@ -182,7 +269,27 @@ def normalize_token_usage(raw: Any) -> dict[str, int | float] | None:
             ("reasoning_tokens", "reasoningTokens", "reasoning"),
         )
 
-    usage: dict[str, int | float] = {}
+    audio_input = _pick_number(
+        source,
+        ("audioInputTokens", "audio_input_tokens"),
+    )
+    if audio_input is None and prompt_details is not None:
+        audio_input = _pick_number(
+            prompt_details,
+            ("audio_tokens", "audioTokens", "audio"),
+        )
+
+    audio_output = _pick_number(
+        source,
+        ("audioOutputTokens", "audio_output_tokens"),
+    )
+    if audio_output is None and completion_details is not None:
+        audio_output = _pick_number(
+            completion_details,
+            ("audio_tokens", "audioTokens", "audio"),
+        )
+
+    usage: dict[str, int] = {}
     if input_tokens is not None:
         usage["input_tokens"] = input_tokens
     if output_tokens is not None:
@@ -193,6 +300,10 @@ def normalize_token_usage(raw: Any) -> dict[str, int | float] | None:
         usage["cache_creation_input_tokens"] = cache_creation
     if reasoning is not None:
         usage["reasoning_output_tokens"] = reasoning
+    if audio_input is not None:
+        usage["audio_input_tokens"] = audio_input
+    if audio_output is not None:
+        usage["audio_output_tokens"] = audio_output
 
     return usage or None
 

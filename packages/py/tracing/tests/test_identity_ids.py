@@ -32,7 +32,7 @@ def test_trace_keeps_absent_and_string_ids_as_they_are():
     _lemma(calls).trace("support-agent", lambda _trace: "ok", user_id="user-1")
 
     trace = calls[0]["body"]["trace"]
-    assert trace["thread_id"] is None
+    assert "thread_id" not in trace
     assert trace["user_id"] == "user-1"
 
 

@@ -2,11 +2,18 @@ from __future__ import annotations
 
 import functools
 import threading
-from collections.abc import Callable, Iterable
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Mapping
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
+from .canonical import (
+    normalize_canonical_messages,
+    normalize_documents,
+    normalize_finish_reason,
+    normalize_single_line,
+    normalize_tool_definitions,
+)
 from .client import Lemma, SpanHandle, TraceContext, _duration_ms, _now
 from . import off_loop
 from .langchain_eviction import (
@@ -23,6 +30,7 @@ from .error_message import describe_error, fail_open_generations
 from .langsmith_parent import resolve_traceable_ghost
 from .model import pick_generation_model_identity, pick_model_identity
 from .reply_text import read_content_reply
+from .tool_call_id import resolve_tool_call_id_from_sources
 from .tool_result import tool_result_error
 from .usage import normalize_token_usage
 
@@ -107,6 +115,8 @@ class _StoredTrace:
     earliest_start: datetime | None = None
     latest_end: datetime | None = None
     has_root_input: bool = False
+    tool_call_names: dict[str, str] = field(default_factory=dict)
+    failed_tool_call_ids: set[str] = field(default_factory=set)
 
 
 def _get(obj: Any, key: str, default: Any = None) -> Any:
@@ -141,127 +151,87 @@ def _tag_value(tags: list[str] | None, keys: list[str]) -> str | None:
     return None
 
 
-def _message_content(message: Any) -> Any:
-    if not isinstance(message, dict) and not hasattr(message, "content"):
-        return message
-    content = _get(message, "content")
-    if content is not None or (isinstance(message, dict) and "content" in message):
-        return content
-    return message
+def _is_langchain_tool_message_error(message: Any) -> bool:
+    """Detect LangChain ToolMessage errors via status or tool_end_error."""
+    if _get(message, "status") == "error":
+        return True
+    kwargs = _get(message, "kwargs")
+    if isinstance(kwargs, Mapping) and kwargs.get("status") == "error":
+        return True
+    return tool_end_error(message) is not None
 
 
-def _role_from_class_name(name: str) -> str | None:
-    lower = name.lower()
-    if "human" in lower or lower == "user":
-        return "user"
-    if "ai" in lower or "assistant" in lower:
-        return "assistant"
-    if "system" in lower:
-        return "system"
-    if "tool" in lower:
-        return "tool"
-    if "function" in lower:
-        return "function"
-    return None
+def _record_message_tool_names(
+    messages: list[dict[str, Any]] | None,
+    target: dict[str, str],
+) -> None:
+    if not messages:
+        return
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        calls = msg.get("tool_calls")
+        if not isinstance(calls, list):
+            continue
+        for call in calls:
+            if not isinstance(call, dict):
+                continue
+            call_id = call.get("id")
+            name = call.get("name")
+            if isinstance(call_id, str) and call_id and isinstance(name, str) and name:
+                target[call_id] = name
 
 
-def _message_role(message: Any) -> str | None:
-    role = _get(message, "role")
-    if isinstance(role, str) and role:
-        return role
-
-    type_value = _get(message, "type") or _get(message, "_type")
-    get_type = getattr(message, "get_type", None) or getattr(message, "getType", None)
-    if callable(get_type):
-        try:
-            type_value = type_value or get_type()
-        except Exception:
-            pass
-
-    if isinstance(type_value, str):
-        mapping = {
-            "human": "user",
-            "user": "user",
-            "ai": "assistant",
-            "assistant": "assistant",
-            "system": "system",
-            "tool": "tool",
-            "function": "function",
-            "developer": "developer",
-        }
-        if type_value in mapping:
-            return mapping[type_value]
-        return _role_from_class_name(type_value) or type_value
-
-    ids = _get(message, "id")
-    if isinstance(ids, list) and ids:
-        return _role_from_class_name(str(ids[-1]))
-
-    class_name = type(message).__name__ if not isinstance(message, dict) else None
-    if class_name:
-        return _role_from_class_name(class_name)
-    return None
-
-
-def _tool_calls_from_message(message: Any) -> list[Any] | None:
-    for key in ("tool_calls", "toolCalls"):
-        value = _get(message, key)
-        if isinstance(value, list) and value:
-            return value
-    additional = _get(message, "additional_kwargs") or {}
-    if isinstance(additional, dict):
-        calls = additional.get("tool_calls")
-        if isinstance(calls, list) and calls:
-            return calls
-    kwargs = _get(message, "kwargs") or {}
-    if isinstance(kwargs, dict):
-        calls = kwargs.get("tool_calls")
-        if isinstance(calls, list) and calls:
-            return calls
-    return None
-
-
-def normalize_message(message: Any) -> dict[str, Any]:
-    """Normalize LangChain message classes / dicts to ``{role, content, ...}``."""
-    if isinstance(message, str):
-        return {"role": "user", "content": message}
-
-    kwargs = _get(message, "kwargs") if not isinstance(message, str) else None
-    kwargs = kwargs if isinstance(kwargs, dict) else None
-
-    if isinstance(message, dict) and "content" in message:
-        content = message["content"]
-    elif kwargs and "content" in kwargs:
-        content = kwargs["content"]
-    else:
-        content = _message_content(message)
-
-    role = _message_role(message) or (kwargs and _message_role(kwargs)) or "user"
-    normalized: dict[str, Any] = {"role": role, "content": content}
-
-    tool_calls = _tool_calls_from_message(message)
-    if tool_calls is None and kwargs is not None:
-        tool_calls = _tool_calls_from_message(kwargs)
-    if tool_calls is not None:
-        normalized["tool_calls"] = tool_calls
-
-    tool_call_id = (
-        _get(message, "tool_call_id")
-        or _get(message, "toolCallId")
-        or (kwargs.get("tool_call_id") if kwargs else None)
+def normalize_message(
+    message: Any,
+    *,
+    tool_call_names: Mapping[str, str] | None = None,
+    failed_tool_call_ids: Iterable[str] | None = None,
+) -> dict[str, Any]:
+    """Normalize a LangChain message class or dict to a canonical v1 message."""
+    normalized = normalize_messages(
+        [message],
+        tool_call_names=tool_call_names,
+        failed_tool_call_ids=failed_tool_call_ids,
     )
-    if isinstance(tool_call_id, str) and tool_call_id:
-        normalized["tool_call_id"] = tool_call_id
-
-    name = _get(message, "name") or (kwargs.get("name") if kwargs else None)
-    if isinstance(name, str) and name and role in {"tool", "function"}:
-        normalized["name"] = name
-
-    return normalized
+    return normalized[0] if normalized else {"role": "user", "content": ""}
 
 
-def normalize_messages(messages: list[Any]) -> list[dict[str, Any]]:
-    return [normalize_message(message) for message in messages]
+def normalize_messages(
+    messages: list[Any],
+    *,
+    tool_call_names: Mapping[str, str] | None = None,
+    failed_tool_call_ids: Iterable[str] | None = None,
+) -> list[dict[str, Any]]:
+    """Normalize LangChain messages to canonical v1 ``CanonicalMessage[]``.
+
+    Normalizes ``tool_calls[]`` (with JSON-string ``arguments``), resolves
+    missing ``name`` on ``role: "tool"`` messages from prior assistant calls
+    and executed tool spans, and sets ``is_error`` from ``status == "error"``,
+    ``tool_end_error``, or failed executed tool spans.
+    """
+    extra_failed = set(failed_tool_call_ids or ())
+    for msg in messages:
+        role_hint = _get(msg, "role") or _get(msg, "type") or _get(msg, "_type")
+        is_tool = (
+            (isinstance(role_hint, str) and role_hint.lower() in ("tool", "function"))
+            or (
+                not isinstance(msg, dict)
+                and "tool" in type(msg).__name__.lower()
+            )
+        )
+        if is_tool and _is_langchain_tool_message_error(msg):
+            tcid = resolve_tool_call_id_from_sources([msg])
+            if tcid is not None:
+                extra_failed.add(tcid)
+
+    result = normalize_canonical_messages(
+        messages,
+        tool_call_names=tool_call_names,
+        failed_tool_call_ids=extra_failed,
+        collapse_text_only=False,
+    )
+    return result or []
 
 
 def _as_message_list(input_value: Any) -> list[Any] | None:
@@ -398,6 +368,11 @@ def _first_text(value: Any) -> str | None:
     return None
 
 
+_GENERATION_WRAPPER_TYPES = frozenset(
+    {"generation", "chatgeneration", "generationchunk", "chatgenerationchunk"}
+)
+
+
 def _generation_message(item: Any) -> Any | None:
     if item is None:
         return None
@@ -405,11 +380,15 @@ def _generation_message(item: Any) -> Any | None:
     if message is not None:
         return message
     role = _get(item, "role")
+    if isinstance(role, str) and role.strip():
+        return item
     type_value = _get(item, "type") or _get(item, "_type")
-    if isinstance(role, str) or isinstance(type_value, str):
-        return item
-    if isinstance(item, dict) and "content" in item and not isinstance(item.get("text"), str):
-        return item
+    if isinstance(type_value, str) and type_value.strip():
+        if type_value.strip().lower() not in _GENERATION_WRAPPER_TYPES:
+            return item
+    if isinstance(item, dict) and ("content" in item or "kwargs" in item):
+        if not isinstance(item.get("text"), str):
+            return item
     return None
 
 
@@ -458,11 +437,11 @@ def llm_structured_output(response: Any) -> Any:
     return text or generations
 
 
-def llm_output_messages(response: Any) -> list[Any] | None:
+def llm_output_messages(response: Any) -> list[dict[str, Any]] | None:
     generations = _get(response, "generations")
     if not isinstance(generations, list):
         return None
-    messages: list[Any] = []
+    messages: list[dict[str, Any]] = []
     for group in generations:
         if not isinstance(group, list):
             continue
@@ -475,6 +454,62 @@ def llm_output_messages(response: Any) -> list[Any] | None:
             if text is not None:
                 messages.append({"role": "assistant", "content": text})
     return messages or None
+
+
+def llm_finish_reason(
+    response: Any, output_messages: list[dict[str, Any]] | None = None
+) -> str | None:
+    """Extract canonical finish_reason from LLMResult or generation items."""
+    generations = _get(response, "generations")
+    if isinstance(generations, list):
+        for group in generations:
+            if not isinstance(group, list):
+                continue
+            for item in group:
+                gen_info = _get(item, "generation_info") or _get(item, "generationInfo")
+                if isinstance(gen_info, Mapping):
+                    for key in ("finish_reason", "stop_reason", "done_reason"):
+                        reason = normalize_finish_reason(gen_info.get(key))
+                        if reason is not None:
+                            return reason
+                msg = _get(item, "message")
+                if msg is not None:
+                    resp_meta = _get(msg, "response_metadata") or _get(
+                        msg, "responseMetadata"
+                    )
+                    if isinstance(resp_meta, Mapping):
+                        for key in ("finish_reason", "stop_reason", "done_reason"):
+                            reason = normalize_finish_reason(resp_meta.get(key))
+                            if reason is not None:
+                                return reason
+    llm_output = _get(response, "llm_output") or _get(response, "llmOutput")
+    if isinstance(llm_output, Mapping):
+        for key in ("finish_reason", "stop_reason"):
+            reason = normalize_finish_reason(llm_output.get(key))
+            if reason is not None:
+                return reason
+    if output_messages and any(
+        isinstance(msg, dict) and msg.get("tool_calls") for msg in output_messages
+    ):
+        return "tool_calls"
+    return None
+
+
+def _extract_invocation_tools(
+    invocation_params: dict[str, Any] | None,
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]] | None]:
+    if not isinstance(invocation_params, dict):
+        return invocation_params, None
+    raw_tools = invocation_params.get("tools") or invocation_params.get("functions")
+    tools = normalize_tool_definitions(raw_tools)
+    if tools is None:
+        return invocation_params, None
+    cleaned = {
+        key: value
+        for key, value in invocation_params.items()
+        if key not in ("tools", "functions")
+    }
+    return cleaned or None, tools
 
 
 def _provider_from_class_name(name: str) -> str | None:
@@ -530,8 +565,9 @@ def llm_provider(
             continue
         for key in ("provider", "ls_provider", "llm_provider", "llmProvider"):
             value = source.get(key) if isinstance(source, dict) else _get(source, key)
-            if isinstance(value, str) and value and value != "langchain":
-                return value
+            normalized_val = normalize_single_line(value)
+            if normalized_val and normalized_val.lower() != "langchain":
+                return _normalize_provider(normalized_val.lower().replace("-", "_"))
 
     from_id = _provider_from_id(_get(serialized, "id"))
     if from_id:
@@ -582,7 +618,7 @@ def _langchain_attributes(
     return attrs
 
 
-def llm_token_usage(response: Any) -> dict[str, int | float] | None:
+def llm_token_usage(response: Any) -> dict[str, int] | None:
     """Extract usage from LLMResult.llm_output and/or message usage_metadata."""
     llm_output = _get(response, "llm_output")
     if llm_output is None:
@@ -679,11 +715,15 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         api_key: str | None = None,
         project_id: str | None = None,
         release: str | None = None,
+        environment: str | None = None,
+        tags: Iterable[str] | None = None,
         base_url: str | None = None,
         transport: Any = None,
         before_send: BeforeSend | None = None,
         max_payload_bytes: int | None = None,
         deduplicate_span_content: bool = False,
+        deduplicate_span_inputs: bool = False,
+        gzip: bool = False,
         agent_name: str | None = None,
         metadata: dict[str, Any] | None = None,
         thread_id_key: str = "thread_id",
@@ -697,11 +737,15 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             api_key=api_key,
             project_id=project_id,
             release=release,
+            environment=environment,
+            tags=tags,
             base_url=base_url,
             transport=transport,
             before_send=before_send,
             max_payload_bytes=max_payload_bytes,
             deduplicate_span_content=deduplicate_span_content,
+            deduplicate_span_inputs=deduplicate_span_inputs,
+            gzip=gzip,
         )
         self.agent_name = agent_name
         self.metadata = metadata or {}
@@ -747,6 +791,8 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         owns_trace: bool,
         parent_run_id: str | None,
         start_handle: Callable[[], SpanHandle],
+        tool_name: str | None = None,
+        tool_call_id: str | None = None,
     ) -> StoredRun:
         return store_run(
             self._runs,
@@ -762,6 +808,8 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             start_handle=start_handle,
             exclude_span_names=self.exclude_span_names,
             include_span=self.include_span,
+            tool_name=tool_name,
+            tool_call_id=tool_call_id,
         )
 
     def _trace_name(self, serialized: Any, fallback: str) -> str:
@@ -1005,7 +1053,9 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         parent = self._parent_run(parent_run_id)
 
         if parent is None:
-            trace_serialized = dict(serialized or {}) if isinstance(serialized, dict) else {}
+            trace_serialized = (
+                dict(serialized or {}) if isinstance(serialized, dict) else {}
+            )
             if name:
                 trace_serialized["name"] = name
             self._create_owned_trace(
@@ -1020,7 +1070,9 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
 
         stored = self._traces.get(parent.owning_trace_id)
         if stored is None or stored.ended:
-            trace_serialized = dict(serialized or {}) if isinstance(serialized, dict) else {}
+            trace_serialized = (
+                dict(serialized or {}) if isinstance(serialized, dict) else {}
+            )
             if name:
                 trace_serialized["name"] = name
             self._create_owned_trace(
@@ -1048,7 +1100,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
                 name=chain_name,
                 parent_id=parent.handle.id if parent.handle is not None else None,
                 input=inputs,
-                metadata=self.metadata,
+                metadata=dict(self.metadata) if self.metadata else None,
                 attributes=_langchain_attributes(
                     str(run_id), parent_run_id, run_type or "chain"
                 ),
@@ -1075,7 +1127,6 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             self._note_bounds(stored, run.started_at, ended_at)
             if run.owns_trace:
                 self._note_root_output(stored, outputs)
-            if run.owns_trace:
                 self._finalize(run.owning_trace_id, stored)
 
     @_locked
@@ -1139,6 +1190,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         provider, model = _resolve_generation_identity(
             serialized, invocation_params, metadata
         )
+        inv_params, tools = _extract_invocation_tools(invocation_params)
         generation_name = _serialized_name(serialized, "langchain-llm")
         self._store_run(
             str(run_id),
@@ -1152,14 +1204,14 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             start_handle=lambda: stored.context.start_generation(
                 name=generation_name,
                 parent_id=parent_id,
-                input=prompts,
-                metadata=self.metadata,
+                metadata=dict(self.metadata) if self.metadata else None,
                 model=model,
-                llm_provider=provider,
+                provider=provider,
                 llm_input_messages=[
                     {"role": "user", "content": prompt} for prompt in prompts
                 ],
-                llm_invocation_parameters=invocation_params,
+                invocation_parameters=inv_params,
+                tools=tools,
                 attributes=_langchain_attributes(str(run_id), parent_run_id, "llm"),
                 started_at=started_at,
             ),
@@ -1181,7 +1233,6 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         self._maybe_evict_stale_traces()
         started_at = _now()
         flat_messages = [message for group in messages for message in group]
-        normalized = normalize_messages(flat_messages)
 
         stored, parent_id, owns_trace, owning_trace_id, root_run_id = (
             self._resolve_attachment(
@@ -1198,6 +1249,13 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             )
         )
 
+        normalized = normalize_messages(
+            flat_messages,
+            tool_call_names=stored.tool_call_names,
+            failed_tool_call_ids=stored.failed_tool_call_ids,
+        )
+        _record_message_tool_names(normalized, stored.tool_call_names)
+
         if owns_trace:
             self._note_root_input(stored, flat_messages)
         self._apply_identity(stored, metadata, tags)
@@ -1206,6 +1264,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         provider, model = _resolve_generation_identity(
             serialized, invocation_params, metadata
         )
+        inv_params, tools = _extract_invocation_tools(invocation_params)
         chat_name = _serialized_name(serialized, "langchain-chat-model")
         self._store_run(
             str(run_id),
@@ -1219,16 +1278,22 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             start_handle=lambda: stored.context.start_generation(
                 name=chat_name,
                 parent_id=parent_id,
-                input=normalized,
-                metadata=self.metadata,
+                metadata=dict(self.metadata) if self.metadata else None,
                 model=model,
-                llm_provider=provider,
+                provider=provider,
                 llm_input_messages=normalized,
-                llm_invocation_parameters=invocation_params,
+                invocation_parameters=inv_params,
+                tools=tools,
                 attributes=_langchain_attributes(str(run_id), parent_run_id, "llm"),
                 started_at=started_at,
             ),
         )
+
+    @_locked
+    def on_llm_new_token(self, token: str, *, run_id: str, **_: Any) -> None:
+        run = self._runs.get(str(run_id))
+        if run is not None and run.kind == "llm" and run.first_token_at is None:
+            run.first_token_at = _now()
 
     @_locked
     def on_llm_end(self, response: Any, *, run_id: str, **_: Any) -> None:
@@ -1241,6 +1306,20 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         output_messages = llm_output_messages(response)
         soft_error = tool_result_error(structured)
         awaiting_tools = soft_error is None and _has_tool_calls(structured)
+        finish_reason = (
+            "error"
+            if soft_error is not None
+            else llm_finish_reason(response, output_messages)
+        )
+        ttft_ms = (
+            _duration_ms(run.started_at, run.first_token_at)
+            if run.first_token_at is not None
+            else None
+        )
+
+        stored = self._traces.get(run.owning_trace_id)
+        if stored is not None:
+            _record_message_tool_names(output_messages, stored.tool_call_names)
 
         model = pick_generation_model_identity(response)
         end_run_handle(
@@ -1252,10 +1331,11 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             duration_ms=_duration_ms(run.started_at, ended_at),
             llm_output_messages=(output_messages if soft_error is None else None),
             usage=llm_token_usage(response),
+            finish_reason=finish_reason,
+            time_to_first_token_ms=ttft_ms,
             **({"model": model} if model else {}),
         )
 
-        stored = self._traces.get(run.owning_trace_id)
         if stored is not None:
             self._note_bounds(stored, run.started_at, ended_at)
             if run.owns_trace:
@@ -1333,7 +1413,9 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         parent_run_id: str | None = None,
         tags: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
-        **_: Any,
+        tool_call_id: str | None = None,
+        inputs: Any = None,
+        **kwargs: Any,
     ) -> None:
         self._maybe_evict_stale_traces()
         started_at = _now()
@@ -1358,6 +1440,20 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         self._note_bounds(stored, started_at, None)
 
         name = _serialized_name(serialized, "langchain-tool")
+        resolved_tcid = resolve_tool_call_id_from_sources(
+            [
+                {"tool_call_id": tool_call_id} if tool_call_id is not None else None,
+                kwargs,
+                metadata,
+                serialized if isinstance(serialized, dict) else None,
+                inputs if isinstance(inputs, dict) else None,
+            ]
+        )
+        if resolved_tcid is not None:
+            normalized_name = normalize_single_line(name)
+            if normalized_name:
+                stored.tool_call_names[resolved_tcid] = normalized_name
+
         self._store_run(
             str(run_id),
             name=name,
@@ -1367,24 +1463,59 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             root_run_id=root_run_id,
             owns_trace=owns_trace,
             parent_run_id=parent_run_id,
+            tool_name=name,
+            tool_call_id=resolved_tcid,
             start_handle=lambda: stored.context.start_tool(
                 name=name,
                 parent_id=parent_id,
                 tool_name=name,
+                tool_call_id=resolved_tcid,
                 input=input_str,
-                metadata=self.metadata,
+                metadata=dict(self.metadata) if self.metadata else None,
                 attributes=_langchain_attributes(str(run_id), parent_run_id, "tool"),
                 started_at=started_at,
             ),
         )
 
     @_locked
-    def on_tool_end(self, output: Any, *, run_id: str, **_: Any) -> None:
+    def on_tool_end(
+        self,
+        output: Any,
+        *,
+        run_id: str,
+        tool_call_id: str | None = None,
+        **kwargs: Any,
+    ) -> None:
         run = self._runs.pop(str(run_id), None)
         if run is None:
             return
         ended_at = _now()
         soft_error = tool_end_error(output)
+        output_kwargs = (
+            output.get("kwargs")
+            if isinstance(output, Mapping)
+            else getattr(output, "kwargs", None)
+        )
+        resolved_tcid = run.tool_call_id or resolve_tool_call_id_from_sources(
+            [
+                {"tool_call_id": tool_call_id} if tool_call_id is not None else None,
+                output,
+                output_kwargs if isinstance(output_kwargs, Mapping) else None,
+                kwargs,
+            ]
+        )
+        stored = self._traces.get(run.owning_trace_id)
+        if stored is not None and resolved_tcid is not None:
+            normalized_name = normalize_single_line(run.tool_name)
+            if normalized_name:
+                stored.tool_call_names.setdefault(resolved_tcid, normalized_name)
+            if soft_error is not None:
+                stored.failed_tool_call_ids.add(resolved_tcid)
+
+        extra_end: dict[str, Any] = {}
+        if resolved_tcid is not None:
+            extra_end["tool_call_id"] = resolved_tcid
+
         if soft_error is not None:
             end_run_handle(
                 run,
@@ -1392,6 +1523,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
                 error=soft_error,
                 ended_at=ended_at,
                 duration_ms=_duration_ms(run.started_at, ended_at),
+                **extra_end,
             )
         else:
             end_run_handle(
@@ -1399,9 +1531,9 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
                 output=output,
                 ended_at=ended_at,
                 duration_ms=_duration_ms(run.started_at, ended_at),
+                **extra_end,
             )
 
-        stored = self._traces.get(run.owning_trace_id)
         if stored is not None:
             self._note_bounds(stored, run.started_at, ended_at)
             if run.owns_trace:
@@ -1413,20 +1545,39 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         self._maybe_finalize_owner(run, ended_at)
 
     @_locked
-    def on_tool_error(self, error: BaseException, *, run_id: str, **_: Any) -> None:
+    def on_tool_error(
+        self,
+        error: BaseException,
+        *,
+        run_id: str,
+        tool_call_id: str | None = None,
+        **kwargs: Any,
+    ) -> None:
         run = self._runs.pop(str(run_id), None)
         if run is None:
             return
         ended_at = _now()
         message = describe_error(error)
+        resolved_tcid = run.tool_call_id or resolve_tool_call_id_from_sources(
+            [
+                {"tool_call_id": tool_call_id} if tool_call_id is not None else None,
+                kwargs,
+            ]
+        )
+        stored = self._traces.get(run.owning_trace_id)
+        if stored is not None and resolved_tcid is not None:
+            stored.failed_tool_call_ids.add(resolved_tcid)
+        extra_end: dict[str, Any] = {}
+        if resolved_tcid is not None:
+            extra_end["tool_call_id"] = resolved_tcid
         end_run_handle(
             run,
             status="ERROR",
             error=message,
             ended_at=ended_at,
             duration_ms=_duration_ms(run.started_at, ended_at),
+            **extra_end,
         )
-        stored = self._traces.get(run.owning_trace_id)
         if stored is not None:
             self._note_bounds(stored, run.started_at, ended_at)
             if run.owns_trace:
@@ -1480,12 +1631,14 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
             root_run_id=root_run_id,
             owns_trace=owns_trace,
             parent_run_id=parent_run_id,
-            start_handle=lambda: stored.context.start_span(
+            start_handle=lambda: stored.context.start_retrieval(
                 name=retriever_name,
                 parent_id=parent_id,
                 input=query,
-                metadata=self.metadata,
-                attributes=_langchain_attributes(str(run_id), parent_run_id, "retriever"),
+                metadata=dict(self.metadata) if self.metadata else None,
+                attributes=_langchain_attributes(
+                    str(run_id), parent_run_id, "retriever"
+                ),
                 started_at=started_at,
             ),
         )
@@ -1496,9 +1649,10 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         if run is None:
             return
         ended_at = _now()
+        normalized_docs = normalize_documents(documents)
         end_run_handle(
             run,
-            output=documents,
+            retrieval_documents=normalized_docs if normalized_docs is not None else [],
             ended_at=ended_at,
             duration_ms=_duration_ms(run.started_at, ended_at),
         )
