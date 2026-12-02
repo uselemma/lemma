@@ -39,7 +39,7 @@ One row per processed trace. Cost measure: `trace_cost`.
 | Field | Kind | Meaning |
 | --- | --- | --- |
 | `agent_name` | Dimension | Agent that produced the trace |
-| `root_status_code` | Dimension | Root span status: `OK`, `ERROR`, `UNSET`, `NO_ROOT` when the trace has no root span, or `''` on events recorded before Lemma stored it |
+| `root_status_code` | Dimension | Root span status: `OK`, `ERROR`, `UNSET`, or `NO_ROOT` when the trace has no root span |
 | `run_status` | Dimension | Run outcome: `OK`, `ERROR`, `CANCELLED`, or `''`. See [Cancelled runs](#cancelled-runs) |
 | `root_duration_ms` | Measure | Whole-run latency in milliseconds |
 | `error_count` | Measure | Error spans in the trace |
@@ -106,7 +106,7 @@ On `trace.processed`, `run_status` gives the run’s outcome from `cancelled` an
 | `CANCELLED` | `cancelled` is `1`, whatever the root status |
 | `ERROR` | The root status is `ERROR` |
 | `OK` | The root status is `OK` or `UNSET` |
-| `''` | The trace has no root span, or was recorded before Lemma stored root status |
+| `''` | The trace has no root span (`root_status_code` is `NO_ROOT`) |
 
 To count failed runs the way the [Analytics](/platform/analytics) page does, filter on `run_status` with `{ "field": "run_status", "op": "eq", "value": "ERROR" }` rather than on `root_status_code`.
 
@@ -279,7 +279,7 @@ A `tool_aggregates` comparison row includes the call counts:
 
 The tool’s `error_rate` is `errors / (calls - cancelled_calls)`, and null when every call ran in a cancelled run.
 
-`span_errors` in `base`, `errors` in `roi`, `failing_volume`, and `error_concentration` also leave cancelled runs out. `volume`, trace and call counts, latency, tokens, and cost include every run.
+`span_errors` in `base`, `errors` in `roi`, `failing_volume`, and `error_concentration` also leave cancelled runs out. `traces`, `calls`, `volume`, latency, tokens, and cost include every run.
 
 ## Related pages
 
