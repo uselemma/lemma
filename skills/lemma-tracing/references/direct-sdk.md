@@ -118,6 +118,34 @@ answer = lemma.trace(
 )
 ```
 
+For an `async def` agent, use `async_trace` and await it. From Python SDK 7.15.0, sync `lemma.trace()` raises a `TypeError` when the callback is async; older versions send an empty trace:
+
+```python
+async def run(trace):
+    docs = await search_docs(message)
+    trace.record_tool(
+        name="search_docs",
+        input={"query": message},
+        output=docs,
+    )
+    response = await call_model(message, docs)
+    trace.record_generation(
+        name="answer",
+        model=response.model,
+        input=response.messages,
+        output=response.text,
+    )
+    return response.text
+
+answer = await lemma.async_trace(
+    "support-agent",
+    run,
+    input=message,
+    thread_id=thread_id,
+    user_id=user_id,
+)
+```
+
 Callback traces measure duration automatically. Pass `durationMs` / `duration_ms` only when there is an external measurement you need to preserve.
 
 ## TypeScript Trace Handles
