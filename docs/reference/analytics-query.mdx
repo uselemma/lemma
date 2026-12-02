@@ -46,6 +46,8 @@ One row per processed trace. Cost measure: `trace_cost`.
 | `input_tokens`, `output_tokens` | Measure | Tokens across the trace |
 | `total_tokens` | Measure | `input_tokens + output_tokens`, `sum` only |
 | `estimated_cost_usd` | Measure | Stored per-trace estimate; use `trace_cost` for totals |
+| `run_status` | Dimension | Run outcome: `OK`, `ERROR`, `CANCELLED`, or `''`. See [Cancelled runs](#cancelled-runs) |
+| `cancelled` | Measure | `1` if the run’s caller stopped it, else `0` |
 
 Root latency on this event is `root_duration_ms`. The catalog also lists cost bookkeeping fields such as `estimated_cost_basis`, `cost_priced_tokens`, and `cost_unpriced_models`. This event has no queryable `trace_id`.
 
@@ -61,6 +63,7 @@ One row per model call. Cost measure: `generation_cost`. This event has no `agen
 | `input_tokens`, `output_tokens` | Measure | Tokens for the call |
 | `tps` | Measure | Output tokens per second, null when unknown |
 | `error` | Measure | `1` if the call failed, else `0` |
+| `cancelled` | Measure | `1` if the call ran in a cancelled run, else `0` |
 
 ### `tool.called`
 
@@ -74,14 +77,32 @@ One row per tool span.
 | `duration_ms` | Measure | Tool call latency in milliseconds |
 | `output_tokens` | Measure | Output tokens recorded on the span |
 | `error` | Measure | `1` if the call failed, else `0` |
+| `cancelled` | Measure | `1` if the call ran in a cancelled run, else `0` |
 
 ### `span.errored`
 
-One row per failed span of any type. Fields: `span_name`, `trace_id`, `span_id`, all dimensions.
+One row per failed span of any type. Fields: the `span_name`, `trace_id`, and `span_id` dimensions, and `cancelled`, a measure that’s `1` if the span ran in a cancelled run, else `0`.
 
 ### Issue lifecycle events
 
 `issue.created`, `issue.resolved`, `issue.dismissed`, `issue.reopened`, `issue.review_started`, `issue.flagged`, `issue.unflagged`, and `issue.slack_sent` carry only the fields every event has. Count them by time bucket.
+
+### Cancelled runs
+
+A cancelled run is one its caller stopped. Its trace carries `lemma.cancelled: true` in its metadata, which the `vercelAI()` integration sends for a run stopped through `abortSignal`, as [How Lemma records a stopped run](/integrations/vercel-ai#how-lemma-records-a-stopped-run) explains. A stop isn’t an agent failure, so the error counts in [preset views](#error-rates-in-preset-views) leave cancelled runs out.
+
+Every event a trace records has `cancelled`: `trace.processed`, `generation.completed`, `tool.called`, and `span.errored`. It’s `1` on each event of a cancelled run and `0` otherwise, and events recorded before Lemma stored it read as `0`. A query counts cancelled runs unless you filter them out with `{ "field": "cancelled", "op": "eq", "value": 0 }`.
+
+On `trace.processed`, `run_status` gives the run’s outcome from `cancelled` and `root_status_code`:
+
+| `run_status` | When |
+| --- | --- |
+| `CANCELLED` | `cancelled` is `1`, whatever the root status |
+| `ERROR` | The root status is `ERROR` |
+| `OK` | The root status is `OK` or `UNSET` |
+| `''` | The trace has no root span, or was recorded before Lemma stored root status |
+
+To count failed runs the way the [Analytics](/platform/analytics) page does, filter `run_status` `eq` `ERROR` rather than `root_status_code`.
 
 ## Query request
 
@@ -223,16 +244,30 @@ Preset parameters are query parameters over REST and arguments on MCP:
 
 The response is `{ "view": "window", "payload": { … } }`, with `view` echoing the requested view. Each view’s `payload` has these keys:
 
-- `window`: `totals` (`traces`, `p50`, `p95`, `error_rate`, `failed_runs`, `root_status_known`, `root_absent`), `latency` (`granularity`, `points` of `date`, `p50`, `p95`), `coverage`, and `cost`
-- `base`: `traces`, `errors` (`span_errors`, `failed_runs`, `root_status_known`, `root_absent`, `traces` per date), `tokens`, `cost`, `cost_by_model`, and `cost_by_model_coverage`
-- `agent_scorecard`: `rows` with `agent`, `traces`, `p50`, `p95`, `error_rate`, `root_status_known`, `tools_used`, `tokens`, `cost`, and lower-bound flags
-- `tool_aggregates`: `comparison` rows (`tool`, `calls`, `errors`, `error_rate`, `p50`, `p95`, `traces`, `output_tokens`), `volume`, `failing_volume`, and `error_concentration`
+- `window`: `totals` (`traces`, `p50`, `p95`, `error_rate`, `failed_runs`, `root_status_known`, `root_absent`, `cancelled_runs`), `latency` (`granularity`, `points` of `date`, `p50`, `p95`), `coverage`, and `cost`
+- `base`: `traces`, `errors` (`span_errors`, `failed_runs`, `root_status_known`, `root_absent`, `cancelled_runs`, `traces` per date), `tokens`, `cost`, `cost_by_model`, and `cost_by_model_coverage`
+- `agent_scorecard`: `rows` with `agent`, `traces`, `p50`, `p95`, `error_rate`, `failed_runs`, `root_status_known`, `cancelled_runs`, `tools_used`, `tokens`, `cost`, and lower-bound flags
+- `tool_aggregates`: `comparison` rows (`tool`, `calls`, `errors`, `cancelled_calls`, `error_rate`, `p50`, `p95`, `traces`, `output_tokens`), `volume`, `failing_volume`, and `error_concentration`
 - `model_scorecard`: `rows` with `model`, `traces`, `tokens`, `input_tokens`, `output_tokens`, `avg_speed`, `priced`, and `estimated_cost_usd`, plus overall cost fields and `cost_attribution_coverage`
 - `roi`: `state` (`connect`, `waiting`, or `populated`), `counts` (`agents`, `lifetime_traces`, `issues`, and `resolved`) over the 90 days analytics keeps, daily `base` series for `caught`, `resolved`, `dismissed`, `traces`, `analyzed_traces`, `errors`, `artifact_iterations`, and `resolution_days`, and `results_state` (`waiting_for_results` or `has_results`) with `results_estimate` and `results_progress`
 
 `coverage` in the `window` view reports, per capability (`root_status`, `root_duration`, `agents`, `tokens`, `model`, `provider`, `cost_basis`, `tools`), whether the project sends it at all and how many window traces have it (`observed` of `eligible`). A missing capability explains an empty metric; see [Analytics telemetry](/reference/analytics-telemetry).
 
 A per-model `estimated_cost_usd` in `model_scorecard` can be null when part of the window was priced at write time. The overall figure stays complete; `cost_attribution_coverage` is `all` when the rows add up to it.
+
+### Error rates in preset views
+
+Error rates count only runs that finished, so a [cancelled run](#cancelled-runs) is neither a failure nor part of the total. `window` totals, `base` errors, and `agent_scorecard` rows carry the run counts:
+
+- `failed_runs`: runs whose `run_status` is `ERROR`
+- `root_status_known`: runs with a root status of `OK`, `ERROR`, or `UNSET`, cancelled runs included
+- `cancelled_runs`: runs whose `run_status` is `CANCELLED`
+
+`window` totals and `base` errors also carry `root_absent`, the traces with no root span. The run error rate, `error_rate` in `window` totals and `agent_scorecard` rows, is `failed_runs / (root_status_known - cancelled_runs)`. It’s null when no run finished.
+
+A `tool_aggregates` comparison row counts every call in `calls` and the calls in cancelled runs in `cancelled_calls`, while `errors` counts only failed calls in runs that weren’t cancelled. The tool’s `error_rate` is `errors / (calls - cancelled_calls)`, null when every call ran in a cancelled run.
+
+`span_errors` in `base`, `failing_volume`, and `error_concentration` also leave cancelled runs out. Trace counts, latency, tokens, and cost count every run.
 
 ## Related pages
 
