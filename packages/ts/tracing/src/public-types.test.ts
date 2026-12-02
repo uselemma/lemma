@@ -44,17 +44,22 @@ function classMembers(file: ts.SourceFile, name: string): string[] {
 describe("published declarations", () => {
   // Emitting declarations type-checks client.ts's whole import graph, which
   // can outlast vitest's 5-second default on a loaded CI runner.
-  it("leave internal helpers off the exported client classes", () => {
-    const file = emittedClientDeclarations();
+  it(
+    "leave internal helpers off the exported client classes",
+    { timeout: 60_000 },
+    () => {
+      const file = emittedClientDeclarations();
 
-    const traceContext = classMembers(file, "TraceContext");
-    expect(traceContext).toContain("output");
-    expect(traceContext).not.toContain("hasOutput");
+      const traceContext = classMembers(file, "TraceContext");
+      expect(traceContext).toContain("output");
+      expect(traceContext).not.toContain("hasOutput");
+      expect(traceContext).not.toContain("markPayloadFinal");
 
-    for (const handle of ["SpanHandle", "NoopSpanHandle"]) {
-      const members = classMembers(file, handle);
-      expect(members).toContain("end");
-      expect(members).not.toContain("failUnfinished");
-    }
-  }, 60_000);
+      for (const handle of ["SpanHandle", "NoopSpanHandle"]) {
+        const members = classMembers(file, handle);
+        expect(members).toContain("end");
+        expect(members).not.toContain("failUnfinished");
+      }
+    },
+  );
 });
