@@ -7,7 +7,7 @@ description: >-
   Agents SDK, LangChain, LangGraph, Langfuse side-by-side installs, or
   debugging Lemma trace delivery and trace shape.
 metadata:
-  version: 1.1.6
+  version: 1.1.7
 ---
 
 # Lemma Tracing
@@ -47,7 +47,7 @@ When you assemble a trace yourself and deliver it with `ingest()` (queues, worke
 | --- | --- |
 | New or manually instrumented TypeScript app | Use `@uselemma/tracing` directly. See [references/direct-sdk.md](references/direct-sdk.md). |
 | New or manually instrumented Python app | Use `uselemma-tracing` directly. See [references/direct-sdk.md](references/direct-sdk.md). |
-| Vercel AI SDK v7 or v6 | Use `vercelAI()` in AI SDK telemetry and let it create/finalize the Lemma trace. Do not wrap a turn that makes one AI SDK call in `lemma.trace(...)`. When one turn makes several AI SDK calls, wrap the turn in callback-form `lemma.trace(...)` and pass `vercelAI({ trace })` on every call. See [references/vercel-ai-sdk.md](references/vercel-ai-sdk.md). |
+| Vercel AI SDK v7 or v6 | Use `vercelAI()` in AI SDK telemetry and let it create/finalize the Lemma trace. AI SDK v6 needs `ai` 6.0.111 or newer; on an older v6 release, upgrade `ai` first (see the reference). Do not wrap a turn that makes one AI SDK call in `lemma.trace(...)`. When one turn makes several AI SDK calls, wrap the turn in callback-form `lemma.trace(...)` and pass `vercelAI({ trace })` on every call. See [references/vercel-ai-sdk.md](references/vercel-ai-sdk.md). |
 | OpenAI Agents SDK | Use the built-in Lemma OpenAI Agents integration. Do not wrap normal agent runs in `lemma.trace(...)`; the processor/instrumentor creates the Lemma trace from Agents SDK events. |
 | LangChain | Use the built-in Lemma LangChain callback handler. |
 | LangGraph | Use the built-in Lemma LangGraph callback handler; it follows LangChain callback semantics with LangGraph defaults. |

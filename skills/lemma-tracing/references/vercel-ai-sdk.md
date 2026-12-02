@@ -1,10 +1,18 @@
 # Vercel AI SDK
 
-Use this reference when the app uses Vercel AI SDK v7 or v6.
+Use this reference when the app uses Vercel AI SDK v7 or v6. AI SDK v6 needs 6.0.111 or newer: see [Version Requirements](#version-requirements).
+
+## Version Requirements
+
+`vercelAI()` needs AI SDK v7, or v6 6.0.111 or newer.
+
+- Check the resolved `ai` version, not the `package.json` range: the lockfile, or the project's package manager (`npm ls ai`, `pnpm why ai`, `yarn why ai`, `bun pm ls`). In a monorepo, check the workspace that runs the agent.
+- On v6 6.0.108 to 6.0.110 the app runs normally, but the AI SDK never calls the integration, so no trace is sent and nothing is logged, even in debug mode. On 6.0.107 and earlier, TypeScript rejects `integrations` (TS2353); don't cast around it.
+- On a v6 release below 6.0.111, upgrade `ai` with the project's package manager (for example `npm install 'ai@^6.0.111'`), stay on v6, run the project's type check or tests, and tell the user the old and new versions and why.
 
 ## Decision Path
 
-1. Detect AI SDK version from package files and call shape.
+1. Detect the resolved AI SDK version. On a v6 release below 6.0.111, upgrade it first, as [Version Requirements](#version-requirements) says.
 2. Use `vercelAI()` so the AI SDK run becomes one Lemma trace, model calls become Lemma generations, and tool executions become Lemma tool calls.
 3. On AI SDK v7, create one `vercelAI()` and share it across concurrent calls; each call ID gets its own trace. On AI SDK v6, which sends no call ID, create one per concurrent call.
 4. Provide a stable agent name through the AI SDK `functionId` or `vercelAI({ agentName })`.
@@ -76,7 +84,7 @@ AI SDK v7 calls the integration's `onError` when the call fails, so the trace is
 
 ## AI SDK v6
 
-Use `experimental_telemetry.integrations`. AI SDK v6 doesn't report errors to telemetry integrations, so call `fail(error)` when the call throws.
+Needs 6.0.111 or newer (see [Version Requirements](#version-requirements)). Use `experimental_telemetry.integrations`. AI SDK v6 doesn't report errors to telemetry integrations, so call `fail(error)` when the call throws.
 
 ```typescript
 import { generateText, tool } from "ai";
