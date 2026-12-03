@@ -39,9 +39,18 @@ export function releaseChecks({ pr, base, head, main = base, repoRoot, client, e
   const versionAt = async (sdk, side) => readVersion(sdk, await git(["show", `${side === "base" ? base : head}:${sdk.versionFile}`]));
   return [
     named("release-sources", () => runReleaseSources({ pr: number, base, head, main, repoRoot, client: github })),
+    // Part C is advisory: when git can't answer, it warns instead of blocking the job.
     named("release-bump", async () => {
-      const changedFiles = (await git(["diff", "--name-only", "--no-renames", "--end-of-options", base, head])).split("\n").filter(Boolean);
-      return runReleaseBump({ changedFiles, versionAt });
+      let reason;
+      try {
+        const changedFiles = (await git(["diff", "--name-only", "--no-renames", "--end-of-options", base, head])).split("\n").filter(Boolean);
+        const r = await runReleaseBump({ changedFiles, versionAt });
+        if (r?.status !== "not_run") return r;
+        reason = r.reasons.join("; ");
+      } catch (error) {
+        reason = error?.message ?? String(error);
+      }
+      return { skipped: `couldn't check: ${reason}`, warnings: [{ message: `release-bump couldn't check: ${reason}` }] };
     }),
   ];
 }

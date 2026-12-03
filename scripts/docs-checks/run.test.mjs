@@ -116,3 +116,54 @@ test("the API description is probed only when a mint check is selected", async (
   assert.deepEqual(results.map((r) => [r.check, r.status]), [["mint-validate", "not_run"], ["release-sources", "passed"]]);
   assert.deepEqual(results[0].reasons, ["API down"]);
 });
+
+/** A temp repo: base has the PyPI SDK at 1.0.0; head changes its source and a docs page, at `headVersion`. */
+async function sdkRepo(headVersion, { versionAtBase = true } = {}) {
+  const { mkdtemp, mkdir, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "release-bump-"));
+  const git = async (...args) => (await exec("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir })).stdout.trim();
+  const put = async (path, text) => { await mkdir(join(dir, path, ".."), { recursive: true }); await writeFile(join(dir, path), text); };
+  await git("init", "-q");
+  await put("packages/py/tracing/src/uselemma_tracing/a.py", "x = 1\n");
+  if (versionAtBase) await put("packages/py/tracing/pyproject.toml", 'version = "1.0.0"\n');
+  await git("add", "-A"); await git("commit", "-qm", "base");
+  const base = await git("rev-parse", "HEAD");
+  await put("packages/py/tracing/src/uselemma_tracing/a.py", "x = 2\n");
+  await put("packages/py/tracing/pyproject.toml", `version = "${headVersion}"\n`);
+  await put("docs/a.mdx", "# a\n");
+  await git("add", "-A"); await git("commit", "-qm", "head");
+  return { dir, base, head: await git("rev-parse", "HEAD") };
+}
+const bumpCheck = async (repo, overrides = {}) => {
+  const { releaseChecks } = await import("./run.mjs");
+  const checks = releaseChecks({ pr: 1, base: repo.base, head: repo.head, repoRoot: repo.dir, client: {}, ...overrides });
+  return (await runAll(checks.filter((c) => c.checkName === "release-bump")))[0];
+};
+
+test("release-bump reads the diff and each side's version from git", async () => {
+  const bumped = await bumpCheck(await sdkRepo("1.1.0"));
+  assert.equal(bumped.status, "passed");
+  assert.deepEqual(bumped.details.warnings, []);
+  const unbumped = await bumpCheck(await sdkRepo("1.0.0"));
+  assert.equal(unbumped.status, "passed");
+  assert.equal(unbumped.details.warnings.length, 1);
+  assert.equal(unbumped.details.warnings[0].file, "docs/a.mdx");
+  assert.match(unbumped.details.warnings[0].message, /uselemma-tracing.*still 1\.0\.0/);
+});
+
+test("release-bump turns a git failure into a skip with a warning, never not_run", async () => {
+  const repo = await sdkRepo("1.0.0");
+  const badDiff = await bumpCheck({ ...repo, base: "0000000000000000000000000000000000000000" });
+  assert.equal(badDiff.status, undefined);
+  assert.match(badDiff.skipped, /^couldn't check: git diff failed/);
+  assert.deepEqual(badDiff.warnings, [{ message: `release-bump ${badDiff.skipped}` }]);
+
+  const newSdk = await bumpCheck(await sdkRepo("1.0.0", { versionAtBase: false }));
+  assert.match(newSdk.skipped, /^couldn't check: /);
+  assert.equal(newSdk.warnings.length, 1);
+
+  const throwing = await bumpCheck(repo, { exec: async () => { throw new Error("spawn broke"); } });
+  assert.deepEqual(throwing, { check: "release-bump", skipped: "couldn't check: spawn broke", warnings: [{ message: "release-bump couldn't check: spawn broke" }] });
+});
