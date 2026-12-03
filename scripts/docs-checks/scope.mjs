@@ -42,10 +42,10 @@ export async function changedFiles({ base, head, repoRoot, run = exec }) {
   return { mergeBase: commit, changed: r.stdout.split("\n").filter(Boolean) };
 }
 
-/** The step outputs: each flag, `scope` (the list run.mjs takes as --scope), and on a pull request `merge_base` and `changed_files`. */
+/** The step outputs: each flag, `checks_scope` (the checks job's --scope list; the release job runs on its own), and on a pull request `merge_base` and `changed_files`. */
 export function scopeOutputs(scope, { mergeBase, changedFilesPath } = {}) {
   const names = ["docs", "skills", "release"];
-  let out = names.map((n) => `${n}=${scope[n]}\n`).join("") + `scope=${names.filter((n) => scope[n]).join(",")}\n`;
+  let out = names.map((n) => `${n}=${scope[n]}\n`).join("") + `checks_scope=${["docs", "skills"].filter((n) => scope[n]).join(",")}\n`;
   if (mergeBase) out += `merge_base=${mergeBase}\n`;
   if (changedFilesPath) out += `changed_files=${changedFilesPath}\n`;
   return out;

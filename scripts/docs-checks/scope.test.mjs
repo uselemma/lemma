@@ -42,9 +42,9 @@ test("anything else checks nothing", () => {
   assert.deepEqual(pr(), { docs: false, skills: false, release: false });
 });
 
-test("scopeOutputs gives each flag and the --scope list", () => {
-  assert.equal(scopeOutputs({ docs: true, skills: false, release: true }), "docs=true\nskills=false\nrelease=true\nscope=docs,release\n");
-  assert.equal(scopeOutputs({ docs: false, skills: false, release: false }), "docs=false\nskills=false\nrelease=false\nscope=\n");
+test("scopeOutputs gives each flag and the checks job's --scope list, without release", () => {
+  assert.equal(scopeOutputs({ docs: true, skills: false, release: true }), "docs=true\nskills=false\nrelease=true\nchecks_scope=docs\n");
+  assert.equal(scopeOutputs({ docs: false, skills: false, release: false }), "docs=false\nskills=false\nrelease=false\nchecks_scope=\n");
 });
 
 /** process.env without GITHUB_* and RUNNER_* variables, plus `extra`: the CLI sees the same environment locally and in Actions. */
@@ -85,7 +85,7 @@ test("the CLI writes the outputs, and the defaults without BASE", async () => {
   writeFileSync(out, "");
   const script = fileURLToPath(new URL("./scope.mjs", import.meta.url));
   execFileSync(process.execPath, [script], { cwd: dir, env: cleanEnv({ BASE: "", GITHUB_OUTPUT: out }) });
-  assert.equal(readFileSync(out, "utf8"), "docs=true\nskills=true\nrelease=false\nscope=docs,skills\n");
+  assert.equal(readFileSync(out, "utf8"), "docs=true\nskills=true\nrelease=false\nchecks_scope=docs,skills\n");
 });
 
 test("the release scope follows SDKS and isDocs from release-sdks.mjs", async () => {
@@ -105,7 +105,7 @@ test("the release scope follows SDKS and isDocs from release-sdks.mjs", async ()
 
 test("scopeOutputs adds the merge-base and the changed-files list's path when known", () => {
   assert.equal(scopeOutputs({ docs: true, skills: false, release: true }, { mergeBase: "abc", changedFilesPath: "/t/changed.txt" }),
-    "docs=true\nskills=false\nrelease=true\nscope=docs,release\nmerge_base=abc\nchanged_files=/t/changed.txt\n");
+    "docs=true\nskills=false\nrelease=true\nchecks_scope=docs\nmerge_base=abc\nchanged_files=/t/changed.txt\n");
 });
 
 test("on a pull request the CLI measures HEAD_SHA from its merge-base, and writes the merge-base and changed files", async () => {
@@ -128,6 +128,6 @@ test("on a pull request the CLI measures HEAD_SHA from its merge-base, and write
   writeFileSync(out, "");
   execFileSync(process.execPath, [fileURLToPath(new URL("./scope.mjs", import.meta.url))], { cwd: dir, env: cleanEnv({ BASE: base, HEAD_SHA: headSha, GITHUB_OUTPUT: out, RUNNER_TEMP: temp }) });
   const list = join(temp, "docs-changed-files.txt");
-  assert.equal(readFileSync(out, "utf8"), `docs=true\nskills=false\nrelease=true\nscope=docs,release\nmerge_base=${base}\nchanged_files=${list}\n`);
+  assert.equal(readFileSync(out, "utf8"), `docs=true\nskills=false\nrelease=true\nchecks_scope=docs\nmerge_base=${base}\nchanged_files=${list}\n`);
   assert.equal(readFileSync(list, "utf8"), "docs/a.mdx\npackages/py/tracing/src/x.py\n");
 });
