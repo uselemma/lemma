@@ -209,3 +209,36 @@ test("a skip's details (citations not checked) are kept for the summary", async 
   const { skipped } = partition(await runAll([skips]));
   assert.deepEqual(skipped, [{ check: "release-sources", reason: "no cited PR changed SDK source", warnings: [], details }]);
 });
+
+test("parseScope reads --scope's list and rejects unknown names", async () => {
+  const { parseScope } = await import("./run.mjs");
+  assert.deepEqual(parseScope("docs,release"), { docs: true, skills: false, release: true });
+  assert.deepEqual(parseScope(""), { docs: false, skills: false, release: false });
+  assert.deepEqual(parseScope(" skills , docs "), { docs: true, skills: true, release: false });
+  assert.throws(() => parseScope("docs,relase"), /relase/);
+});
+
+test("scopePlan leaves out what the scope doesn't cover, as the workflow did", async () => {
+  const { scopePlan, parseScope } = await import("./run.mjs");
+  const plan = (text, opts = {}) => scopePlan(parseScope(text), opts);
+  assert.deepEqual(plan("docs,skills").skip, []);
+  assert.deepEqual(plan("docs").skip, ["skill-mcp-tools"]);
+  assert.deepEqual(plan("release", { env: { PR: "7", BASE: "b", HEAD_SHA: "h" } }).skip, ["mint-validate", "mint-broken-links", "skill-mcp-tools"]);
+  assert.deepEqual(plan("docs", { skip: ["skill-mcp-tools", "mint-validate"] }).skip, ["skill-mcp-tools", "mint-validate"]);
+});
+
+test("scopePlan takes the release arguments from flags, then PR, BASE, HEAD_SHA and MAIN", async () => {
+  const { scopePlan, parseScope } = await import("./run.mjs");
+  const env = { PR: "7", BASE: "b", HEAD_SHA: "h", MAIN: "m" };
+  assert.deepEqual(scopePlan(parseScope("docs,release"), { env }).release, { pr: "7", base: "b", head: "h", main: "m" });
+  assert.deepEqual(scopePlan(parseScope("release"), { pr: "8", env: { ...env, MAIN: "" } }).release, { pr: "8", base: "b", head: "h", main: undefined });
+  // Out of scope, the release checks are left out even when the PR is known.
+  assert.deepEqual(scopePlan(parseScope("docs"), { pr: "8", env }).release, {});
+  assert.throws(() => scopePlan(parseScope("release"), { env: { PR: "7" } }), /PR, BASE and HEAD_SHA/);
+});
+
+test("without --scope, the flags are used as given", async () => {
+  const { scopePlan } = await import("./run.mjs");
+  const out = scopePlan(null, { skip: ["mint-validate"], pr: "1", base: "b", head: "h", env: { PR: "9" } });
+  assert.deepEqual(out, { skip: ["mint-validate"], release: { pr: "1", base: "b", head: "h", main: undefined } });
+});

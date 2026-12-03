@@ -54,36 +54,22 @@ jobs:
         with:
           fetch-depth: 0
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
       # On main, scheduled and manual runs everything is checked except the
       # release check, which is about a PR's description and diff. On a pull
-      # request, the skill check runs only when skills or their check changed,
-      # so a production outage doesn't fail a docs-only change, and the release
-      # check runs when the PR changes docs pages or SDK source.
+      # request, scope.mjs reads what the PR changed since it branched off its
+      # base (the merge-base, as the checks do): the skill check runs only when
+      # skills or their check changed, so a production outage doesn't fail a
+      # docs-only change, and the release check runs when the PR changes docs
+      # pages or SDK source.
       - name: Decide what to check
         id: scope
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          if [ -z "$BASE" ]; then
-            echo "docs=true" >> "$GITHUB_OUTPUT"
-            echo "skills=true" >> "$GITHUB_OUTPUT"
-            echo "release=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          changed="$(git diff --name-only --no-renames "$BASE" HEAD)"
-          has() { if grep -qE "$1" <<< "$changed"; then echo true; else echo false; fi; }
-          echo "docs=$(has '^(docs/|skills/|scripts/docs-checks/|scripts/check-skill-mcp-tools|scripts/docs-agent-rules|\.agents/skills/lemma-(writing-guidelines|changelog)/|AGENTS\.md$|\.github/workflows/docs\.yml)')" >> "$GITHUB_OUTPUT"
-          echo "skills=$(has '^(skills/|scripts/docs-checks/|scripts/check-skill-mcp-tools|\.github/workflows/docs\.yml)')" >> "$GITHUB_OUTPUT"
-          if grep -vE '^docs/\.mintlify/' <<< "$changed" | grep -qE '^(docs/|packages/(ts|py|go)/tracing/)'; then
-            echo "release=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "release=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - uses: actions/setup-node@v4
-        if: steps.scope.outputs.docs == 'true' || steps.scope.outputs.release == 'true'
-        with:
-          node-version: 24
+        run: node scripts/docs-checks/scope.mjs
 
       - name: Test the checks
         if: steps.scope.outputs.docs == 'true'
@@ -100,30 +86,19 @@ jobs:
         run: curl -fsS --max-time 60 https://api.uselemma.ai/openapi.json -o "$RUNNER_TEMP/openapi.json" || echo "::warning::Couldn't download the API description."
 
       # The PR's number and commits come in through env, never into the script
-      # text; the release check reads the PR's description and labels from the
-      # API itself, so a "Re-run jobs" sees the current ones.
+      # text. run.mjs leaves out what the scope doesn't cover and compares the
+      # release check against origin/main's tip. The release check reads the
+      # PR's description and labels from the API itself, so a "Re-run jobs"
+      # sees the current ones.
       - name: Validate pages, links, skill citations and releases
         if: ${{ !cancelled() && (steps.scope.outputs.docs == 'true' || steps.scope.outputs.release == 'true') }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          DOCS: ${{ steps.scope.outputs.docs }}
-          SKILLS: ${{ steps.scope.outputs.skills }}
-          RELEASE: ${{ steps.scope.outputs.release }}
+          SCOPE: ${{ steps.scope.outputs.scope }}
           PR: ${{ github.event.pull_request.number }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          args=(--schema "$RUNNER_TEMP/openapi.json" --out "$RUNNER_TEMP/docs-checks.json")
-          if [ "$DOCS" != "true" ]; then
-            args+=(--skip mint-validate --skip mint-broken-links --skip skill-mcp-tools)
-          elif [ "$SKILLS" != "true" ]; then
-            args+=(--skip skill-mcp-tools)
-          fi
-          if [ "$RELEASE" = "true" ]; then
-            main="$(git rev-parse origin/main)"
-            args+=(--pr "$PR" --base "$BASE" --head "$HEAD_SHA" --main "$main")
-          fi
-          node scripts/docs-checks/run.mjs "${args[@]}"
+        run: node scripts/docs-checks/run.mjs --schema "$RUNNER_TEMP/openapi.json" --out "$RUNNER_TEMP/docs-checks.json" --scope "$SCOPE"
 
       - uses: actions/upload-artifact@v4
         if: ${{ always() && (steps.scope.outputs.docs == 'true' || steps.scope.outputs.release == 'true') }}

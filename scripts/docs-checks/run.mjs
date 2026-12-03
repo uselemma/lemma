@@ -2,6 +2,8 @@
 // Runs every docs safety check and exits 0 only when all of them passed.
 // Usage: node scripts/docs-checks/run.mjs --schema <saved openapi.json> [--skip <check>]... [--out <report.json>] [--repo <root>]
 //          [--pr <number> --base <sha> --head <sha> [--main <sha>]]   (adds the release checks)
+//          [--scope docs,skills,release]   (scope.mjs's answer; the release arguments then default to PR, BASE, HEAD_SHA and
+//                                           MAIN from the environment, and --main to origin/main)
 
 import { appendFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
@@ -64,6 +66,32 @@ export function releaseChecks({ pr, base, head, main = base, repoRoot, client, e
       return { skipped: `couldn't check: ${reason}`, warnings: [{ message: `release-bump couldn't check: ${reason}` }] };
     }),
   ];
+}
+
+const SCOPES = ["docs", "skills", "release"];
+
+/** Parses --scope's comma-separated list (docs, skills, release); an unknown name is a typo. */
+export function parseScope(text) {
+  const names = text.split(",").map((n) => n.trim()).filter(Boolean);
+  const unknown = names.filter((n) => !SCOPES.includes(n));
+  if (unknown.length) throw new Error(`unknown scope(s): ${unknown.join(", ")}`);
+  return Object.fromEntries(SCOPES.map((n) => [n, names.includes(n)]));
+}
+
+/**
+ * The checks to skip and the release checks' arguments. Without docs, the mint and skill checks are left out; with docs
+ * but not skills, the skill check. The release checks run only when in scope, from the flags or else PR, BASE, HEAD_SHA
+ * and MAIN in `env`. Without a scope (null), the flags are used as given.
+ */
+export function scopePlan(scope, { skip = [], pr, base, head, main, env = {} } = {}) {
+  if (!scope) return { skip, release: { pr, base, head, main } };
+  const out = !scope.docs ? ["mint-validate", "mint-broken-links", "skill-mcp-tools"] : !scope.skills ? ["skill-mcp-tools"] : [];
+  const skipped = [...new Set([...skip, ...out])];
+  if (!scope.release) return { skip: skipped, release: {} };
+  const or = (flag, name) => flag ?? (env[name] || undefined);
+  const release = { pr: or(pr, "PR"), base: or(base, "BASE"), head: or(head, "HEAD_SHA"), main: or(main, "MAIN") };
+  if (!release.pr || !release.base || !release.head) throw new Error("the release scope needs PR, BASE and HEAD_SHA (or --pr, --base and --head)");
+  return { skip: skipped, release };
 }
 
 /** Runs checks at the same time, keeping their order; a throw or a hang past `timeoutMs` becomes not_run; a `{ skipped }` answer is kept as a skip. */
@@ -129,12 +157,20 @@ export const exitCode = (results, skipped = []) =>
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { values } = parseArgs({ options: {
     repo: { type: "string" }, schema: { type: "string" }, out: { type: "string" }, skip: { type: "string", multiple: true, default: [] },
-    pr: { type: "string" }, base: { type: "string" }, head: { type: "string" }, main: { type: "string" },
+    pr: { type: "string" }, base: { type: "string" }, head: { type: "string" }, main: { type: "string" }, scope: { type: "string" },
   } });
   const repo = values.repo ? resolve(values.repo) : fileURLToPath(new URL("../..", import.meta.url));
   const docsDir = join(repo, "docs");
   const head = await exec("git", ["rev-parse", "HEAD"], { cwd: repo });
   const startedAt = new Date().toISOString();
+  const scope = values.scope === undefined ? null : parseScope(values.scope);
+  const { skip, release } = scopePlan(scope, { ...values, env: process.env });
+  // The release check compares against main's current tip, not the PR's base.
+  if (scope?.release && !release.main) {
+    const tip = await exec("git", ["rev-parse", "--verify", "origin/main"], { cwd: repo, timeoutMs: GIT_TIMEOUT_MS });
+    if (tip.code !== 0) throw new Error(`git rev-parse origin/main failed: ${(tip.error || tip.stderr || "timed out").trim()}`);
+    release.main = tip.stdout.trim();
+  }
 
   // Mint fails with missing pages and broken links when it can't fetch the API
   // description; that's an outage, not a docs problem, so the mint checks
@@ -144,12 +180,12 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     named("mint-validate", () => runMintValidate({ docsDir, exec })),
     named("mint-broken-links", () => runMintBrokenLinks({ docsDir, exec })),
     named("skill-mcp-tools", () => runSkillCheck({ repoRoot: repo, schemaPath: values.schema && resolve(values.schema) })),
-    ...releaseChecks({ pr: values.pr, base: values.base, head: values.head, main: values.main ?? values.base, repoRoot: repo }),
-  ], values.skip, () => unreachableApiDescription({ docsDir }));
+    ...releaseChecks({ ...release, main: release.main ?? release.base, repoRoot: repo }),
+  ], skip, () => unreachableApiDescription({ docsDir }));
   // The mint checks run at the same time; install the CLI once first so two
   // npx installs don't race. A failed install shows up in the checks.
   if (!apiDown && checks.some((c) => c.checkName.startsWith("mint-"))) await exec("npx", ["-y", "-p", MINT, "true"], { cwd: docsDir, timeoutMs: 5 * 60_000 });
-  const { results, skipped } = partition(await runAll(checks), values.skip);
+  const { results, skipped } = partition(await runAll(checks), skip);
 
   const report = { repo, sha: head.stdout.trim() || null, mint: MINT, startedAt, skipped, results };
   for (const s of skipped) console.log(`skipped  ${s.check.padEnd(18)} ${s.reason}`);
