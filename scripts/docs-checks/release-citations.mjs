@@ -1,4 +1,6 @@
 const LINK = /https?:\/\/(?:www\.)?github\.com\/([^/\s)]+)\/([^/\s)]+)\/pull\/(\d+)/gi;
+// A Markdown link whose URL is a PR link: the URL alone decides, so its text (often "#N") is dropped.
+const PR_LINK = /\[[^\]\n]*\]\(\s*(https?:\/\/(?:www\.)?github\.com\/[^/\s)]+\/[^/\s)]+\/pull\/\d+)[^)]*\)/gi;
 const REF = /https?:\/\/(?:www\.)?github\.com\/[^/\s)]+\/[^/\s)]+\/pull\/\d+|(?<![\w/&])#(\d+)\b/gi;
 
 /** Read PR numbers cited on lines starting "Based on" (code and other repos excluded). */
@@ -9,7 +11,7 @@ export function parseCitations(body, selfNumber) {
   const text = String(body).replace(/^[ \t]*(```|~~~)[\s\S]*?(?:^[ \t]*\1.*$|(?![\s\S]))/gm, "").replace(/`[^`\n]*`/g, "");
   for (const line of text.split(/\r?\n/)) {
     if (!/^\s*based on\b/i.test(line)) continue;
-    for (const m of line.matchAll(REF)) {
+    for (const m of line.replace(PR_LINK, "$1").matchAll(REF)) {
       let n;
       if (m[1]) n = Number(m[1]);
       else {

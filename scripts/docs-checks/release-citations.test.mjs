@@ -19,3 +19,9 @@ test("accepts http, www and mixed-case variants of this repository", () => {
   const body = "Based on http://www.github.com/UseLemma/Lemma/pull/12 and https://GitHub.com/uselemma/lemma/pull/13";
   assert.deepEqual(parseCitations(body, 1).cited, [12, 13]);
 });
+test("a Markdown link to a PR is decided by its URL, not its #N text", () => {
+  const body = "Based on [#12](https://github.com/uselemma/platform/pull/12), [#13](https://github.com/uselemma/lemma/pull/14) and [see](https://github.com/uselemma/lemma/pull/15)";
+  const r = parseCitations(body, 1);
+  assert.deepEqual(r.cited, [14, 15]);
+  assert.deepEqual(r.ignored, ["https://github.com/uselemma/platform/pull/12 (another repository)"]);
+});
