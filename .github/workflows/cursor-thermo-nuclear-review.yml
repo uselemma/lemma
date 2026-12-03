@@ -1,7 +1,10 @@
 name: Cursor Thermo-Nuclear Review
 
+# pull_request, not pull_request_target: GitHub blocks pull_request_target on
+# public repositories by default. Runs from forks get no secrets, so forks are
+# skipped instead of failing.
 on:
-  pull_request_target:
+  pull_request:
     types: [opened, reopened, synchronize, ready_for_review]
 
 permissions: {}
@@ -17,7 +20,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/cursor-cloud-thermo-nuclear-pr-review.yml
     with:
-      review_forks: true
+      review_forks: false
     secrets:
       cursor_api_key: ${{ secrets.CURSOR_API_KEY }}
       publisher_client_id: ${{ secrets.CODE_REVIEW_PUBLISHER_CLIENT_ID }}
