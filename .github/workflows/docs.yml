@@ -39,16 +39,14 @@ permissions:
   contents: read
 
 jobs:
-  # A publish's workflow_run has no PR to check, and a Go tag only reruns PRs.
+  # Pages, links, skill citations and the agent rules. This is the job to make
+  # required: it needs only the checkout, plus the API description when skills
+  # change. A publish's workflow_run has no PR to check, and a Go tag only
+  # reruns PRs.
   checks:
     if: ${{ github.event_name != 'workflow_run' && !startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    # The release check reads the PR, its files and its label events.
-    permissions:
-      contents: read
-      pull-requests: read
-      issues: read
     steps:
       - uses: actions/checkout@v4
         with:
@@ -58,14 +56,10 @@ jobs:
         with:
           node-version: 24
 
-      # On main, scheduled and manual runs everything is checked except the
-      # release check, which is about a PR's description and diff. On a pull
+      # On main, scheduled and manual runs everything is checked. On a pull
       # request, scope.mjs reads what the PR's head changed since it branched
-      # off its base (the merge-base, as the checks do): the skill check runs
-      # only when skills or their check changed, so a production outage doesn't
-      # fail a docs-only change, and the release check runs when the PR changes
-      # docs pages or SDK source. It outputs the merge-base and a list of the
-      # changed files, which the release checks reuse.
+      # off its base: the skill check runs only when skills or their check
+      # changed, so a production outage doesn't fail a docs-only change.
       - name: Decide what to check
         id: scope
         env:
@@ -87,28 +81,70 @@ jobs:
         if: ${{ !cancelled() && steps.scope.outputs.skills == 'true' }}
         run: curl -fsS --max-time 60 https://api.uselemma.ai/openapi.json -o "$RUNNER_TEMP/openapi.json" || echo "::warning::Couldn't download the API description."
 
+      # The release checks run in the release job, so this job's result
+      # doesn't depend on GitHub's API, the registries or a PR's citations.
+      - name: Validate pages, links and skill citations
+        if: ${{ !cancelled() && steps.scope.outputs.docs == 'true' }}
+        env:
+          SCOPE: ${{ steps.scope.outputs.skills == 'true' && 'docs,skills' || 'docs' }}
+        run: node scripts/docs-checks/run.mjs --schema "$RUNNER_TEMP/openapi.json" --out "$RUNNER_TEMP/docs-checks.json" --scope "$SCOPE"
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.scope.outputs.docs == 'true' }}
+        with:
+          name: docs-checks
+          path: ${{ runner.temp }}/docs-checks.json
+          if-no-files-found: ignore
+
+  # The release checks: whether the code PRs a docs PR cites are in a published
+  # SDK release, and a warning when a PR changes SDK source and docs without a
+  # release. Kept out of the checks job so it can stay advisory: it reads
+  # GitHub's API and the registries, so an outage there doesn't block merges.
+  release:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    # It reads the PR, its files and its label events.
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Decide what to check
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/docs-checks/scope.mjs
+
       # The PR's number and commits come in through env, never into the script
-      # text. run.mjs leaves out what the scope doesn't cover and compares the
-      # release check against origin/main's tip. The release check reads the
-      # PR's description and labels from the API itself, so a "Re-run jobs"
-      # sees the current ones.
-      - name: Validate pages, links, skill citations and releases
-        if: ${{ !cancelled() && (steps.scope.outputs.docs == 'true' || steps.scope.outputs.release == 'true') }}
+      # text. run.mjs compares against origin/main's tip and reads the PR's
+      # description and labels from the API itself, so a "Re-run jobs" sees
+      # the current ones.
+      - name: Check docs cite released SDK code
+        if: ${{ steps.scope.outputs.release == 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          SCOPE: ${{ steps.scope.outputs.scope }}
           PR: ${{ github.event.pull_request.number }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           MERGE_BASE: ${{ steps.scope.outputs.merge_base }}
           CHANGED_FILES: ${{ steps.scope.outputs.changed_files }}
-        run: node scripts/docs-checks/run.mjs --schema "$RUNNER_TEMP/openapi.json" --out "$RUNNER_TEMP/docs-checks.json" --scope "$SCOPE"
+        run: node scripts/docs-checks/run.mjs --out "$RUNNER_TEMP/release-checks.json" --scope release
 
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && (steps.scope.outputs.docs == 'true' || steps.scope.outputs.release == 'true') }}
+        if: ${{ always() && steps.scope.outputs.release == 'true' }}
         with:
-          name: docs-checks
-          path: ${{ runner.temp }}/docs-checks.json
+          name: release-checks
+          path: ${{ runner.temp }}/release-checks.json
           if-no-files-found: ignore
 
   # A PR's release check goes stale when an SDK releases after it ran. After
