@@ -1,0 +1,38 @@
+import { exec } from "./exec.mjs";
+import { readVersion } from "./release-sdks.mjs";
+
+const GIT_TIMEOUT_MS = 30_000;
+
+/** Finds the commit on `base` that a published SDK version was released from. */
+export async function releaseCommit({ sdk, published, base, repoRoot, now = Date.now() }) {
+  if (sdk.registry === "go-tag") {
+    return published.commit ? { commit: published.commit } : { notRun: `${sdk.name} ${published.version} has no tag commit to check.` };
+  }
+  const git = (args) => exec("git", args, { cwd: repoRoot, timeoutMs: GIT_TIMEOUT_MS });
+  const fail = (what, r) => ({ notRun: `git ${what} failed: ${(r.error || r.stderr || "timed out").trim()}` });
+
+  const log = await git(["log", "--reverse", "--format=%H %ct", base, "--", sdk.versionFile]);
+  if (log.code !== 0) return fail("log", log);
+
+  const entries = [];
+  for (const line of log.stdout.split("\n").filter(Boolean)) {
+    const [sha, ct] = line.split(" ");
+    const show = await git(["show", `${sha}:${sdk.versionFile}`]);
+    if (show.code !== 0) return fail("show", show);
+    let version;
+    try { version = readVersion(sdk, show.stdout); } catch (error) { return { notRun: error.message }; }
+    entries.push({ sha, version, time: Number(ct) * 1000 });
+  }
+
+  const at = entries.findIndex((e) => e.version === published.version);
+  if (at === -1) {
+    return { notRun: `${sdk.name} ${published.version} is on the registry but no commit on ${base} has that version` };
+  }
+  const result = { commit: entries[at].sha };
+  const latest = entries[entries.length - 1].version;
+  if (latest !== published.version) {
+    const first = entries.slice(at + 1).find((e) => e.version === latest);
+    if (first) result.newer = { version: latest, commit: first.sha, time: first.time };
+  }
+  return result;
+}

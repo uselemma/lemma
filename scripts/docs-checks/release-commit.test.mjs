@@ -1,0 +1,80 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { execFileSync } from "node:child_process";
+import { SDKS } from "./release-sdks.mjs";
+import { releaseCommit } from "./release-commit.mjs";
+
+const ts = SDKS.find((s) => s.id === "ts");
+const go = SDKS.find((s) => s.id === "go");
+
+function git(cwd, args, date) {
+  return execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
+    cwd, encoding: "utf8",
+    env: { ...process.env, ...(date ? { GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date } : {}) },
+  }).trim();
+}
+
+function commit(dir, files, msg, date) {
+  for (const [path, text] of Object.entries(files)) {
+    mkdirSync(join(dir, path, ".."), { recursive: true });
+    writeFileSync(join(dir, path), text);
+  }
+  git(dir, ["add", "-A"]);
+  git(dir, ["commit", "-m", msg], date);
+  return git(dir, ["rev-parse", "HEAD"]);
+}
+
+const pkg = (v) => JSON.stringify({ name: "@uselemma/tracing", version: v });
+
+function makeRepo() {
+  const dir = mkdtempSync(join(tmpdir(), "release-commit-"));
+  git(dir, ["init", "-q", "-b", "main"]);
+  const c1 = commit(dir, { [ts.versionFile]: pkg("7.15.0") }, "v7.15.0", "2026-01-01T00:00:00Z");
+  commit(dir, { "packages/ts/tracing/src/a.ts": "a" }, "src", "2026-01-02T00:00:00Z");
+  const c2 = commit(dir, { [ts.versionFile]: pkg("7.16.0") }, "v7.16.0", "2026-01-03T00:00:00Z");
+  commit(dir, { "packages/ts/tracing/src/b.ts": "b" }, "src2", "2026-01-04T00:00:00Z");
+  return { dir, c1, c2 };
+}
+
+test("published version at head returns its commit, no newer", async () => {
+  const { dir, c2 } = makeRepo();
+  const r = await releaseCommit({ sdk: ts, published: { version: "7.16.0" }, base: "main", repoRoot: dir });
+  assert.deepEqual(r, { commit: c2 });
+});
+
+test("older published version reports the newer one", async () => {
+  const { dir, c1, c2 } = makeRepo();
+  const r = await releaseCommit({ sdk: ts, published: { version: "7.15.0" }, base: "main", repoRoot: dir });
+  assert.equal(r.commit, c1);
+  assert.deepEqual(r.newer, { version: "7.16.0", commit: c2, time: Date.parse("2026-01-03T00:00:00Z") });
+});
+
+test("version never on base is not_run", async () => {
+  const { dir } = makeRepo();
+  const r = await releaseCommit({ sdk: ts, published: { version: "7.17.0" }, base: "main", repoRoot: dir });
+  assert.match(r.notRun, /no commit on main/);
+  assert.match(r.notRun, /@uselemma\/tracing 7\.17\.0/);
+});
+
+test("go returns the tag commit without git", async () => {
+  const r = await releaseCommit({ sdk: go, published: { version: "1.0.0", commit: "abc" }, base: "main", repoRoot: "/nonexistent" });
+  assert.deepEqual(r, { commit: "abc" });
+  const m = await releaseCommit({ sdk: go, published: { version: "1.0.0" }, base: "main", repoRoot: "/nonexistent" });
+  assert.ok(m.notRun);
+});
+
+test("unparseable version file names the file", async () => {
+  const { dir } = makeRepo();
+  commit(dir, { [ts.versionFile]: "not json" }, "break", "2026-01-05T00:00:00Z");
+  const r = await releaseCommit({ sdk: ts, published: { version: "7.15.0" }, base: "main", repoRoot: dir });
+  assert.match(r.notRun, /packages\/ts\/tracing\/package\.json/);
+});
+
+test("git failure is not_run", async () => {
+  const { dir } = makeRepo();
+  const r = await releaseCommit({ sdk: ts, published: { version: "7.15.0" }, base: "no-such-branch", repoRoot: dir });
+  assert.ok(r.notRun);
+});
