@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { rerunDocsPrs } from "./rerun-docs-prs.mjs";
+import { rerunDocsPrs, waitForRegistries } from "./rerun-docs-prs.mjs";
+import { Unavailable } from "./release-client.mjs";
 
 const API = "https://api.github.com/repos/uselemma/lemma";
 const json = (body, init = {}) => new Response(JSON.stringify(body), { status: 200, ...init });
@@ -130,4 +131,84 @@ test("ignores a head SHA that isn't a hex commit id", async () => {
   });
   assert.equal(ok, false);
   assert.ok(!seen.some((s) => s.key.includes("/actions/")));
+});
+
+/** A fake clock whose sleep advances it; `sleeps` records each wait. */
+function fakeTime() {
+  let t = 0;
+  const sleeps = [];
+  return { sleeps, clock: () => t, sleep: async (ms) => { sleeps.push(ms); t += ms; } };
+}
+/** A client whose registries serve each SDK's versions in turn, the last one forever. */
+function registries(served, calls = []) {
+  return {
+    calls,
+    async published(sdk) {
+      calls.push(["published", sdk.id]);
+      const queue = served[sdk.id];
+      const next = queue.length > 1 ? queue.shift() : queue[0];
+      if (next instanceof Error) throw next;
+      return { version: next };
+    },
+  };
+}
+const local = { ts: "2.0.0", py: "3.0.0", go: "9.9.9" };
+const localVersion = (sdk) => local[sdk.id];
+
+test("waits, backing off from 10s to 60s, until each npm and PyPI SDK serves the default branch's version", async () => {
+  const time = fakeTime();
+  const lines = [];
+  const client = registries({ ts: ["1.0.0", "1.0.0", "1.0.0", "1.0.0", "1.0.0", "2.0.0"], py: ["3.0.0"] });
+  await waitForRegistries({ client, localVersion, ...time, log: (l) => lines.push(l) });
+  assert.deepEqual(time.sleeps, [10_000, 20_000, 40_000, 60_000, 60_000]);
+  assert.ok(!client.calls.some(([, id]) => id === "go"), "Go isn't on a registry");
+  assert.ok(!lines.some((l) => l.startsWith("::warning::")));
+});
+
+test("after 15 minutes it warns naming the SDK and both versions, and goes on", async () => {
+  const time = fakeTime();
+  const lines = [];
+  const client = registries({ ts: ["2.0.0"], py: ["2.9.0"] });
+  await waitForRegistries({ client, localVersion, ...time, log: (l) => lines.push(l) });
+  assert.ok(time.clock() <= 15 * 60_000 && time.clock() >= 15 * 60_000 - 60_000, `waited ${time.clock()} ms`);
+  assert.ok(time.sleeps.every((ms) => ms <= 60_000));
+  assert.deepEqual(lines.filter((l) => l.startsWith("::warning::")), [
+    "::warning::PyPI still serves uselemma-tracing 2.9.0, not 3.0.0 from the default branch, after 15 minutes; rerunning anyway.",
+  ]);
+});
+
+test("a registry outage while waiting counts as not yet published", async () => {
+  const time = fakeTime();
+  const lines = [];
+  const client = registries({ ts: [new Unavailable("npm is down"), "2.0.0"], py: ["3.0.0"] });
+  await waitForRegistries({ client, localVersion, ...time, log: (l) => lines.push(l) });
+  assert.deepEqual(time.sleeps, [10_000]);
+
+  const down = fakeTime();
+  await waitForRegistries({ client: registries({ ts: [new Unavailable("npm is down")], py: ["3.0.0"] }), localVersion, ...down, log: (l) => lines.push(l) });
+  assert.ok(lines.includes("::warning::npm still serves @uselemma/tracing nothing (npm is down), not 2.0.0 from the default branch, after 15 minutes; rerunning anyway."), lines.join("\n"));
+});
+
+test("an unreadable version file on the default branch warns and isn't waited for", async () => {
+  const time = fakeTime();
+  const lines = [];
+  const client = registries({ ts: ["2.0.0"], py: ["3.0.0"] });
+  await waitForRegistries({ client, localVersion: (sdk) => { if (sdk.id === "py") throw new Error("Could not find the version in pyproject.toml."); return "2.0.0"; }, ...time, log: (l) => lines.push(l) });
+  assert.ok(!client.calls.some(([, id]) => id === "py"));
+  assert.ok(lines.some((l) => l.startsWith("::warning::") && /pyproject\.toml/.test(l)));
+});
+
+test("rerunDocsPrs waits for the registries before rerunning, and not for a Go tag", async () => {
+  const order = [];
+  const client = {
+    ...registries({ ts: ["2.0.0"], py: ["3.0.0"] }),
+    async published(sdk) { order.push(`published ${sdk.id}`); return { version: local[sdk.id] }; },
+    async listOpenPulls() { order.push("list"); return []; },
+  };
+  const time = fakeTime();
+  await rerunDocsPrs({ token: "t", repo: "uselemma/lemma", client, wait: true, localVersion, ...time, log: () => {} });
+  assert.deepEqual(order, ["published ts", "published py", "list"]);
+  order.length = 0;
+  await rerunDocsPrs({ token: "t", repo: "uselemma/lemma", client, localVersion, ...time, log: () => {} });
+  assert.deepEqual(order, ["list"]);
 });

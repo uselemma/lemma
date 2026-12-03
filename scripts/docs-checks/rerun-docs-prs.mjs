@@ -1,23 +1,71 @@
 // Re-runs the Docs workflow on open PRs that change docs, after an SDK
 // release, so the release check sees the new release. Run by the Docs
-// workflow's `rerun` job on main; it reads only the API, never PR code.
+// workflow's `rerun` job on main; it reads only the API and the default
+// branch's version files, never PR code. After an npm or PyPI publish
+// (GITHUB_EVENT_NAME=workflow_run) it first waits for the registries to serve
+// the default branch's versions.
 //
 // GITHUB_TOKEN=... GITHUB_REPOSITORY=owner/repo node scripts/docs-checks/rerun-docs-prs.mjs
 
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { isDocs } from "./release-sdks.mjs";
+import { SDKS, isDocs, readVersion } from "./release-sdks.mjs";
 import { makeClient } from "./release-client.mjs";
 
 /** GitHub refuses to rerun a workflow run created more than 30 days ago. */
 const MAX_RERUN_AGE_MS = 30 * 86_400_000;
+const REGISTRY_NAMES = { npm: "npm", pypi: "PyPI" };
 
-/** Re-runs the latest completed Docs run of each open docs PR; `ok` is false when any request failed. */
-export async function rerunDocsPrs({ token, repo, fetchImpl = fetch, client, log = console.log, timeoutMs = 20_000, now = Date.now() }) {
+/**
+ * Waits until npm and PyPI serve each SDK's version in the default branch's checkout (`localVersion`), polling with
+ * backoff from `firstDelayMs` to `maxDelayMs`. A registry's cache can serve the old version for a few minutes after a
+ * publish, and a rerun before then would still see it. After `timeoutMs` it warns naming the SDK and goes on.
+ */
+export async function waitForRegistries({ client, localVersion, sleep = delay, clock = Date.now, log = console.log,
+  firstDelayMs = 10_000, maxDelayMs = 60_000, timeoutMs = 15 * 60_000 }) {
+  const deadline = clock() + timeoutMs;
+  await Promise.all(SDKS.filter((sdk) => sdk.registry in REGISTRY_NAMES).map(async (sdk) => {
+    const registry = REGISTRY_NAMES[sdk.registry];
+    let want;
+    try {
+      want = localVersion(sdk);
+    } catch (err) {
+      log(`::warning::Not waiting for ${registry} to serve ${sdk.name}: ${err.message}`);
+      return;
+    }
+    let served;
+    for (let wait = firstDelayMs; ; wait = Math.min(wait * 2, maxDelayMs)) {
+      try {
+        served = (await client.published(sdk)).version;
+      } catch (err) {
+        served = `nothing (${err.message})`;
+      }
+      if (served === want) {
+        log(`${registry} serves ${sdk.name} ${want}.`);
+        return;
+      }
+      const left = deadline - clock();
+      if (left <= 0) break;
+      await sleep(Math.min(wait, left));
+    }
+    log(`::warning::${registry} still serves ${sdk.name} ${served}, not ${want} from the default branch, after ${Math.round(timeoutMs / 60_000)} minutes; rerunning anyway.`);
+  }));
+}
+
+/**
+ * Re-runs the latest completed Docs run of each open docs PR; `ok` is false when any request failed. With `wait`, it
+ * first waits for the registries (see waitForRegistries); a Go tag needs no wait.
+ */
+export async function rerunDocsPrs({ token, repo, fetchImpl = fetch, client, log = console.log, timeoutMs = 20_000, now = Date.now(),
+  wait = false, localVersion, sleep, clock }) {
   if (!token || !repo) {
     log(`::error::${!token ? "GITHUB_TOKEN" : "GITHUB_REPOSITORY"} is not set.`);
     return { ok: false };
   }
   const github = client ?? makeClient({ token, repo, fetchImpl, timeoutMs });
+  if (wait) await waitForRegistries({ client: github, localVersion, sleep, clock, log });
 
   let prs;
   try {
@@ -57,6 +105,12 @@ export async function rerunDocsPrs({ token, repo, fetchImpl = fetch, client, log
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { ok } = await rerunDocsPrs({ token: process.env.GITHUB_TOKEN, repo: process.env.GITHUB_REPOSITORY });
+  const root = fileURLToPath(new URL("../..", import.meta.url));
+  const { ok } = await rerunDocsPrs({
+    token: process.env.GITHUB_TOKEN,
+    repo: process.env.GITHUB_REPOSITORY,
+    wait: process.env.GITHUB_EVENT_NAME === "workflow_run",
+    localVersion: (sdk) => readVersion(sdk, readFileSync(join(root, sdk.versionFile), "utf8")),
+  });
   process.exitCode = ok ? 0 : 1;
 }
