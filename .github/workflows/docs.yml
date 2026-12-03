@@ -15,6 +15,13 @@ on:
     # open docs PRs so their release check sees it.
     tags:
       - "packages/go/tracing/v*"
+  # npm and PyPI publish from these workflows; once one succeeds, the rerun
+  # job reruns open docs PRs so their release check sees the new version.
+  workflow_run:
+    workflows:
+      - "Publish uselemma-tracing (PyPI)"
+      - "Publish @uselemma/tracing (npm)"
+    types: [completed]
   # The MCP catalog changes in another repository, so a weekly run catches a
   # tool the platform retires after the skills last changed.
   schedule:
@@ -23,7 +30,7 @@ on:
 
 # Quick edits to a PR cancel its older run. Every other run gets its own
 # group: GitHub keeps one pending run per group, so a shared group could drop
-# a version bump's run, and with it the rerun job.
+# a publish's or a Go tag's run, and with it the rerun job.
 concurrency:
   group: docs-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -32,8 +39,9 @@ permissions:
   contents: read
 
 jobs:
+  # A publish's workflow_run has no PR to check, and a Go tag only reruns PRs.
   checks:
-    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+    if: ${{ github.event_name != 'workflow_run' && !startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     # The release check reads the PR, its files and its label events.
@@ -124,13 +132,15 @@ jobs:
           path: ${{ runner.temp }}/docs-checks.json
           if-no-files-found: ignore
 
-  # A PR's release check goes stale when an SDK releases after it ran. After a
-  # version field changes on main, or a Go tag is pushed, this reruns the
-  # latest Docs run of each open PR that changes docs. It is the only job that
-  # can rerun workflows, so it never runs on pull requests and checks out only
-  # the default branch, never PR code.
+  # A PR's release check goes stale when an SDK releases after it ran. After
+  # the npm or PyPI publish workflow succeeds, or a Go tag is pushed, this
+  # reruns the latest Docs run of each open PR that changes docs. It is the only
+  # job that can rerun workflows, so it never runs on pull requests and checks
+  # out only the default branch, never PR code.
   rerun:
-    if: github.event_name == 'push'
+    if: >-
+      (github.event_name == 'workflow_run' && github.event.workflow_run.conclusion == 'success') ||
+      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/packages/go/tracing/v'))
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -141,39 +151,18 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ github.event.repository.default_branch }}
-          fetch-depth: 0
           persist-credentials: false
 
-      - name: Decide whether an SDK released
-        id: decide
-        env:
-          REF: ${{ github.ref }}
-          BEFORE: ${{ github.event.before }}
-          AFTER: ${{ github.event.after }}
-        run: |
-          case "$REF" in
-            refs/tags/packages/go/tracing/v*) echo "rerun=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
-            refs/heads/main) ;;
-            *) echo "rerun=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
-          esac
-          if changed="$(git diff --name-only --no-renames "$BEFORE" "$AFTER")"; then
-            if grep -qxE 'packages/ts/tracing/package\.json|packages/py/tracing/pyproject\.toml|packages/go/tracing/version\.go' <<< "$changed"; then
-              echo "rerun=true" >> "$GITHUB_OUTPUT"
-            else
-              echo "rerun=false" >> "$GITHUB_OUTPUT"
-            fi
-          else
-            echo "::notice::Couldn't compare $BEFORE and $AFTER, so docs PRs are rerun anyway."
-            echo "rerun=true" >> "$GITHUB_OUTPUT"
-          fi
+      # The registries' caches can serve the old version for a few minutes
+      # after a publish; a rerun before then would still see it.
+      - name: Wait for registry caches
+        run: sleep 180
 
       - uses: actions/setup-node@v4
-        if: steps.decide.outputs.rerun == 'true'
         with:
           node-version: 24
 
       - name: Rerun open docs PRs
-        if: steps.decide.outputs.rerun == 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: node scripts/docs-checks/rerun-docs-prs.mjs

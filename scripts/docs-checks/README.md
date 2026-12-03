@@ -36,29 +36,30 @@ A docs PR lists the code PRs it documents on a line that starts with `Based on`,
 Based on #281 and https://github.com/uselemma/lemma/pull/290
 ```
 
-Only those lines count. Citations in code spans or fences, other repositories' PRs and the PR's own number are ignored. Mintlify's agent rules ([`docs-agent-rules.mjs`](../docs-agent-rules.mjs)) tell it to write this line.
+Only those lines count. Citations in code spans or fences, other repositories' PRs and the PR's own number are ignored. In a Markdown link to a PR, such as `[#12](https://github.com/uselemma/lemma/pull/12)`, only the URL counts, not the link text. Mintlify's agent rules ([`docs-agent-rules.mjs`](../docs-agent-rules.mjs)) tell it to write this line.
 
 ### `release-sources` (Part A)
 
-Runs only when the PR changes docs pages. For each cited PR that changed an SDK's shipped source, it checks the merge commit against the published release: npm and PyPI's latest version, or the newest `packages/go/tracing/v*` tag for Go. A PR that bumps the version itself counts as the release.
+Runs only when the PR changes docs pages. On every such PR it reads the PR's own description from the GitHub API, so an API outage makes it `not_run` there; the cited PRs and the registries are looked up only when there are citations. The PR's own change is measured from where it branched off `main` (`git merge-base`), so what `main` changed since then isn't counted as the PR's. For each cited PR that changed an SDK's shipped source, it checks the merge commit against the published release: npm and PyPI's latest version, or the newest `packages/go/tracing/v*` tag for Go. A PR that bumps the version itself counts as the release.
 
-- **Fails** when a cited SDK PR isn't merged or no published release contains it, or when Mintlify's app edits a page naming an SDK package and cites nothing.
+- **Fails** when a cited SDK PR isn't merged or no published release contains it, or when Mintlify's app edits a page naming an SDK package and cites no PR that changed SDK source.
 - **Warns** when a later commit changed the same files after the cited PR, or when a person's PR edits an SDK page and cites nothing.
 - **Not run** when a registry, a tag lookup or the API fails, or when a publish is still in progress for a newer version; rerun the job later.
 - Left out, listed as skipped, when the PR changes no docs pages, cites no code PR, or cites none that changed SDK source.
+- The job summary lists the citations it didn't check and why: not a PR, this PR, another repository, or no SDK source changed.
 
 The message names the SDK, the version, the PR and what to do: wait for the publish, bump the version, or push the Go tag.
 
 ### `release-bump` (Part C)
 
-Warns, and never fails, when a PR changes an SDK's source and docs pages together. For npm and PyPI it warns when the version field didn't change; for Go it always warns, since Go publishes only when a maintainer pushes the `packages/go/tracing/v<Version>` tag. It needs no network, and when git can't answer it warns instead of failing.
+Warns, and never fails, when a PR changes an SDK's source and docs pages together, measured from where it branched off `main` like Part A. For npm and PyPI it warns when the version field didn't change; for Go it always warns, since Go publishes only when a maintainer pushes the `packages/go/tracing/v<Version>` tag. It needs no network, and when git can't answer it warns instead of failing.
 
 ### The `release-check: skip` label
 
-The label turns Part A's failures into warnings, and the summary says the label waived them. It counts only when the latest time it was added was by a person, not a bot, so Mintlify's app can't waive its own PR. Whoever adds it leaves the reason in a PR comment. Adding or removing it reruns the workflow.
+The label turns Part A's failures into warnings, and the summary says the label waived them. It counts only while it's on the PR and the latest time it was added was by a person, not a bot, so Mintlify's app can't waive its own PR. Removing it removes the waiver. Whoever adds it leaves the reason in a PR comment. Adding or removing it reruns the workflow.
 
 ### Rerun on release
 
-A PR's result goes stale when an SDK releases after the check ran. The workflow's `rerun` job runs on pushes to `main` that change a version field (`packages/ts/tracing/package.json`, `packages/py/tracing/pyproject.toml`, `packages/go/tracing/version.go`) and on new `packages/go/tracing/v*` tags. [`rerun-docs-prs.mjs`](rerun-docs-prs.mjs) finds the open PRs that change docs pages and reruns the latest completed Docs run for each PR's head commit. It's the only job that can rerun workflows (`actions: write`): it never runs on pull requests and checks out only the default branch, never PR code.
+A PR's result goes stale when an SDK releases after the check ran. The workflow's `rerun` job runs when the "Publish uselemma-tracing (PyPI)" or "Publish @uselemma/tracing (npm)" workflow completes successfully, and on new `packages/go/tracing/v*` tags. It waits 3 minutes for the registries' caches to serve the new version, then [`rerun-docs-prs.mjs`](rerun-docs-prs.mjs) finds the open PRs that change docs pages and reruns the latest completed Docs run for each PR's head commit. It's the only job that can rerun workflows (`actions: write`): it never runs on pull requests and checks out only the default branch, never PR code. The `checks` job doesn't run on those events, since they have no PR to check.
 
 It skips a PR whose last Docs run is over 30 days old, since GitHub won't rerun it (push to the PR instead), and posts a notice for a run still in progress, which may have started before the release; rerun that one by hand.
