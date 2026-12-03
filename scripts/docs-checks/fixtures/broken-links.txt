@@ -1,0 +1,6 @@
+found 1 broken links in 1 files
+
+changelog/docs.mdx
+ ⎿  /tracing/troubleshooting/common-issues#cloudflare-workers-drop-every-trace-w
+ith-illegal-invocation
+

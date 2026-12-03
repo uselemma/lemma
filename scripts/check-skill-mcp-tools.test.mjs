@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { after, describe, it } from "node:test";
 
 import {
+  checkCatalog,
   checkSkills,
   fetchOpenApi,
   OPENAPI_URL,
@@ -527,5 +528,22 @@ describe("the check", () => {
     assert.deepEqual(lines, [
       `::warning::Skipped the skill tool and route check: ${OPENAPI_URL} could not be read (fetch failed).`,
     ]);
+  });
+
+  it("returns a structured result: the operation count and each problem, or why it skipped", async () => {
+    const root = await repoWith("Use `transition_issues`.");
+    const checked = await checkCatalog({ document: OPENAPI, root });
+    assert.equal(checked.skipped, undefined);
+    assert.equal(checked.operations, operationsFrom(OPENAPI).operations.size);
+    assert.deepEqual(checked.problems, [
+      {
+        path: "skills/lemma-x/references/a.md",
+        line: 1,
+        message: `\`transition_issues\` is not an operation in ${OPENAPI_URL}`,
+      },
+    ]);
+    assert.deepEqual(await checkCatalog({ document: {}, root }), {
+      skipped: "the document has no `paths`",
+    });
   });
 });

@@ -473,6 +473,28 @@ export async function fetchOpenApi(url, fetchImpl = fetch) {
 }
 
 /**
+ * Checks every Markdown file under `root`/skills against `document`.
+ * Returns `{ skipped }` with the reason when the document can't serve as the
+ * catalog, otherwise `{ operations, problems, warnings }`: the catalog's
+ * operation count, each citation that doesn't match, and verb-list warnings.
+ */
+export async function checkCatalog({ document, root }) {
+  let catalog;
+  try {
+    catalog = operationsFrom(document);
+  } catch (error) {
+    if (!(error instanceof UnusableDocument)) throw error;
+    return { skipped: error.message };
+  }
+  const files = await markdownFiles(join(root, "skills"), root);
+  return {
+    operations: catalog.operations.size,
+    problems: checkSkills(files, catalog),
+    warnings: unlistedVerbWarnings(catalog),
+  };
+}
+
+/**
  * Checks every Markdown file under `root`/skills against the document `load`
  * returns, printing each problem with `log`, and returns the exit code: 0
  * when every citation matches or the document can't be read, 1 otherwise.
@@ -486,25 +508,18 @@ export async function runCheck({ load, root, log }) {
   };
   const loaded = await load();
   if (loaded.error) return skip(loaded.error);
-  let catalog;
-  try {
-    catalog = operationsFrom(loaded.document);
-  } catch (error) {
-    if (!(error instanceof UnusableDocument)) throw error;
-    return skip(error.message);
-  }
-  unlistedVerbWarnings(catalog).forEach(log);
-  const files = await markdownFiles(join(root, "skills"), root);
-  const problems = checkSkills(files, catalog);
-  for (const { path, line, message } of problems) {
+  const checked = await checkCatalog({ document: loaded.document, root });
+  if (checked.skipped) return skip(checked.skipped);
+  checked.warnings.forEach(log);
+  for (const { path, line, message } of checked.problems) {
     log(`::error file=${path},line=${line}::${message}`);
   }
-  if (problems.length > 0) {
-    log(`${problems.length} skill citation(s) don't match ${OPENAPI_URL}.`);
+  if (checked.problems.length > 0) {
+    log(`${checked.problems.length} skill citation(s) don't match ${OPENAPI_URL}.`);
     return 1;
   }
   log(
-    `Every MCP tool and REST route the skills name is one of the ${catalog.operations.size} operations in ${OPENAPI_URL}.`,
+    `Every MCP tool and REST route the skills name is one of the ${checked.operations} operations in ${OPENAPI_URL}.`,
   );
   return 0;
 }
