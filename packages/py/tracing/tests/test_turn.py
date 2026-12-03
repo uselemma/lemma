@@ -6,27 +6,16 @@ from datetime import datetime, timezone
 
 import pytest
 
-from contract_validator import assert_calls_conform
+from helpers import PROJECT_ID, use_v1_contract_tracking
 from uselemma_tracing import Lemma, attach_turn, assemble_turn, parse_turn_context_token, TraceHandle
 from uselemma_tracing.turn import apply_turn_journal
 
-PROJECT_ID = "10000000-0000-0000-0000-000000000001"
-_TRACKED_CALLS: list[list] = []
-
-
-@pytest.fixture(autouse=True)
-def _validate_emitted_v1_traces():
-    _TRACKED_CALLS.clear()
-    yield
-    tracked = list(_TRACKED_CALLS)
-    _TRACKED_CALLS.clear()
-    for calls in tracked:
-        assert_calls_conform(calls)
+_validate_emitted_v1_traces, _, _track_calls = use_v1_contract_tracking()
 
 
 def _host(calls, *statuses):
     """A host whose sends get ``statuses`` in order, then 201."""
-    _TRACKED_CALLS.append(calls)
+    _track_calls(calls)
     replies = itertools.chain(statuses, itertools.repeat(201))
 
     def transport(_url, _headers, body):
