@@ -169,7 +169,7 @@ func TestConformanceAllSevenSpanKinds(t *testing.T) {
 	}
 
 	rawBody := fake.sent()[0].body
-	validator.assertValidPayload(t, rawBody)
+	validator.assertValidBehavioralPayload(t, rawBody)
 
 	payload := fake.payload(t)
 	if payload.SchemaVersion != 1 {
@@ -266,7 +266,7 @@ func TestConformanceParallelToolCallsAndReplayedHistory(t *testing.T) {
 		Environment: "production",
 	})
 
-	gen1Ctx, gen1 := StartGeneration(ctx, SpanOptions{
+	_, gen1 := StartGeneration(ctx, SpanOptions{
 		Name:                 "chat gpt-4o",
 		Model:                "gpt-4o",
 		Provider:             "openai",
@@ -307,19 +307,23 @@ func TestConformanceParallelToolCallsAndReplayedHistory(t *testing.T) {
 	})
 
 	clock.advance(10 * time.Millisecond)
-	_, weatherTool := StartTool(gen1Ctx, SpanOptions{
+	toolsCtx, runTools := StartSpan(ctx, SpanOptions{
+		Name:  "run-tools",
+		Input: assistantCalls.ToolCalls,
+	})
+	_, weatherTool := StartTool(toolsCtx, SpanOptions{
 		Name:       "get_weather",
 		ToolName:   "get_weather",
 		ToolCallID: "  call_weather_1  ",
 		Input:      map[string]any{"city": "Paris"},
 	})
-	_, orderTool := StartTool(gen1Ctx, SpanOptions{
+	_, orderTool := StartTool(toolsCtx, SpanOptions{
 		Name:       "lookup_order",
 		ToolName:   "lookup_order",
 		ToolCallID: "call_order_1",
 		Input:      map[string]any{"orderId": "1843"},
 	})
-	_, blankIDTool := StartTool(gen1Ctx, SpanOptions{
+	_, blankIDTool := StartTool(toolsCtx, SpanOptions{
 		Name:       "audit_log",
 		ToolName:   "audit_log",
 		ToolCallID: "   ", // blank must be omitted
@@ -330,6 +334,7 @@ func TestConformanceParallelToolCallsAndReplayedHistory(t *testing.T) {
 	clock.advance(165 * time.Millisecond)
 	weatherTool.End(SpanEnd{Output: map[string]any{"temp": 18, "unit": "C"}, Status: StatusOK})
 	blankIDTool.End(SpanEnd{Output: "logged", Status: StatusOK})
+	runTools.End(SpanEnd{Status: StatusOK})
 
 	clock.advance(10 * time.Millisecond)
 	_, gen2 := StartGeneration(ctx, SpanOptions{
@@ -375,21 +380,46 @@ func TestConformanceParallelToolCallsAndReplayedHistory(t *testing.T) {
 	}
 
 	rawBody := fake.sent()[0].body
-	validator.assertValidPayload(t, rawBody)
+	validator.assertValidBehavioralPayload(t, rawBody)
 
 	payload := fake.payload(t)
-	if w := payload.span(t, "get_weather"); w.ToolCallID != "call_weather_1" {
+	gen1Span := payload.span(t, "chat gpt-4o")
+	runToolsSpan := payload.span(t, "run-tools")
+	if gen1Span.DurationMs == nil || *gen1Span.DurationMs != 500 {
+		t.Errorf("gen1 duration_ms = %v, want 500", gen1Span.DurationMs)
+	}
+	if runToolsSpan.DurationMs == nil || *runToolsSpan.DurationMs != 180 {
+		t.Errorf("run-tools duration_ms = %v, want 180", runToolsSpan.DurationMs)
+	}
+	w := payload.span(t, "get_weather")
+	o := payload.span(t, "lookup_order")
+	a := payload.span(t, "audit_log")
+	if w.ParentID != runToolsSpan.ID || o.ParentID != runToolsSpan.ID || a.ParentID != runToolsSpan.ID {
+		t.Errorf("parallel tools must nest under run-tools (%s): got %q, %q, %q", runToolsSpan.ID, w.ParentID, o.ParentID, a.ParentID)
+	}
+	if w.ToolCallID != "call_weather_1" {
 		t.Errorf("weather tool_call_id = %q, want call_weather_1", w.ToolCallID)
 	}
-	if o := payload.span(t, "lookup_order"); o.ToolCallID != "call_order_1" || o.Status != "ERROR" || o.Error != "order not found" || o.Output != nil {
+	if o.ToolCallID != "call_order_1" || o.Status != "ERROR" || o.Error != "order not found" || o.Output != nil {
 		t.Errorf("failed order tool = %+v", o)
 	}
-	if a := payload.span(t, "audit_log"); a.ToolCallID != "" {
+	if a.ToolCallID != "" {
 		t.Errorf("blank tool_call_id must be omitted, got %q", a.ToolCallID)
 	}
 	gen2Span := payload.span(t, "chat gpt-4o final")
 	if len(gen2Span.LLMInputMessages) != 5 {
 		t.Fatalf("gen2 llm_input_messages len = %d, want 5", len(gen2Span.LLMInputMessages))
+	}
+	// Verify full 3-way causal chain: gen1 assistant tool_calls <-> tool spans <-> gen2 replayed role: "tool".
+	gen1ToolCalls := gen1Span.LLMOutputMessages[0]["tool_calls"].([]any)
+	if len(gen1ToolCalls) != 2 {
+		t.Fatalf("gen1 tool_calls len = %d, want 2", len(gen1ToolCalls))
+	}
+	if tc0 := gen1ToolCalls[0].(map[string]any); tc0["id"] != w.ToolCallID || tc0["name"] != w.ToolName {
+		t.Errorf("gen1 tool_call[0] = %v does not match executed weather tool %+v", tc0, w)
+	}
+	if tc1 := gen1ToolCalls[1].(map[string]any); tc1["id"] != o.ToolCallID || tc1["name"] != o.ToolName {
+		t.Errorf("gen1 tool_call[1] = %v does not match executed order tool %+v", tc1, o)
 	}
 	replayedWeather := gen2Span.LLMInputMessages[3]
 	if replayedWeather["name"] != "get_weather" || replayedWeather["is_error"] != false || replayedWeather["tool_call_id"] != "call_weather_1" {
@@ -459,7 +489,7 @@ func TestConformanceMultimodalBlocksAndOmitVsZeroUsage(t *testing.T) {
 	}
 
 	rawBody := fake.sent()[0].body
-	validator.assertValidPayload(t, rawBody)
+	validator.assertValidBehavioralPayload(t, rawBody)
 
 	if bytes.Contains(rawBody, []byte("data:image/jpeg")) || bytes.Contains(rawBody, []byte("my photo.webp")) {
 		t.Errorf("disallowed image URIs must never be emitted on the wire")
@@ -533,7 +563,7 @@ func TestConformanceErrorPrecedence(t *testing.T) {
 	}
 
 	rawBody := fake.sent()[0].body
-	validator.assertValidPayload(t, rawBody)
+	validator.assertValidBehavioralPayload(t, rawBody)
 
 	payload := fake.payload(t)
 	if payload.Trace.Status != "ERROR" || payload.Trace.Error != "checkout failed" || payload.Trace.Output != nil {
@@ -584,10 +614,10 @@ func TestConformanceAdversarialInputsStaySchemaValid(t *testing.T) {
 		ParentID:                "   ",
 		Model:                   "gpt-4o",
 		Provider:                "openai",
-		InvocationParameters:    []string{"not-an-object"}, // must be omitted
-		PromptTemplateVariables: "not-an-object",           // must be omitted
-		FinishReason:            FinishReason("end_turn"),  // normalized to "other"
-		TimeToFirstTokenMs:      Float64(-10),              // negative -> omitted
+		InvocationParameters:    []string{"not-an-object"},              // must be omitted
+		PromptTemplateVariables: "not-an-object",                        // must be omitted
+		FinishReason:            FinishReason("provider_custom_reason"), // normalized to "other"
+		TimeToFirstTokenMs:      Float64(-10),                           // negative -> omitted
 		Usage: &Usage{
 			InputTokens:  Tokens(-1),
 			OutputTokens: Tokens(-5),
@@ -629,7 +659,7 @@ func TestConformanceAdversarialInputsStaySchemaValid(t *testing.T) {
 	}
 
 	rawBody := fake.sent()[0].body
-	validator.assertValidPayload(t, rawBody)
+	validator.assertValidBehavioralPayload(t, rawBody)
 
 	payload := fake.payload(t)
 	if payload.Trace.Name != "adversarial-agent" || payload.Trace.Environment != "staging" || payload.Trace.Release != "1.8.3" {
@@ -679,21 +709,41 @@ func TestConformanceAdversarialInputsStaySchemaValid(t *testing.T) {
 func TestConformanceTruncationDedupBeforeSendAndGzip(t *testing.T) {
 	validator := loadTraceContractValidator(t)
 
-	t.Run("dedup, payload cap (preview/item_count/key_count/tools/docs), before_send modify, and gzip retry", func(t *testing.T) {
+	t.Run("dedup -> before_send -> payload cap (preview/item_count/key_count/tools/docs) and gzip retry", func(t *testing.T) {
 		fake := newIngest(t, http.StatusServiceUnavailable)
 		hookCalls := 0
+		sawDedupInHook := false
+		sawUncappedParentOutputInHook := false
 		client, err := NewClient(Config{
 			APIKey:                "sk_test_key",
 			ProjectID:             testProjectID,
 			BaseURL:               fake.server.URL,
 			Environment:           "production",
 			DeduplicateSpanInputs: true,
-			MaxPayloadBytes:       3000,
+			MaxPayloadBytes:       3700,
 			Gzip:                  true,
 			BeforeSend: func(payload map[string]any) map[string]any {
 				hookCalls++
 				traceMap := payload["trace"].(map[string]any)
 				traceMap["user_id"] = "redacted-user"
+				// Verify pipeline order: dedup already ran, payload cap has NOT run yet.
+				for _, rawSpan := range traceMap["spans"].([]any) {
+					sp := rawSpan.(map[string]any)
+					if sp["name"] == "classify" {
+						if in, ok := sp["input"].(map[string]any); ok && in["__lemma_deduplicated__"] == true {
+							sawDedupInHook = true
+						}
+					}
+					if sp["name"] == "analyze-bundle" {
+						if _, isString := sp["output"].(string); isString {
+							sawUncappedParentOutputInHook = true
+						}
+					}
+				}
+				// Even if BeforeSend adds a large field, MaxPayloadBytes runs after
+				// BeforeSend and guarantees the final wire budget.
+				meta := traceMap["metadata"].(map[string]any)
+				meta["hook_added_blob"] = strings.Repeat("h", 1500)
 				return payload
 			},
 		})
@@ -717,6 +767,11 @@ func TestConformanceTruncationDedupBeforeSendAndGzip(t *testing.T) {
 			Name:  "analyze-bundle",
 			Input: sharedInput,
 		})
+		guard := parent.StartGuardrail(SpanOptions{
+			Name:               "policy-gate",
+			GuardrailTriggered: Bool(false),
+		})
+		guard.End(SpanEnd{})
 		child := StartSpanChild(parentCtx, "classify", sharedInput)
 		child.End(SpanEnd{
 			Output: makeLargeSlice(250),
@@ -738,7 +793,8 @@ func TestConformanceTruncationDedupBeforeSendAndGzip(t *testing.T) {
 			},
 		})
 		gen.End(SpanEnd{
-			LLMOutputMessages: []LLMMessage{{Role: RoleAssistant, Content: "Three root causes."}},
+			LLMOutputMessages:  []LLMMessage{{Role: RoleAssistant, Content: "Three root causes."}},
+			TimeToFirstTokenMs: Float64(0),
 		})
 		parent.End(SpanEnd{
 			Output: strings.Repeat("Full parsed crash report ", 300),
@@ -749,6 +805,12 @@ func TestConformanceTruncationDedupBeforeSendAndGzip(t *testing.T) {
 
 		if hookCalls != 1 {
 			t.Errorf("BeforeSend must run once even across retries, got %d", hookCalls)
+		}
+		if !sawDedupInHook {
+			t.Errorf("expected DeduplicateSpanInputs to run before BeforeSend")
+		}
+		if !sawUncappedParentOutputInHook {
+			t.Errorf("expected BeforeSend to run before MaxPayloadBytes capping")
 		}
 		sent := fake.sent()
 		if len(sent) != 2 {
@@ -769,11 +831,11 @@ func TestConformanceTruncationDedupBeforeSendAndGzip(t *testing.T) {
 		if err != nil {
 			t.Fatalf("gunzip body: %v", err)
 		}
-		if len(decompressed) > 3000 {
-			t.Errorf("decompressed payload is %d bytes, expected <= 3000", len(decompressed))
+		if len(decompressed) > 3700 {
+			t.Errorf("decompressed payload is %d bytes, expected <= 3700", len(decompressed))
 		}
 
-		validator.assertValidPayload(t, decompressed)
+		validator.assertValidBehavioralPayload(t, decompressed)
 
 		var payload decodedPayload
 		if err := json.Unmarshal(decompressed, &payload); err != nil {
@@ -785,6 +847,11 @@ func TestConformanceTruncationDedupBeforeSendAndGzip(t *testing.T) {
 		if payload.Trace.Metadata["attachment"] != "[binary 10 bytes]" {
 			t.Errorf("binary placeholder = %v", payload.Trace.Metadata["attachment"])
 		}
+		// Large field added by BeforeSend must be capped by MaxPayloadBytes running afterwards.
+		hookBlob, ok := payload.Trace.Metadata["hook_added_blob"].(map[string]any)
+		if !ok || hookBlob["__lemma_truncated__"] != true {
+			t.Errorf("expected hook_added_blob to be capped after BeforeSend, got %v", payload.Trace.Metadata["hook_added_blob"])
+		}
 		// Object truncation sentinel with key_count on trace.metadata["name"].
 		metaObj, ok := payload.Trace.Metadata["name"].(map[string]any)
 		if !ok || metaObj["__lemma_truncated__"] != true || metaObj["key_count"] != float64(2) {
@@ -794,6 +861,7 @@ func TestConformanceTruncationDedupBeforeSendAndGzip(t *testing.T) {
 		parentSpan := payload.span(t, "analyze-bundle")
 		childSpan := payload.span(t, "classify")
 		genSpan := payload.span(t, "summarize")
+		guardSpan := payload.span(t, "policy-gate")
 
 		// Deduplication sentinel on child input (preserved, not overwritten by truncation).
 		childInputMap, ok := childSpan.Input.(map[string]any)
@@ -810,9 +878,13 @@ func TestConformanceTruncationDedupBeforeSendAndGzip(t *testing.T) {
 		if !ok || childOutMap["__lemma_truncated__"] != true || childOutMap["item_count"] != float64(250) {
 			t.Errorf("expected truncation sentinel with item_count=250 on child output, got %v", childSpan.Output)
 		}
-		// Structural keys preserved on generation span.
-		if genSpan.Model != "gpt-4o" || genSpan.Provider != "openai" || genSpan.Type != "generation" {
+		// Structural keys preserved on generation and guardrail spans.
+		if genSpan.Model != "gpt-4o" || genSpan.Provider != "openai" || genSpan.Type != "generation" ||
+			genSpan.TimeToFirstTokenMs == nil || *genSpan.TimeToFirstTokenMs != 0 {
 			t.Errorf("structural keys damaged on generation span: %+v", genSpan)
+		}
+		if guardSpan.GuardrailTriggered == nil || *guardSpan.GuardrailTriggered != false {
+			t.Errorf("guardrail_triggered damaged on guardrail span: %+v", guardSpan)
 		}
 		if genSpan.Attributes["lemma.sdk.language"] != "go" || genSpan.Attributes["lemma.sdk.integration"] != "manual" {
 			t.Errorf("provenance attributes damaged: %v", genSpan.Attributes)
@@ -927,4 +999,259 @@ func makeLargeSlice(n int) []any {
 		out[i] = "stack-frame-entry-payload-value"
 	}
 	return out
+}
+
+// TestFinishReasonAliasNormalization verifies that provider stop-reason aliases
+// normalize consistently with the TypeScript and Python SDKs before falling
+// back to "other".
+func TestFinishReasonAliasNormalization(t *testing.T) {
+	cases := []struct {
+		in   FinishReason
+		want FinishReason
+	}{
+		{"", ""},
+		{"   \t\uFEFF  ", ""},
+		{"stop", FinishReasonStop},
+		{"end_turn", FinishReasonStop},
+		{"End Turn", FinishReasonStop},
+		{"stop_sequence", FinishReasonStop},
+		{"stop-sequence", FinishReasonStop},
+		{"completed", FinishReasonStop},
+		{"complete", FinishReasonStop},
+		{"finish", FinishReasonStop},
+		{"eos", FinishReasonStop},
+		{"length", FinishReasonLength},
+		{"max_tokens", FinishReasonLength},
+		{"max-tokens", FinishReasonLength},
+		{"max_output_tokens", FinishReasonLength},
+		{"incomplete", FinishReasonLength},
+		{"token_limit", FinishReasonLength},
+		{"tool_calls", FinishReasonToolCalls},
+		{"tool-calls", FinishReasonToolCalls},
+		{"tool_use", FinishReasonToolCalls},
+		{"function_call", FinishReasonToolCalls},
+		{"function_calls", FinishReasonToolCalls},
+		{"content_filter", FinishReasonContentFilter},
+		{"content-filter", FinishReasonContentFilter},
+		{"safety", FinishReasonContentFilter},
+		{"recitation", FinishReasonContentFilter},
+		{"refusal", FinishReasonContentFilter},
+		{"guardrail", FinishReasonContentFilter},
+		{"blocklist", FinishReasonContentFilter},
+		{"prohibited_content", FinishReasonContentFilter},
+		{"error", FinishReasonError},
+		{"failed", FinishReasonError},
+		{"cancelled", FinishReasonError},
+		{"canceled", FinishReasonError},
+		{"other", FinishReasonOther},
+		{"unknown", FinishReasonOther},
+		{"provider_custom_reason", FinishReasonOther},
+	}
+	for _, tc := range cases {
+		if got := normalizeFinishReason(tc.in); got != tc.want {
+			t.Errorf("normalizeFinishReason(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	// Verify end-to-end wire emission and error precedence for normalized aliases.
+	validator := loadTraceContractValidator(t)
+	fake := newIngest(t)
+	client, clock := newTestClient(t, fake)
+
+	_, trace := client.StartTrace(context.Background(), TraceOptions{Name: "alias-agent"})
+	g1 := trace.StartGeneration(SpanOptions{Name: "anthropic-stop", Model: "claude-sonnet-4-5", Provider: "anthropic"})
+	clock.advance(50 * time.Millisecond)
+	g1.End(SpanEnd{FinishReason: FinishReason("end_turn")})
+
+	g2 := trace.StartGeneration(SpanOptions{Name: "anthropic-tool", Model: "claude-sonnet-4-5", Provider: "anthropic"})
+	clock.advance(50 * time.Millisecond)
+	g2.End(SpanEnd{FinishReason: FinishReason("tool_use")})
+
+	g3 := trace.StartGeneration(SpanOptions{Name: "provider-failed", Model: "gpt-4o", Provider: "openai"})
+	clock.advance(50 * time.Millisecond)
+	g3.End(SpanEnd{FinishReason: FinishReason("failed"), Output: "must be omitted"})
+
+	if err := trace.End(TraceEnd{}); err != nil {
+		t.Fatal(err)
+	}
+
+	validator.assertValidBehavioralPayload(t, fake.sent()[0].body)
+	payload := fake.payload(t)
+	if got := payload.span(t, "anthropic-stop").FinishReason; got != "stop" {
+		t.Errorf("end_turn emitted %q, want stop", got)
+	}
+	if got := payload.span(t, "anthropic-tool").FinishReason; got != "tool_calls" {
+		t.Errorf("tool_use emitted %q, want tool_calls", got)
+	}
+	failedSpan := payload.span(t, "provider-failed")
+	if failedSpan.FinishReason != "error" || failedSpan.Status != "ERROR" || failedSpan.Error == "" || failedSpan.Output != nil {
+		t.Errorf("failed alias must trigger error precedence: %+v", failedSpan)
+	}
+}
+
+// TestConformanceTemporalContainmentOrderingAndTTFT verifies parent-child
+// temporal containment (including EnsureEndedAt, multi-level ancestor
+// extension, and root bound expansion), parent-before-child span ordering even
+// when timestamps match or spans are recorded out of order, and TTFT clamping
+// to [0, duration_ms] when duration_ms is known.
+func TestConformanceTemporalContainmentOrderingAndTTFT(t *testing.T) {
+	validator := loadTraceContractValidator(t)
+
+	t.Run("parent and root bounds expand to contain descendants, and TTFT clamps to duration_ms", func(t *testing.T) {
+		fake := newIngest(t)
+		client, clock := newTestClient(t, fake)
+		t0 := clock.now()
+
+		_, trace := client.StartTrace(context.Background(), TraceOptions{
+			Name:      "containment-agent",
+			StartedAt: t0.Add(100 * time.Millisecond),
+		})
+
+		// Parent generation ends at +200ms with TTFT=250ms (> 100ms initial duration).
+		parent := trace.StartGeneration(SpanOptions{
+			Name:               "outer-gen",
+			Model:              "gpt-4o",
+			Provider:           "openai",
+			StartedAt:          t0.Add(100 * time.Millisecond),
+			TimeToFirstTokenMs: Float64(250),
+		})
+		parent.End(SpanEnd{EndedAt: t0.Add(200 * time.Millisecond)})
+
+		// Child ends at +450ms (after parent), and grandchild starts at +50ms (before
+		// parent and trace root) and ends at +600ms (after child, parent, and trace end).
+		child := parent.StartSpan(SpanOptions{
+			Name:      "mid-step",
+			StartedAt: t0.Add(150 * time.Millisecond),
+		})
+		child.End(SpanEnd{EndedAt: t0.Add(450 * time.Millisecond)})
+
+		child.RecordTool(SpanOptions{
+			Name:      "deep-tool",
+			StartedAt: t0.Add(50 * time.Millisecond),
+			EndedAt:   t0.Add(600 * time.Millisecond),
+		})
+
+		// Explicit generation with TTFT > duration_ms must be clamped to duration_ms.
+		clampedGen := trace.StartGeneration(SpanOptions{
+			Name:      "clamped-ttft",
+			Model:     "gpt-4o",
+			Provider:  "openai",
+			StartedAt: t0.Add(120 * time.Millisecond),
+		})
+		clampedGen.End(SpanEnd{
+			EndedAt:            t0.Add(220 * time.Millisecond), // 100ms duration
+			TimeToFirstTokenMs: Float64(400),                   // exceeds 100ms -> clamped to 100
+		})
+
+		// Recorded generation without timing bounds has unknown duration_ms -> TTFT preserved.
+		clock.advance(150 * time.Millisecond)
+		trace.RecordGeneration(SpanOptions{
+			Name:               "unmeasured-ttft",
+			Model:              "gpt-4o",
+			Provider:           "openai",
+			TimeToFirstTokenMs: Float64(175),
+		})
+
+		// End trace earlier (+300ms) than grandchild (+600ms): root must expand to [50ms, 600ms].
+		if err := trace.End(TraceEnd{EndedAt: t0.Add(300 * time.Millisecond)}); err != nil {
+			t.Fatal(err)
+		}
+
+		rawBody := fake.sent()[0].body
+		validator.assertValidBehavioralPayload(t, rawBody)
+
+		payload := fake.payload(t)
+		if payload.Trace.StartedAt != formatTime(t0.Add(50*time.Millisecond)) ||
+			payload.Trace.EndedAt != formatTime(t0.Add(600*time.Millisecond)) ||
+			*payload.Trace.DurationMs != 550 {
+			t.Errorf("trace bounds = %s -> %s (%v ms), want +50ms -> +600ms (550 ms)",
+				payload.Trace.StartedAt, payload.Trace.EndedAt, payload.Trace.DurationMs)
+		}
+
+		outer := payload.span(t, "outer-gen")
+		mid := payload.span(t, "mid-step")
+		deep := payload.span(t, "deep-tool")
+		if outer.StartedAt != formatTime(t0.Add(50*time.Millisecond)) ||
+			outer.EndedAt != formatTime(t0.Add(600*time.Millisecond)) ||
+			outer.DurationMs == nil || *outer.DurationMs != 550 {
+			t.Errorf("outer-gen bounds = %s -> %s (%v ms), want +50ms -> +600ms (550 ms)",
+				outer.StartedAt, outer.EndedAt, outer.DurationMs)
+		}
+		if mid.StartedAt != formatTime(t0.Add(50*time.Millisecond)) ||
+			mid.EndedAt != formatTime(t0.Add(600*time.Millisecond)) ||
+			mid.DurationMs == nil || *mid.DurationMs != 550 {
+			t.Errorf("mid-step bounds = %s -> %s (%v ms), want +50ms -> +600ms (550 ms)",
+				mid.StartedAt, mid.EndedAt, mid.DurationMs)
+		}
+		// Because outer-gen expanded to 550ms, its 250ms TTFT fits without clamping!
+		if outer.TimeToFirstTokenMs == nil || *outer.TimeToFirstTokenMs != 250 {
+			t.Errorf("outer-gen TTFT = %v, want 250 after window expansion", outer.TimeToFirstTokenMs)
+		}
+		clamped := payload.span(t, "clamped-ttft")
+		if clamped.DurationMs == nil || *clamped.DurationMs != 100 ||
+			clamped.TimeToFirstTokenMs == nil || *clamped.TimeToFirstTokenMs != 100 {
+			t.Errorf("clamped-ttft duration/ttft = %v/%v, want 100/100", clamped.DurationMs, clamped.TimeToFirstTokenMs)
+		}
+		unmeasured := payload.span(t, "unmeasured-ttft")
+		if unmeasured.DurationMs != nil || unmeasured.TimeToFirstTokenMs == nil || *unmeasured.TimeToFirstTokenMs != 175 {
+			t.Errorf("unmeasured-ttft duration/ttft = %v/%v, want nil/175", unmeasured.DurationMs, unmeasured.TimeToFirstTokenMs)
+		}
+
+		// Verify parent-before-child ordering even though outer, mid, and deep all share startedAt=+50ms.
+		names := payload.names()
+		indexOf := func(target string) int {
+			for idx, n := range names {
+				if n == target {
+					return idx
+				}
+			}
+			return -1
+		}
+		if !(indexOf("outer-gen") < indexOf("mid-step") && indexOf("mid-step") < indexOf("deep-tool")) {
+			t.Errorf("expected outer-gen < mid-step < deep-tool in %v", names)
+		}
+		if deep.ParentID != mid.ID || mid.ParentID != outer.ID {
+			t.Errorf("broken parent chain: deep->%q mid->%q outer=%q", deep.ParentID, mid.ParentID, outer.ID)
+		}
+	})
+
+	t.Run("EnsureEndedAt extends parent and grandparent and child recorded before parent sorts after parent", func(t *testing.T) {
+		fake := newIngest(t)
+		client, clock := newTestClient(t, fake)
+		t0 := clock.now()
+
+		_, trace := client.StartTrace(context.Background(), TraceOptions{Name: "ensure-ended-agent", StartedAt: t0})
+		// Record child BEFORE parent with identical StartedAt to verify topological tie-breaking.
+		trace.RecordSpan(SpanOptions{
+			ID:        "child-first",
+			ParentID:  "parent-second",
+			Name:      "child-recorded-first",
+			StartedAt: t0.Add(10 * time.Millisecond),
+			EndedAt:   t0.Add(40 * time.Millisecond),
+		})
+		parent := trace.RecordSpan(SpanOptions{
+			ID:        "parent-second",
+			Name:      "parent-recorded-second",
+			StartedAt: t0.Add(10 * time.Millisecond),
+			EndedAt:   t0.Add(30 * time.Millisecond),
+		})
+		// Explicit EnsureEndedAt extends parent to +120ms and recomputes duration_ms to 110ms.
+		parent.EnsureEndedAt(t0.Add(120 * time.Millisecond))
+		// No-op on nil span or earlier timestamp.
+		var nilSpan *Span
+		nilSpan.EnsureEndedAt(t0.Add(500 * time.Millisecond))
+		parent.EnsureEndedAt(t0.Add(50 * time.Millisecond))
+
+		if err := trace.End(TraceEnd{EndedAt: t0.Add(200 * time.Millisecond)}); err != nil {
+			t.Fatal(err)
+		}
+
+		validator.assertValidBehavioralPayload(t, fake.sent()[0].body)
+		payload := fake.payload(t)
+		equalStrings(t, payload.names(), []string{"parent-recorded-second", "child-recorded-first"})
+		gotParent := payload.span(t, "parent-recorded-second")
+		if gotParent.EndedAt != formatTime(t0.Add(120*time.Millisecond)) || gotParent.DurationMs == nil || *gotParent.DurationMs != 110 {
+			t.Errorf("parent after EnsureEndedAt = %s (%v ms), want +120ms (110 ms)", gotParent.EndedAt, gotParent.DurationMs)
+		}
+	})
 }

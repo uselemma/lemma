@@ -245,6 +245,9 @@ func TestRecordHelpers(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	validator := loadTraceContractValidator(t)
+	validator.assertValidBehavioralPayload(t, fake.sent()[0].body)
+
 	payload := fake.payload(t)
 	equalStrings(t, payload.names(), []string{"lookup", "answer", "parse", "ending", "untimed"})
 
@@ -253,7 +256,8 @@ func TestRecordHelpers(t *testing.T) {
 		ms         int64
 	}
 	for name, want := range map[string]timing{
-		"lookup": {"2026-07-13T20:00:00.200Z", "2026-07-13T20:00:00.350Z", 150},
+		// Child "parse" ends at 1.000Z, extending parent "lookup" to contain it.
+		"lookup": {"2026-07-13T20:00:00.200Z", "2026-07-13T20:00:01.000Z", 800},
 		"answer": {"2026-07-13T20:00:00.600Z", "2026-07-13T20:00:00.900Z", 300},
 		// Duration alone is back-dated from the record call, never stamped at it.
 		"parse":  {"2026-07-13T20:00:00.600Z", "2026-07-13T20:00:01.000Z", 400},

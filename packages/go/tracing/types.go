@@ -62,18 +62,37 @@ const (
 )
 
 func normalizeFinishReason(value FinishReason) FinishReason {
-	trimmed := FinishReason(normalizeNonBlank(string(value)))
+	trimmed := normalizeNonBlank(string(value))
 	if trimmed == "" {
 		return ""
 	}
-	switch trimmed {
-	case FinishReasonStop,
-		FinishReasonLength,
-		FinishReasonToolCalls,
-		FinishReasonContentFilter,
-		FinishReasonError,
-		FinishReasonOther:
-		return trimmed
+	var b strings.Builder
+	b.Grow(len(trimmed))
+	prevSep := false
+	for _, r := range strings.ToLower(trimmed) {
+		if isTrimSpaceRune(r) || r == '-' {
+			if !prevSep {
+				b.WriteByte('_')
+				prevSep = true
+			}
+			continue
+		}
+		b.WriteRune(r)
+		prevSep = false
+	}
+	switch b.String() {
+	case "stop", "end_turn", "completed", "stop_sequence", "complete", "finish", "eos":
+		return FinishReasonStop
+	case "length", "max_tokens", "max_output_tokens", "incomplete", "token_limit":
+		return FinishReasonLength
+	case "tool_calls", "tool_use", "function_call", "function_calls":
+		return FinishReasonToolCalls
+	case "content_filter", "safety", "recitation", "refusal", "guardrail", "blocklist", "prohibited_content":
+		return FinishReasonContentFilter
+	case "error", "failed", "cancelled", "canceled":
+		return FinishReasonError
+	case "other", "unknown":
+		return FinishReasonOther
 	default:
 		return FinishReasonOther
 	}
@@ -473,6 +492,25 @@ func copyNonNegativeFloat64(value *float64) *float64 {
 	}
 	copied := *value
 	return &copied
+}
+
+// clampTTFT enforces 0 <= time_to_first_token_ms <= duration_ms when duration
+// is known, returning a fresh copy without mutating the source value.
+func clampTTFT(ttft *float64, durationMs *int64) *float64 {
+	copied := copyNonNegativeFloat64(ttft)
+	if copied == nil {
+		return nil
+	}
+	if durationMs != nil {
+		maxTTFT := float64(*durationMs)
+		if maxTTFT < 0 {
+			maxTTFT = 0
+		}
+		if *copied > maxTTFT {
+			*copied = maxTTFT
+		}
+	}
+	return copied
 }
 
 func copyFiniteFloat64(value *float64) *float64 {

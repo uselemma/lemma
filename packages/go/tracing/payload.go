@@ -38,30 +38,32 @@ const (
 // structuralPayloadKeys lists identity, timing, classification, and contract
 // framing keys that payload capping must never replace.
 var structuralPayloadKeys = map[string]struct{}{
-	"schema_version":        {},
-	"project_id":            {},
-	"id":                    {},
-	"parent_id":             {},
-	"name":                  {},
-	"type":                  {},
-	"status":                {},
-	"started_at":            {},
-	"ended_at":              {},
-	"duration_ms":           {},
-	"model":                 {},
-	"provider":              {},
-	"tool_name":             {},
-	"tool_call_id":          {},
-	"thread_id":             {},
-	"user_id":               {},
-	"release":               {},
-	"environment":           {},
-	"tags":                  {},
-	"role":                  {},
-	"is_error":              {},
-	"finish_reason":         {},
-	"lemma.sdk.language":    {},
-	"lemma.sdk.integration": {},
+	"schema_version":         {},
+	"project_id":             {},
+	"id":                     {},
+	"parent_id":              {},
+	"name":                   {},
+	"type":                   {},
+	"status":                 {},
+	"started_at":             {},
+	"ended_at":               {},
+	"duration_ms":            {},
+	"model":                  {},
+	"provider":               {},
+	"tool_name":              {},
+	"tool_call_id":           {},
+	"thread_id":              {},
+	"user_id":                {},
+	"release":                {},
+	"environment":            {},
+	"tags":                   {},
+	"role":                   {},
+	"is_error":               {},
+	"finish_reason":          {},
+	"time_to_first_token_ms": {},
+	"guardrail_triggered":    {},
+	"lemma.sdk.language":     {},
+	"lemma.sdk.integration":  {},
 }
 
 // rawJSON is a value already serialized. Inputs and outputs are serialized
@@ -410,7 +412,7 @@ func (d *spanData) wire(s *Span, endedAt time.Time, measured bool) *wireSpan {
 		wire.LLMOutputMessages = d.llmOutputMessages
 		wire.Usage = d.usage
 		wire.FinishReason = d.finishReason
-		wire.TimeToFirstTokenMs = d.timeToFirstTokenMs
+		wire.TimeToFirstTokenMs = clampTTFT(d.timeToFirstTokenMs, wire.DurationMs)
 		wire.PromptTemplate = d.promptTemplate
 		wire.PromptTemplateVariables = d.promptTemplateVariables
 		wire.PromptTemplateVersion = d.promptTemplateVersion
@@ -703,8 +705,8 @@ func laterOf(a, b time.Time) time.Time {
 	return b
 }
 
-// shapeAndEncode applies optional span input deduplication, MaxPayloadBytes
-// capping, BeforeSend redaction/drop, and optional gzip compression.
+// shapeAndEncode applies optional span input deduplication, BeforeSend
+// redaction/drop, MaxPayloadBytes capping, and optional gzip compression.
 // Runs outside Trace.mu so BeforeSend cannot deadlock on trace methods.
 func (c *Client) shapeAndEncode(traceID string, body []byte) (out []byte, dropped bool, err error) {
 	defer func() {
@@ -723,14 +725,14 @@ func (c *Client) shapeAndEncode(traceID string, body []byte) (out []byte, droppe
 		if c.deduplicateSpanInputs {
 			applySpanInputDedup(payload)
 		}
-		if c.maxPayloadBytes > 0 {
-			applyPayloadCap(payload, c.maxPayloadBytes)
-		}
 		if c.beforeSend != nil {
 			payload = c.beforeSend(payload)
 			if payload == nil {
 				return nil, true, nil
 			}
+		}
+		if c.maxPayloadBytes > 0 {
+			applyPayloadCap(payload, c.maxPayloadBytes)
 		}
 		body, err = marshalJSON(payload)
 		if err != nil {

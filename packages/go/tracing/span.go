@@ -193,9 +193,11 @@ type Span struct {
 	startedAt time.Time
 
 	// Guarded by trace.mu.
-	data  spanData
-	ended bool
-	wire  *wireSpan
+	endedAt  time.Time
+	measured bool
+	data     spanData
+	ended    bool
+	wire     *wireSpan
 }
 
 // ID returns the span ID, or "" for a nil span.
@@ -237,10 +239,82 @@ func (s *Span) End(end SpanEnd) {
 	s.finish(endedAt, true)
 }
 
+// EnsureEndedAt extends an already-ended span's end time (and recomputes
+// duration_ms) when endedAt is later than its current end time, propagating
+// upward to any ended ancestor spans so parent windows contain their children.
+// It is a no-op on a nil span, zero time, unended span, or already-sealed trace.
+func (s *Span) EnsureEndedAt(endedAt time.Time) {
+	if s == nil || endedAt.IsZero() {
+		return
+	}
+	s.trace.mu.Lock()
+	defer s.trace.mu.Unlock()
+	if s.trace.delivery != deliveryUnsent {
+		return
+	}
+	s.ensureEndedAtLocked(endedAt)
+}
+
 // finish seals the span. The caller holds trace.mu.
 func (s *Span) finish(endedAt time.Time, measured bool) {
 	s.ended = true
-	s.wire = s.data.wire(s, endedAt, measured)
+	s.endedAt = laterOf(s.startedAt, endedAt)
+	s.measured = measured
+	s.wire = s.data.wire(s, s.endedAt, measured)
+}
+
+// syncWireTimingLocked updates the sealed wire timing fields after startedAt
+// or endedAt shifts due to child containment. The caller holds trace.mu.
+func (s *Span) syncWireTimingLocked() {
+	if s.wire == nil {
+		return
+	}
+	s.wire.StartedAt = formatTime(s.startedAt)
+	s.wire.EndedAt = formatTime(s.endedAt)
+	if s.measured {
+		duration := elapsedMs(s.startedAt, s.endedAt)
+		s.wire.DurationMs = &duration
+	}
+	if s.spanType == SpanTypeGeneration {
+		s.wire.TimeToFirstTokenMs = clampTTFT(s.data.timeToFirstTokenMs, s.wire.DurationMs)
+	}
+}
+
+// ensureEndedAtLocked extends s.endedAt and propagates upward to ended
+// ancestors. The caller holds trace.mu.
+func (s *Span) ensureEndedAtLocked(endedAt time.Time) {
+	if !s.ended || !endedAt.After(s.endedAt) {
+		return
+	}
+	s.endedAt = endedAt
+	s.measured = true
+	s.syncWireTimingLocked()
+	if s.parentID == "" {
+		return
+	}
+	byID := make(map[string]*Span, len(s.trace.spans))
+	for _, candidate := range s.trace.spans {
+		if _, exists := byID[candidate.id]; !exists {
+			byID[candidate.id] = candidate
+		}
+	}
+	visited := map[string]bool{s.id: true}
+	for parentID := s.parentID; parentID != ""; {
+		if visited[parentID] {
+			break
+		}
+		visited[parentID] = true
+		parent := byID[parentID]
+		if parent == nil {
+			break
+		}
+		if parent.ended && endedAt.After(parent.endedAt) {
+			parent.endedAt = endedAt
+			parent.measured = true
+			parent.syncWireTimingLocked()
+		}
+		parentID = parent.parentID
+	}
 }
 
 // StartSpan starts a span nested under s. Honors valid opts.Type; defaults to

@@ -150,7 +150,7 @@ func TestAgentLoopSendsTheExactTrace(t *testing.T) {
 		}
 	}
 
-	validator.assertValidPayload(t, sent[0].body)
+	validator.assertValidBehavioralPayload(t, sent[0].body)
 
 	payload := fake.payload(t)
 	if payload.SchemaVersion != 1 {
@@ -257,7 +257,7 @@ func TestSampleTraceGoldenFile(t *testing.T) {
 	}
 	indented.WriteByte('\n')
 
-	validator.assertValidPayload(t, indented.Bytes())
+	validator.assertValidBehavioralPayload(t, indented.Bytes())
 
 	const path = "testdata/sample-trace.json"
 	if *update {

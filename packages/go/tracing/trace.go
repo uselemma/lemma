@@ -395,7 +395,7 @@ func (t *Trace) beginEnd() (*sendAttempt, endAction, []byte) {
 }
 
 // seal applies the first End's values, closes children still open, shapes the
-// payload outside t.mu (dedup, payload cap, BeforeSend, optional gzip), and
+// payload outside t.mu (dedup, BeforeSend, payload cap, optional gzip), and
 // stores the request every send of this trace uses.
 func (t *Trace) seal(output rawJSON, failure string, status Status, endedAt time.Time) ([]byte, bool, error) {
 	t.mu.Lock()
@@ -463,12 +463,86 @@ func (t *Trace) sealLocked(output rawJSON, failure string, status Status, endedA
 			span.finish(endedAt, true)
 		}
 	}
-	// Spans go out in start order whatever order they were recorded in.
-	// The sort is stable, so spans that started together keep call order.
+
 	spans := make([]*Span, len(t.spans))
 	copy(spans, t.spans)
+
+	byID := make(map[string]*Span, len(spans))
+	for _, span := range spans {
+		if _, exists := byID[span.id]; !exists {
+			byID[span.id] = span
+		}
+	}
+
+	// Enforce parent-child temporal containment: extend ancestor windows when a
+	// descendant starts earlier or ends later, recomputing duration_ms and TTFT.
+	for _, span := range spans {
+		visited := map[string]bool{span.id: true}
+		cur := span
+		for cur.parentID != "" {
+			if visited[cur.parentID] {
+				break
+			}
+			visited[cur.parentID] = true
+			parent := byID[cur.parentID]
+			if parent == nil {
+				break
+			}
+			changed := false
+			if cur.startedAt.Before(parent.startedAt) {
+				parent.startedAt = cur.startedAt
+				changed = true
+			}
+			if cur.endedAt.After(parent.endedAt) {
+				parent.endedAt = cur.endedAt
+				changed = true
+			}
+			if changed {
+				parent.measured = true
+				parent.syncWireTimingLocked()
+			}
+			cur = parent
+		}
+	}
+
+	// Extend trace root bounds so every span fits within [started_at, ended_at].
+	rootStartedAt := t.startedAt
+	rootEndedAt := laterOf(t.startedAt, endedAt)
+	for _, span := range spans {
+		if span.startedAt.Before(rootStartedAt) {
+			rootStartedAt = span.startedAt
+		}
+		if span.endedAt.After(rootEndedAt) {
+			rootEndedAt = span.endedAt
+		}
+	}
+
+	// Spans go out in start order with parents guaranteed before children even
+	// when timestamps match. The sort is stable, so sibling spans that started
+	// together keep call order.
+	depths := make(map[*Span]int, len(spans))
+	for _, span := range spans {
+		d := 0
+		visited := map[string]bool{span.id: true}
+		for parentID := span.parentID; parentID != ""; {
+			if visited[parentID] {
+				break
+			}
+			visited[parentID] = true
+			parent := byID[parentID]
+			if parent == nil {
+				break
+			}
+			d++
+			parentID = parent.parentID
+		}
+		depths[span] = d
+	}
 	sort.SliceStable(spans, func(i, j int) bool {
-		return spans[i].startedAt.Before(spans[j].startedAt)
+		if !spans[i].startedAt.Equal(spans[j].startedAt) {
+			return spans[i].startedAt.Before(spans[j].startedAt)
+		}
+		return depths[spans[i]] < depths[spans[j]]
 	})
 
 	resolvedStatus := t.status
@@ -496,9 +570,9 @@ func (t *Trace) sealLocked(output rawJSON, failure string, status Status, endedA
 			Release:     t.release,
 			Environment: t.environment,
 			Tags:        t.tags,
-			StartedAt:   formatTime(t.startedAt),
-			EndedAt:     formatTime(laterOf(t.startedAt, endedAt)),
-			DurationMs:  elapsedMs(t.startedAt, endedAt),
+			StartedAt:   formatTime(rootStartedAt),
+			EndedAt:     formatTime(rootEndedAt),
+			DurationMs:  elapsedMs(rootStartedAt, rootEndedAt),
 			Metadata:    t.metadata,
 			Spans:       make([]*wireSpan, 0, len(spans)),
 		},

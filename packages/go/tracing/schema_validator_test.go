@@ -116,6 +116,19 @@ func (v *traceContractValidator) assertValidPayload(t *testing.T, raw []byte) {
 	}
 }
 
+func (v *traceContractValidator) assertValidBehavioralPayload(t *testing.T, raw []byte) {
+	t.Helper()
+	v.assertValidPayload(t, raw)
+	doc, err := decodeJSONValue(raw)
+	if err != nil {
+		t.Fatalf("invalid JSON payload: %v\n%s", err, raw)
+	}
+	if errs := checkBehavioralInvariants(doc); len(errs) > 0 {
+		t.Fatalf("payload failed behavioral invariants:\n%s\npayload:\n%s",
+			strings.Join(errs, "\n"), raw)
+	}
+}
+
 func (v *traceContractValidator) compileRegex(pattern string) (*regexp.Regexp, error) {
 	if cached, ok := v.regexCache[pattern]; ok {
 		return cached, nil
@@ -609,6 +622,209 @@ func checkCrossFieldInvariants(doc any) []string {
 	return errs
 }
 
+func parseTimestampField(obj map[string]any, key string) (time.Time, bool) {
+	raw, ok := obj[key].(string)
+	if !ok || raw == "" {
+		return time.Time{}, false
+	}
+	parsed, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil {
+		return time.Time{}, false
+	}
+	return parsed, true
+}
+
+// checkBehavioralInvariants enforces behavioral & semantic guarantees beyond
+// JSON Schema:
+//  1. Parent-before-child ordering in trace.spans[]
+//  2. Temporal containment (parent.started_at <= child.started_at and
+//     child.ended_at <= parent.ended_at, and all spans within trace bounds)
+//  3. time_to_first_token_ms <= duration_ms (when both are known)
+//  4. Causal tool-call ID integrity (assistant tool_calls[].id <-> executed
+//     tool span tool_call_id <-> replayed role: "tool" tool_call_id/name/is_error)
+func checkBehavioralInvariants(doc any) []string {
+	var errs []string
+	root, ok := doc.(map[string]any)
+	if !ok {
+		return errs
+	}
+	trace, ok := root["trace"].(map[string]any)
+	if !ok {
+		return errs
+	}
+
+	traceStart, hasTraceStart := parseTimestampField(trace, "started_at")
+	traceEnd, hasTraceEnd := parseTimestampField(trace, "ended_at")
+	if hasTraceStart && hasTraceEnd && traceEnd.Before(traceStart) {
+		errs = append(errs, "/trace: ended_at is before started_at")
+	}
+
+	spans, _ := trace["spans"].([]any)
+
+	type executedToolInfo struct {
+		name    string
+		isError bool
+	}
+	executedTools := map[string]executedToolInfo{}
+	for i, item := range spans {
+		span, ok := item.(map[string]any)
+		if !ok || span["type"] != "tool" {
+			continue
+		}
+		callID, ok := span["tool_call_id"].(string)
+		if !ok || callID == "" {
+			continue
+		}
+		if _, dup := executedTools[callID]; dup {
+			errs = append(errs, fmt.Sprintf("/trace/spans/%d/tool_call_id: duplicate executed tool_call_id %q", i, callID))
+			continue
+		}
+		toolName, _ := span["tool_name"].(string)
+		if toolName == "" {
+			toolName, _ = span["name"].(string)
+		}
+		errStr, _ := span["error"].(string)
+		executedTools[callID] = executedToolInfo{
+			name:    toolName,
+			isError: span["status"] == "ERROR" || errStr != "",
+		}
+	}
+
+	seenSpans := map[string]map[string]any{}
+	assistantCalls := map[string]string{}
+
+	for i, item := range spans {
+		span, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		id, _ := span["id"].(string)
+		sStart, hasSStart := parseTimestampField(span, "started_at")
+		sEnd, hasSEnd := parseTimestampField(span, "ended_at")
+		if hasSStart && hasSEnd && sEnd.Before(sStart) {
+			errs = append(errs, fmt.Sprintf("/trace/spans/%d: ended_at is before started_at", i))
+		}
+		if hasTraceStart && hasSStart && sStart.Before(traceStart) {
+			errs = append(errs, fmt.Sprintf("/trace/spans/%d/started_at: span started before trace root", i))
+		}
+		if hasTraceEnd && hasSEnd && sEnd.After(traceEnd) {
+			errs = append(errs, fmt.Sprintf("/trace/spans/%d/ended_at: span ended after trace root", i))
+		}
+
+		if parentID, hasParent := span["parent_id"].(string); hasParent && parentID != "" {
+			parent, seen := seenSpans[parentID]
+			if !seen {
+				errs = append(errs, fmt.Sprintf("/trace/spans/%d/parent_id: parent %q must appear before child %q in trace.spans", i, parentID, id))
+			} else {
+				pStart, hasPStart := parseTimestampField(parent, "started_at")
+				pEnd, hasPEnd := parseTimestampField(parent, "ended_at")
+				if hasPStart && hasSStart && sStart.Before(pStart) {
+					errs = append(errs, fmt.Sprintf("/trace/spans/%d/started_at: child started before parent %q", i, parentID))
+				}
+				if hasPEnd && hasSEnd && sEnd.After(pEnd) {
+					errs = append(errs, fmt.Sprintf("/trace/spans/%d/ended_at: child ended after parent %q", i, parentID))
+				}
+			}
+		}
+
+		if ttft, hasTTFT := asFloat(span["time_to_first_token_ms"]); hasTTFT {
+			if ttft < 0 {
+				errs = append(errs, fmt.Sprintf("/trace/spans/%d/time_to_first_token_ms: negative TTFT %v", i, ttft))
+			} else if dur, hasDur := asFloat(span["duration_ms"]); hasDur {
+				if ttft > dur {
+					errs = append(errs, fmt.Sprintf("/trace/spans/%d/time_to_first_token_ms: %v exceeds duration_ms %v", i, ttft, dur))
+				}
+			} else if hasSStart && hasSEnd {
+				inferred := float64(sEnd.Sub(sStart).Milliseconds())
+				// When duration_ms is omitted and started_at == ended_at, duration is
+				// unknown (ingest infers it from the parent); only enforce when positive.
+				if inferred > 0 && ttft > inferred {
+					errs = append(errs, fmt.Sprintf("/trace/spans/%d/time_to_first_token_ms: %v exceeds inferred duration %v", i, ttft, inferred))
+				}
+			}
+		}
+
+		if span["type"] == "generation" {
+			historyCalls := map[string]string{}
+			if inMsgs, ok := span["llm_input_messages"].([]any); ok {
+				for mIdx, rawMsg := range inMsgs {
+					msg, ok := rawMsg.(map[string]any)
+					if !ok {
+						continue
+					}
+					switch msg["role"] {
+					case "assistant":
+						if calls, ok := msg["tool_calls"].([]any); ok {
+							for _, rawCall := range calls {
+								if call, ok := rawCall.(map[string]any); ok {
+									cID, _ := call["id"].(string)
+									cName, _ := call["name"].(string)
+									if cID != "" && cName != "" {
+										historyCalls[cID] = cName
+									}
+								}
+							}
+						}
+					case "tool":
+						cID, _ := msg["tool_call_id"].(string)
+						cName, _ := msg["name"].(string)
+						isErr, hasIsErr := msg["is_error"].(bool)
+						wantName, okHist := historyCalls[cID]
+						if !okHist {
+							wantName, okHist = assistantCalls[cID]
+						}
+						if !okHist {
+							errs = append(errs, fmt.Sprintf("/trace/spans/%d/llm_input_messages/%d: replayed tool_call_id %q has no prior assistant tool_call", i, mIdx, cID))
+						} else if wantName != cName {
+							errs = append(errs, fmt.Sprintf("/trace/spans/%d/llm_input_messages/%d: replayed tool name %q != assistant tool_call name %q", i, mIdx, cName, wantName))
+						}
+						if execInfo, hasExec := executedTools[cID]; hasExec {
+							if execInfo.name != "" && execInfo.name != cName {
+								errs = append(errs, fmt.Sprintf("/trace/spans/%d/llm_input_messages/%d: replayed tool name %q != executed tool span name %q", i, mIdx, cName, execInfo.name))
+							}
+							if hasIsErr && execInfo.isError != isErr {
+								errs = append(errs, fmt.Sprintf("/trace/spans/%d/llm_input_messages/%d: replayed is_error=%v != executed tool span error=%v", i, mIdx, isErr, execInfo.isError))
+							}
+						}
+					}
+				}
+			}
+			if outMsgs, ok := span["llm_output_messages"].([]any); ok {
+				for _, rawMsg := range outMsgs {
+					msg, ok := rawMsg.(map[string]any)
+					if !ok || msg["role"] != "assistant" {
+						continue
+					}
+					if calls, ok := msg["tool_calls"].([]any); ok {
+						for _, rawCall := range calls {
+							if call, ok := rawCall.(map[string]any); ok {
+								cID, _ := call["id"].(string)
+								cName, _ := call["name"].(string)
+								if cID != "" && cName != "" {
+									assistantCalls[cID] = cName
+								}
+							}
+						}
+					}
+				}
+			}
+		}
+
+		if id != "" {
+			seenSpans[id] = span
+		}
+	}
+
+	// Verify executed tool spans matching assistant tool_calls agree on tool name.
+	for callID, execInfo := range executedTools {
+		if wantName, ok := assistantCalls[callID]; ok && execInfo.name != "" && execInfo.name != wantName {
+			errs = append(errs, fmt.Sprintf("/trace/spans: executed tool_call_id %q has name %q != assistant tool_call name %q", callID, execInfo.name, wantName))
+		}
+	}
+
+	return errs
+}
+
 func TestSchemaValidatorAcceptsAllGoldenFixtures(t *testing.T) {
 	validator := loadTraceContractValidator(t)
 	entries, err := os.ReadDir(contractFixturesRelativeDir)
@@ -690,6 +906,32 @@ func TestCrossFieldInvariantsRejectViolations(t *testing.T) {
 			}
 			if errs := checkCrossFieldInvariants(doc); len(errs) == 0 {
 				t.Errorf("expected %s to fail cross-field invariants, but it passed", name)
+			}
+		})
+	}
+}
+
+func TestBehavioralInvariantsRejectViolations(t *testing.T) {
+	cases := map[string]string{
+		"child before parent":             `{"schema_version":1,"project_id":"12345678-1234-4234-8234-123456789012","trace":{"name":"a","started_at":"2026-07-13T20:00:00.000Z","ended_at":"2026-07-13T20:00:01.000Z","spans":[{"id":"c1","parent_id":"p1","name":"c","type":"span","started_at":"2026-07-13T20:00:00.100Z","ended_at":"2026-07-13T20:00:00.200Z"},{"id":"p1","name":"p","type":"span","started_at":"2026-07-13T20:00:00.000Z","ended_at":"2026-07-13T20:00:00.500Z"}]}}`,
+		"child starts before parent":      `{"schema_version":1,"project_id":"12345678-1234-4234-8234-123456789012","trace":{"name":"a","started_at":"2026-07-13T20:00:00.000Z","ended_at":"2026-07-13T20:00:01.000Z","spans":[{"id":"p1","name":"p","type":"span","started_at":"2026-07-13T20:00:00.200Z","ended_at":"2026-07-13T20:00:00.500Z"},{"id":"c1","parent_id":"p1","name":"c","type":"span","started_at":"2026-07-13T20:00:00.100Z","ended_at":"2026-07-13T20:00:00.300Z"}]}}`,
+		"child ends after parent":         `{"schema_version":1,"project_id":"12345678-1234-4234-8234-123456789012","trace":{"name":"a","started_at":"2026-07-13T20:00:00.000Z","ended_at":"2026-07-13T20:00:01.000Z","spans":[{"id":"p1","name":"p","type":"span","started_at":"2026-07-13T20:00:00.100Z","ended_at":"2026-07-13T20:00:00.400Z"},{"id":"c1","parent_id":"p1","name":"c","type":"span","started_at":"2026-07-13T20:00:00.200Z","ended_at":"2026-07-13T20:00:00.600Z"}]}}`,
+		"span starts before trace root":   `{"schema_version":1,"project_id":"12345678-1234-4234-8234-123456789012","trace":{"name":"a","started_at":"2026-07-13T20:00:00.500Z","ended_at":"2026-07-13T20:00:01.000Z","spans":[{"id":"s1","name":"s","type":"span","started_at":"2026-07-13T20:00:00.100Z","ended_at":"2026-07-13T20:00:00.800Z"}]}}`,
+		"span ends after trace root":      `{"schema_version":1,"project_id":"12345678-1234-4234-8234-123456789012","trace":{"name":"a","started_at":"2026-07-13T20:00:00.000Z","ended_at":"2026-07-13T20:00:00.500Z","spans":[{"id":"s1","name":"s","type":"span","started_at":"2026-07-13T20:00:00.100Z","ended_at":"2026-07-13T20:00:00.800Z"}]}}`,
+		"ttft exceeds duration_ms":        `{"schema_version":1,"project_id":"12345678-1234-4234-8234-123456789012","trace":{"name":"a","started_at":"2026-07-13T20:00:00.000Z","ended_at":"2026-07-13T20:00:01.000Z","spans":[{"id":"g1","name":"g","type":"generation","started_at":"2026-07-13T20:00:00.000Z","ended_at":"2026-07-13T20:00:00.100Z","duration_ms":100,"time_to_first_token_ms":150}]}}`,
+		"replayed tool unknown call_id":   `{"schema_version":1,"project_id":"12345678-1234-4234-8234-123456789012","trace":{"name":"a","spans":[{"id":"g1","name":"g","type":"generation","llm_input_messages":[{"role":"tool","tool_call_id":"call_missing","name":"fn","content":"ok","is_error":false}]}]}}`,
+		"replayed tool name mismatch":     `{"schema_version":1,"project_id":"12345678-1234-4234-8234-123456789012","trace":{"name":"a","spans":[{"id":"g1","name":"g","type":"generation","llm_input_messages":[{"role":"assistant","content":"","tool_calls":[{"id":"c1","name":"get_weather","arguments":"{}"}]},{"role":"tool","tool_call_id":"c1","name":"other_fn","content":"ok","is_error":false}]}]}}`,
+		"replayed tool is_error mismatch": `{"schema_version":1,"project_id":"12345678-1234-4234-8234-123456789012","trace":{"name":"a","spans":[{"id":"g1","name":"g1","type":"generation","llm_output_messages":[{"role":"assistant","content":"","tool_calls":[{"id":"c1","name":"lookup","arguments":"{}"}]}]},{"id":"t1","name":"lookup","type":"tool","tool_name":"lookup","tool_call_id":"c1","status":"ERROR","error":"boom"},{"id":"g2","name":"g2","type":"generation","llm_input_messages":[{"role":"assistant","content":"","tool_calls":[{"id":"c1","name":"lookup","arguments":"{}"}]},{"role":"tool","tool_call_id":"c1","name":"lookup","content":"boom","is_error":false}]}]}}`,
+		"executed tool name mismatch":     `{"schema_version":1,"project_id":"12345678-1234-4234-8234-123456789012","trace":{"name":"a","spans":[{"id":"g1","name":"g1","type":"generation","llm_output_messages":[{"role":"assistant","content":"","tool_calls":[{"id":"c1","name":"lookup","arguments":"{}"}]}]},{"id":"t1","name":"wrong","type":"tool","tool_name":"wrong","tool_call_id":"c1"}]}}`,
+	}
+	for name, raw := range cases {
+		t.Run(name, func(t *testing.T) {
+			doc, err := decodeJSONValue([]byte(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if errs := checkBehavioralInvariants(doc); len(errs) == 0 {
+				t.Errorf("expected %s to fail behavioral invariants, but it passed", name)
 			}
 		})
 	}
