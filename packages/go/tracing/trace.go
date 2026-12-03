@@ -8,10 +8,6 @@ import (
 )
 
 const (
-	typeSpan       = "span"
-	typeGeneration = "generation"
-	typeTool       = "tool"
-
 	defaultTraceName = "trace"
 
 	// openSpanError is recorded on a child that was never ended when its
@@ -29,24 +25,39 @@ type TraceOptions struct {
 	// Input is the current user turn or the execution's entry point.
 	Input any
 	// Output is the final answer, when it is known up front. [Trace.SetOutput]
-	// and [TraceEnd] replace it.
+	// and [TraceEnd] replace it. Omitted on error.
 	Output any
+	// Status is the explicit status ("OK" or "ERROR"). Leave empty for unset;
+	// a non-empty error always forces StatusError and omits output.
+	Status Status
 	// Metadata is arbitrary JSON attached to the trace.
 	Metadata map[string]any
 	// ThreadID groups the traces of one multi-turn conversation.
 	ThreadID string
 	// UserID identifies the end user.
 	UserID string
+	// Release overrides [Config.Release] for this trace.
+	Release string
+	// Environment overrides [Config.Environment] for this trace (for example
+	// "production", "staging", or "dev").
+	Environment string
+	// Tags are flat filter tags (up to 32 trimmed single-line strings, each at
+	// most 64 characters).
+	Tags []string
 	// StartedAt overrides the start time. Defaults to the StartTrace call.
 	StartedAt time.Time
 }
 
 // TraceEnd carries what is known only when the execution finishes.
 type TraceEnd struct {
-	// Output is the final answer. Nil keeps the output already set.
+	// Output is the final answer. Nil keeps the output already set. Omitted on
+	// error.
 	Output any
 	// Error marks the trace failed, the same as [Trace.Fail].
 	Error error
+	// Status sets the explicit status ("OK" or "ERROR"). A non-empty error
+	// always takes precedence and forces StatusError.
+	Status Status
 	// EndedAt overrides the end time. Defaults to the End call.
 	EndedAt time.Time
 }
@@ -59,15 +70,19 @@ type Trace struct {
 	id     string
 	name   string
 
-	mu        sync.Mutex
-	input     rawJSON
-	output    rawJSON
-	metadata  rawJSON
-	threadID  string
-	userID    string
-	startedAt time.Time
-	failure   string
-	spans     []*Span
+	mu          sync.Mutex
+	input       rawJSON
+	output      rawJSON
+	status      Status
+	metadata    rawJSON
+	threadID    string
+	userID      string
+	release     string
+	environment string
+	tags        []string
+	startedAt   time.Time
+	failure     string
+	spans       []*Span
 
 	// delivery changes only through deliveryTransition. Once it leaves
 	// unsent, the trace is sealed: body is the request every send uses.
@@ -81,20 +96,21 @@ func newTrace(c *Client, opts TraceOptions) *Trace {
 	if startedAt.IsZero() {
 		startedAt = c.now()
 	}
-	trace := &Trace{
-		client:    c,
-		id:        firstNonEmpty(opts.ID, c.newID()),
-		name:      firstNonEmpty(opts.Name, defaultTraceName),
-		input:     snapshot(opts.Input),
-		output:    snapshot(opts.Output),
-		threadID:  opts.ThreadID,
-		userID:    opts.UserID,
-		startedAt: startedAt,
+	return &Trace{
+		client:      c,
+		id:          firstNonEmpty(normalizeNonBlank(opts.ID), c.newID()),
+		name:        firstNonEmpty(normalizeNonBlank(opts.Name), defaultTraceName),
+		input:       snapshot(opts.Input),
+		output:      snapshot(opts.Output),
+		status:      normalizeStatus(opts.Status),
+		metadata:    snapshotMapObject(opts.Metadata),
+		threadID:    normalizeNonBlank(opts.ThreadID),
+		userID:      normalizeNonBlank(opts.UserID),
+		release:     firstNonEmpty(normalizeRelease(opts.Release), c.release),
+		environment: firstNonEmpty(normalizeEnvironment(opts.Environment), c.environment),
+		tags:        normalizeTags(opts.Tags),
+		startedAt:   startedAt,
 	}
-	if len(opts.Metadata) > 0 {
-		trace.metadata = snapshot(opts.Metadata)
-	}
-	return trace
 }
 
 // ID returns the trace ID, or "" for a nil trace.
@@ -132,9 +148,10 @@ func (t *Trace) SetThreadID(value string) {
 	if t == nil {
 		return
 	}
+	normalized := normalizeNonBlank(value)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.threadID = value
+	t.threadID = normalized
 }
 
 // SetUserID sets the end user the trace belongs to.
@@ -142,13 +159,36 @@ func (t *Trace) SetUserID(value string) {
 	if t == nil {
 		return
 	}
+	normalized := normalizeNonBlank(value)
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	t.userID = value
+	t.userID = normalized
+}
+
+// SetEnvironment sets the deployment environment for the trace.
+func (t *Trace) SetEnvironment(value string) {
+	if t == nil {
+		return
+	}
+	normalized := normalizeEnvironment(value)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.environment = normalized
+}
+
+// SetTags replaces the filter tags attached to the trace.
+func (t *Trace) SetTags(tags []string) {
+	if t == nil {
+		return
+	}
+	normalized := normalizeTags(tags)
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.tags = normalized
 }
 
 // Fail marks the trace failed. The trace is still sent by [Trace.End], with
-// status "ERROR" and the error message. A nil error is ignored.
+// status "ERROR", the error message, and no output. A nil error is ignored.
 func (t *Trace) Fail(err error) {
 	if t == nil || err == nil {
 		return
@@ -159,31 +199,62 @@ func (t *Trace) Fail(err error) {
 	t.failure = message
 }
 
-// StartSpan starts a plain span under the trace root: retrieval, ranking,
-// planning, or other app logic.
-func (t *Trace) StartSpan(opts SpanOptions) *Span { return t.start(opts, typeSpan) }
+// StartSpan starts a span under the trace root. If opts.Type is a valid
+// [SpanType], that type is used; otherwise it defaults to [SpanTypeSpan].
+func (t *Trace) StartSpan(opts SpanOptions) *Span { return t.start(opts, resolveSpanType(opts.Type)) }
 
 // StartGeneration starts a generation under the trace root: one LLM call.
-func (t *Trace) StartGeneration(opts SpanOptions) *Span { return t.start(opts, typeGeneration) }
+func (t *Trace) StartGeneration(opts SpanOptions) *Span { return t.start(opts, SpanTypeGeneration) }
 
 // StartTool starts a tool call under the trace root.
-func (t *Trace) StartTool(opts SpanOptions) *Span { return t.start(opts, typeTool) }
+func (t *Trace) StartTool(opts SpanOptions) *Span { return t.start(opts, SpanTypeTool) }
 
-// RecordSpan records a plain span whose work already happened. Prefer
+// StartRetrieval starts a retrieval span under the trace root.
+func (t *Trace) StartRetrieval(opts SpanOptions) *Span { return t.start(opts, SpanTypeRetrieval) }
+
+// StartEmbedding starts an embedding span under the trace root.
+func (t *Trace) StartEmbedding(opts SpanOptions) *Span { return t.start(opts, SpanTypeEmbedding) }
+
+// StartReranker starts a reranker span under the trace root.
+func (t *Trace) StartReranker(opts SpanOptions) *Span { return t.start(opts, SpanTypeReranker) }
+
+// StartGuardrail starts a guardrail span under the trace root.
+func (t *Trace) StartGuardrail(opts SpanOptions) *Span { return t.start(opts, SpanTypeGuardrail) }
+
+// RecordSpan records a span whose work already happened. Prefer
 // [Trace.StartSpan]: a live handle measures the real start and end. Pass
 // StartedAt, EndedAt, or Duration so the span is not stamped at record time.
-func (t *Trace) RecordSpan(opts SpanOptions) *Span { return t.record(opts, typeSpan) }
+func (t *Trace) RecordSpan(opts SpanOptions) *Span { return t.record(opts, resolveSpanType(opts.Type)) }
 
 // RecordGeneration records a generation whose call already happened. Prefer
 // [Trace.StartGeneration]; see [Trace.RecordSpan] for timing.
-func (t *Trace) RecordGeneration(opts SpanOptions) *Span { return t.record(opts, typeGeneration) }
+func (t *Trace) RecordGeneration(opts SpanOptions) *Span { return t.record(opts, SpanTypeGeneration) }
 
 // RecordTool records a tool call that already happened. Prefer
 // [Trace.StartTool]; see [Trace.RecordSpan] for timing.
-func (t *Trace) RecordTool(opts SpanOptions) *Span { return t.record(opts, typeTool) }
+func (t *Trace) RecordTool(opts SpanOptions) *Span { return t.record(opts, SpanTypeTool) }
+
+// RecordRetrieval records a retrieval span whose work already happened.
+func (t *Trace) RecordRetrieval(opts SpanOptions) *Span { return t.record(opts, SpanTypeRetrieval) }
+
+// RecordEmbedding records an embedding span whose work already happened.
+func (t *Trace) RecordEmbedding(opts SpanOptions) *Span { return t.record(opts, SpanTypeEmbedding) }
+
+// RecordReranker records a reranker span whose work already happened.
+func (t *Trace) RecordReranker(opts SpanOptions) *Span { return t.record(opts, SpanTypeReranker) }
+
+// RecordGuardrail records a guardrail span whose work already happened.
+func (t *Trace) RecordGuardrail(opts SpanOptions) *Span { return t.record(opts, SpanTypeGuardrail) }
+
+func resolveSpanType(spanType SpanType) SpanType {
+	if isValidSpanType(spanType) {
+		return spanType
+	}
+	return SpanTypeSpan
+}
 
 // start opens a live span.
-func (t *Trace) start(opts SpanOptions, spanType string) *Span {
+func (t *Trace) start(opts SpanOptions, spanType SpanType) *Span {
 	if t == nil {
 		return nil
 	}
@@ -194,7 +265,7 @@ func (t *Trace) start(opts SpanOptions, spanType string) *Span {
 }
 
 // record adds a span that is already complete.
-func (t *Trace) record(opts SpanOptions, spanType string) *Span {
+func (t *Trace) record(opts SpanOptions, spanType SpanType) *Span {
 	if t == nil {
 		return nil
 	}
@@ -206,12 +277,12 @@ func (t *Trace) record(opts SpanOptions, spanType string) *Span {
 // add appends a span, sealing it first when seal is set. It returns nil once
 // the trace has ended: the first End fixes the request every send uses, so a
 // later child could never be delivered.
-func (t *Trace) add(opts SpanOptions, spanType string, seal func(*Span)) *Span {
+func (t *Trace) add(opts SpanOptions, spanType SpanType, seal func(*Span)) *Span {
 	span := &Span{
 		trace:     t,
-		id:        firstNonEmpty(opts.ID, t.client.newID()),
-		parentID:  opts.ParentID,
-		name:      firstNonEmpty(opts.Name, spanType),
+		id:        firstNonEmpty(normalizeNonBlank(opts.ID), t.client.newID()),
+		parentID:  normalizeNonBlank(opts.ParentID),
+		name:      firstNonEmpty(normalizeNonBlank(opts.Name), string(spanType)),
 		spanType:  spanType,
 		startedAt: opts.StartedAt,
 		data:      normalizeOptions(opts),
@@ -259,12 +330,12 @@ func recordedTiming(opts SpanOptions, now time.Time) (startedAt, endedAt time.Ti
 // in a goroutine, when that wait must stay out of the request path. A
 // rejection by Lemma is an [*IngestError] inside the returned error.
 //
-// A delivered trace is never sent again: a later End returns nil. After a
-// failed send, a later End resends the same request, with the same span IDs,
-// which Lemma deduplicates. Only the first End's arguments apply. An End that
-// arrives while a send is in flight waits for it and returns its result.
-// Children still open at the first End are closed as failed, and spans
-// started after it are dropped.
+// A delivered trace (or one dropped by [Config.BeforeSend]) is never sent
+// again: a later End returns nil. After a failed send, a later End resends the
+// same request, with the same span IDs, which Lemma deduplicates. Only the
+// first End's arguments apply. An End that arrives while a send is in flight
+// waits for it and returns its result. Children still open at the first End
+// are closed as failed, and spans started after it are dropped.
 func (t *Trace) End(end TraceEnd) (err error) {
 	if t == nil {
 		return nil
@@ -283,15 +354,21 @@ func (t *Trace) End(end TraceEnd) (err error) {
 	}
 	if action == actionSeal {
 		// Only the End that claimed the seal runs the caller's code
-		// (MarshalJSON, Error) and reads the clock, and it does so outside
-		// the lock, as everywhere else in this package.
+		// (MarshalJSON, Error, BeforeSend) and reads the clock, and it does so
+		// outside the lock, as everywhere else in this package.
 		endedAt := end.EndedAt
 		if endedAt.IsZero() {
 			endedAt = t.client.now()
 		}
-		if body, err = t.seal(snapshot(end.Output), failureMessage(end.Error), endedAt); err != nil {
+		var dropped bool
+		body, dropped, err = t.seal(snapshot(end.Output), failureMessage(end.Error), normalizeStatus(end.Status), endedAt)
+		if err != nil {
 			t.finishAttempt(attempt, eventUnbuildable, err)
 			return err
+		}
+		if dropped {
+			t.finishAttempt(attempt, eventSent, nil)
+			return nil
 		}
 	}
 	err = t.deliverRecovered(body)
@@ -317,14 +394,29 @@ func (t *Trace) beginEnd() (*sendAttempt, endAction, []byte) {
 	return t.attempt, step.action, t.body
 }
 
-// seal applies the first End's values, closes children still open, and
-// builds and stores the request every send of this trace uses.
-func (t *Trace) seal(output rawJSON, failure string, endedAt time.Time) ([]byte, error) {
+// seal applies the first End's values, closes children still open, shapes the
+// payload outside t.mu (dedup, BeforeSend, payload cap, optional gzip), and
+// stores the request every send of this trace uses.
+func (t *Trace) seal(output rawJSON, failure string, status Status, endedAt time.Time) ([]byte, bool, error) {
 	t.mu.Lock()
-	defer t.mu.Unlock()
-	body, err := t.sealLocked(output, failure, endedAt)
+	body, err := t.sealLocked(output, failure, status, endedAt)
+	t.mu.Unlock()
+	if err != nil {
+		return nil, false, err
+	}
+
+	body, dropped, err := t.client.shapeAndEncode(t.id, body)
+	if err != nil {
+		return nil, false, err
+	}
+	if dropped {
+		return nil, true, nil
+	}
+
+	t.mu.Lock()
 	t.body = body
-	return body, err
+	t.mu.Unlock()
+	return body, false, nil
 }
 
 // finishAttempt records how a send ended and releases its waiters.
@@ -347,10 +439,10 @@ func (t *Trace) deliverRecovered(body []byte) (err error) {
 	return t.client.deliver(t.id, body)
 }
 
-// sealLocked applies the first End (the output, the failure, and the end
-// time), closes children still open, and builds the request every send of
-// this trace uses. It runs none of the caller's code. The caller holds t.mu.
-func (t *Trace) sealLocked(output rawJSON, failure string, endedAt time.Time) (body []byte, err error) {
+// sealLocked applies the first End (the output, the failure, the status, and
+// the end time), closes children still open, and marshals the canonical
+// payload. It runs none of the caller's code. The caller holds t.mu.
+func (t *Trace) sealLocked(output rawJSON, failure string, status Status, endedAt time.Time) (body []byte, err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
 			body, err = nil, fmt.Errorf("lemma: dropped trace %s before sending: panic: %v", t.id, recovered)
@@ -358,6 +450,9 @@ func (t *Trace) sealLocked(output rawJSON, failure string, endedAt time.Time) (b
 	}()
 	if output != nil {
 		t.output = output
+	}
+	if status != "" {
+		t.status = status
 	}
 	if failure != "" {
 		t.failure = failure
@@ -368,33 +463,119 @@ func (t *Trace) sealLocked(output rawJSON, failure string, endedAt time.Time) (b
 			span.finish(endedAt, true)
 		}
 	}
-	// Spans go out in start order whatever order they were recorded in.
-	// The sort is stable, so spans that started together keep call order.
+
 	spans := make([]*Span, len(t.spans))
 	copy(spans, t.spans)
-	sort.SliceStable(spans, func(i, j int) bool {
-		return spans[i].startedAt.Before(spans[j].startedAt)
-	})
-	payload := wirePayload{
-		ProjectID: t.client.projectID,
-		Trace: wireTrace{
-			ID:         t.id,
-			Name:       t.name,
-			Input:      t.input,
-			Output:     t.output,
-			Metadata:   t.metadata,
-			ThreadID:   t.threadID,
-			UserID:     t.userID,
-			Release:    t.client.release,
-			StartedAt:  formatTime(t.startedAt),
-			EndedAt:    formatTime(laterOf(t.startedAt, endedAt)),
-			DurationMs: elapsedMs(t.startedAt, endedAt),
-			Error:      t.failure,
-			Spans:      make([]*wireSpan, 0, len(spans)),
-		},
+
+	byID := make(map[string]*Span, len(spans))
+	for _, span := range spans {
+		if _, exists := byID[span.id]; !exists {
+			byID[span.id] = span
+		}
 	}
+
+	// Enforce parent-child temporal containment: extend ancestor windows when a
+	// descendant starts earlier or ends later, recomputing duration_ms and TTFT.
+	for _, span := range spans {
+		visited := map[string]bool{span.id: true}
+		cur := span
+		for cur.parentID != "" {
+			if visited[cur.parentID] {
+				break
+			}
+			visited[cur.parentID] = true
+			parent := byID[cur.parentID]
+			if parent == nil {
+				break
+			}
+			changed := false
+			if cur.startedAt.Before(parent.startedAt) {
+				parent.startedAt = cur.startedAt
+				changed = true
+			}
+			if cur.endedAt.After(parent.endedAt) {
+				parent.endedAt = cur.endedAt
+				changed = true
+			}
+			if changed {
+				parent.measured = true
+				parent.syncWireTimingLocked()
+			}
+			cur = parent
+		}
+	}
+
+	// Extend trace root bounds so every span fits within [started_at, ended_at].
+	rootStartedAt := t.startedAt
+	rootEndedAt := laterOf(t.startedAt, endedAt)
+	for _, span := range spans {
+		if span.startedAt.Before(rootStartedAt) {
+			rootStartedAt = span.startedAt
+		}
+		if span.endedAt.After(rootEndedAt) {
+			rootEndedAt = span.endedAt
+		}
+	}
+
+	// Spans go out in start order with parents guaranteed before children even
+	// when timestamps match. The sort is stable, so sibling spans that started
+	// together keep call order.
+	depths := make(map[*Span]int, len(spans))
+	for _, span := range spans {
+		d := 0
+		visited := map[string]bool{span.id: true}
+		for parentID := span.parentID; parentID != ""; {
+			if visited[parentID] {
+				break
+			}
+			visited[parentID] = true
+			parent := byID[parentID]
+			if parent == nil {
+				break
+			}
+			d++
+			parentID = parent.parentID
+		}
+		depths[span] = d
+	}
+	sort.SliceStable(spans, func(i, j int) bool {
+		if !spans[i].startedAt.Equal(spans[j].startedAt) {
+			return spans[i].startedAt.Before(spans[j].startedAt)
+		}
+		return depths[spans[i]] < depths[spans[j]]
+	})
+
+	resolvedStatus := t.status
+	resolvedOutput := t.output
 	if t.failure != "" {
-		payload.Trace.Status = statusError
+		resolvedStatus = StatusError
+	}
+	if resolvedStatus == StatusError {
+		// Error precedence: omit output when status is ERROR or error is set.
+		resolvedOutput = nil
+	}
+
+	payload := wirePayload{
+		SchemaVersion: SchemaVersion,
+		ProjectID:     t.client.projectID,
+		Trace: wireTrace{
+			ID:          t.id,
+			Name:        t.name,
+			Input:       t.input,
+			Output:      resolvedOutput,
+			Status:      string(resolvedStatus),
+			Error:       t.failure,
+			ThreadID:    t.threadID,
+			UserID:      t.userID,
+			Release:     t.release,
+			Environment: t.environment,
+			Tags:        t.tags,
+			StartedAt:   formatTime(rootStartedAt),
+			EndedAt:     formatTime(rootEndedAt),
+			DurationMs:  elapsedMs(rootStartedAt, rootEndedAt),
+			Metadata:    t.metadata,
+			Spans:       make([]*wireSpan, 0, len(spans)),
+		},
 	}
 	for _, span := range spans {
 		payload.Trace.Spans = append(payload.Trace.Spans, span.wire)
