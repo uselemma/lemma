@@ -40,6 +40,7 @@ test("validate fails with diagnostics kept", async () => {
   assert.equal(r.status, "failed");
   assert.equal(r.details.diagnostics[0].rule, "missing-nav-page");
   assert.equal(r.details.diagnostics[0].line, 4);
+  assert.deepEqual(r.details.problems, [{ file: "docs/docs.json", line: 4, message: "no file" }]);
 });
 
 test("validate that passed without the strict build is not_run", async () => {
@@ -74,6 +75,8 @@ test("broken-links fails on the captured fixture and keeps the wrapped link", as
   assert.equal(r.details.brokenCount, 1);
   assert.deepEqual(r.details.broken, [{ file: "changelog/docs.mdx",
     link: "/tracing/troubleshooting/common-issues#cloudflare-workers-drop-every-trace-with-illegal-invocation" }]);
+  assert.deepEqual(r.details.problems, [{ file: "docs/changelog/docs.mdx",
+    message: "Broken link /tracing/troubleshooting/common-issues#cloudflare-workers-drop-every-trace-with-illegal-invocation" }]);
 });
 
 test("broken-links passes the clean fixture despite spinner escapes", async () => {

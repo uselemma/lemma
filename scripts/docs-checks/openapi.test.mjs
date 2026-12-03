@@ -45,14 +45,3 @@ test("an unreadable docs.json is reported, not thrown", async () => {
   assert.match(await unreachableApiDescription({ docsDir, fetchImpl: fetch }), /docs\.json/);
 });
 
-test("a check behind an unreachable API description is not_run without running; a reachable one runs", async () => {
-  const { gatedOnApiDescription } = await import("./openapi.mjs");
-  let ran = 0;
-  const run = async () => { ran++; return { check: "mint-validate", status: "passed" }; };
-  const down = await gatedOnApiDescription("mint-validate", run, async () => "it's down")();
-  assert.equal(down.status, "not_run");
-  assert.deepEqual(down.reasons, ["it's down"]);
-  assert.equal(ran, 0);
-  assert.equal((await gatedOnApiDescription("mint-validate", run, async () => null)()).status, "passed");
-  assert.equal(ran, 1);
-});

@@ -11,7 +11,7 @@ import { exec } from "./exec.mjs";
 import { runMintValidate, MINT } from "./mint-validate.mjs";
 import { runMintBrokenLinks } from "./mint-broken-links.mjs";
 import { runSkillCheck } from "./skill-check.mjs";
-import { gatedOnApiDescription, unreachableApiDescription } from "./openapi.mjs";
+import { unreachableApiDescription } from "./openapi.mjs";
 import { annotations, summary } from "./report.mjs";
 
 const named = (checkName, fn) => Object.assign(fn, { checkName });
@@ -55,10 +55,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const startedAt = new Date().toISOString();
 
   // Mint fails with missing pages and broken links when it can't fetch the API
-  // description; that's an outage, not a docs problem, so report not_run.
-  let apiDown;
-  const probe = () => (apiDown ??= unreachableApiDescription({ docsDir }));
-  const mint = (check, run) => named(check, gatedOnApiDescription(check, run, probe));
+  // description; that's an outage, not a docs problem, so the mint checks
+  // report not_run without running. Probed once, before anything installs.
+  const apiDown = await unreachableApiDescription({ docsDir });
+  const mint = (check, run) => named(check, apiDown ? async () => result({ check, status: "not_run", checked: null, skipped: null, reasons: [apiDown] }) : run);
   const checks = selectChecks([
     mint("mint-validate", () => runMintValidate({ docsDir, exec })),
     mint("mint-broken-links", () => runMintBrokenLinks({ docsDir, exec })),
@@ -66,7 +66,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   ], values.skip);
   // The mint checks run at the same time; install the CLI once first so two
   // npx installs don't race. A failed install shows up in the checks.
-  if (checks.some((c) => c.checkName.startsWith("mint-"))) await exec("npx", ["-y", "-p", MINT, "true"], { cwd: docsDir, timeoutMs: 5 * 60_000 });
+  if (!apiDown && checks.some((c) => c.checkName.startsWith("mint-"))) await exec("npx", ["-y", "-p", MINT, "true"], { cwd: docsDir, timeoutMs: 5 * 60_000 });
   const results = await runAll(checks);
 
   const report = { repo, sha: head.stdout.trim() || null, mint: MINT, startedAt, skipped: values.skip, results };

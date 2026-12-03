@@ -5,7 +5,6 @@
 
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { result } from "./result.mjs";
 
 const TIMEOUT_MS = 30_000;
 
@@ -44,10 +43,3 @@ export async function unreachableApiDescription({ docsDir, fetchImpl = fetch }) 
   return null;
 }
 
-/** `run`, unless `probe` (shared by the mint checks) says the API description is unreachable: then not_run without running. */
-export function gatedOnApiDescription(check, run, probe) {
-  return async () => {
-    const reason = await probe();
-    return reason ? result({ check, status: "not_run", checked: null, skipped: null, reasons: [reason] }) : run();
-  };
-}
