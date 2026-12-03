@@ -117,3 +117,40 @@ test("GitHub calls send auth and version headers", async () => {
   assert.equal(seen[0].opts.headers["X-GitHub-Api-Version"], "2022-11-28");
   assert.ok(seen[0].opts.signal);
 });
+
+test("listOpenPulls and pullFiles follow Link next", async () => {
+  const open = `${API}/pulls?state=open&per_page=100`;
+  const files = `${API}/pulls/5/files?per_page=100`;
+  const c = gh({
+    [open]: json([{ number: 4 }], { headers: { Link: `<${open}&page=2>; rel="next"` } }),
+    [`${open}&page=2`]: json([{ number: 5 }]),
+    [files]: json([{ filename: "a" }], { headers: { Link: `<${files}&page=2>; rel="next"` } }),
+    [`${files}&page=2`]: json([{ filename: "b" }]),
+  });
+  assert.deepEqual((await c.listOpenPulls()).map((p) => p.number), [4, 5]);
+  assert.deepEqual((await c.pullFiles(5)).map((f) => f.filename), ["a", "b"]);
+});
+
+test("latestDocsRunForHead returns the newest Docs run for a commit, or null", async () => {
+  const url = `${API}/actions/workflows/docs.yml/runs?event=pull_request&head_sha=abc&per_page=1`;
+  assert.deepEqual(await gh({ [url]: json({ workflow_runs: [{ id: 9, status: "completed" }] }) }).latestDocsRunForHead("abc"), { id: 9, status: "completed" });
+  assert.equal(await gh({ [url]: json({ workflow_runs: [] }) }).latestDocsRunForHead("abc"), null);
+  await assert.rejects(gh({}).latestDocsRunForHead("abc"), Unavailable);
+});
+
+test("rerunWorkflowRun POSTs with the token, and a refusal is Unavailable naming the status", async () => {
+  const url = `${API}/actions/runs/9/rerun`;
+  const seen = [];
+  await gh({ [url]: new Response(null, { status: 201 }) }, seen).rerunWorkflowRun(9);
+  assert.equal(seen[0].opts.method, "POST");
+  assert.equal(seen[0].opts.headers.Authorization, "Bearer t");
+  await assert.rejects(gh({ [url]: new Response("{}", { status: 403 }) }).rerunWorkflowRun(9), (e) => e instanceof Unavailable && /403/.test(e.message));
+  await assert.rejects(gh({}).rerunWorkflowRun(9), Unavailable);
+});
+
+test("the GitHub methods need a token and the repository passed in", async () => {
+  const seen = [];
+  const c = makeClient({ repo: "o/r", token: "t", fetchImpl: fake({ "https://api.github.com/repos/o/r/pulls?state=open&per_page=100": json([]) }, seen) });
+  assert.deepEqual(await c.listOpenPulls(), []);
+  await assert.rejects(makeClient({ fetchImpl: fake({}) }).rerunWorkflowRun(1), /GITHUB_TOKEN/);
+});

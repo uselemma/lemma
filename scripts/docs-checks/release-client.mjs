@@ -24,14 +24,14 @@ export function makeClient({ token, fetchImpl = fetch, repo = "uselemma/lemma", 
   const base = `${GITHUB}/repos/${repo}`;
 
   /** Fetches a URL; returns the Response (404 included), throws Unavailable on other failures. */
-  async function request(url, headers) {
+  async function request(url, headers, method = "GET") {
     let res;
     try {
-      res = await fetchImpl(url, { headers, signal: AbortSignal.timeout(timeoutMs) });
+      res = await fetchImpl(url, { method, headers, signal: AbortSignal.timeout(timeoutMs) });
     } catch (err) {
       throw new Unavailable(`Could not reach ${new URL(url).host}: ${err.message}`);
     }
-    if (!res.ok && res.status !== 404) throw new Unavailable(`${new URL(url).host} answered ${res.status} for ${url}.`);
+    if (!res.ok && res.status !== 404) throw new Unavailable(`${new URL(url).host} answered ${res.status} for ${method} ${url}.`);
     return res;
   }
 
@@ -43,19 +43,19 @@ export function makeClient({ token, fetchImpl = fetch, repo = "uselemma/lemma", 
     }
   }
 
-  /** GET a GitHub URL; returns { res, data } with data null on 404 when allow404, else 404 is Unavailable. */
-  async function github(url, { allow404 = false } = {}) {
+  /** Calls a GitHub URL; returns { res, data } with data null on 404 when allow404, else 404 is Unavailable. Only a GET's body is read. */
+  async function github(url, { allow404 = false, method = "GET" } = {}) {
     if (!token) throw new Unavailable("GITHUB_TOKEN is not set");
     const res = await request(url, {
       Accept: "application/vnd.github+json",
       Authorization: `Bearer ${token}`,
       "X-GitHub-Api-Version": "2022-11-28",
-    });
+    }, method);
     if (res.status === 404) {
       if (allow404) return { res, data: null };
-      throw new Unavailable(`GitHub answered 404 for ${url}.`);
+      throw new Unavailable(`GitHub answered 404 for ${method} ${url}.`);
     }
-    return { res, data: await readJson(res, url) };
+    return { res, data: method === "GET" ? await readJson(res, url) : null };
   }
 
   /** GET every page of a GitHub list, following Link rel="next". */
@@ -76,11 +76,30 @@ export function makeClient({ token, fetchImpl = fetch, repo = "uselemma/lemma", 
     return readJson(res, url);
   }
 
+  /** Every file a pull request changes, as GitHub returns them. */
+  const pullFiles = (n) => githubList(`${base}/pulls/${n}/files?per_page=100`);
+
   return {
+    /** Every open pull request, as GitHub returns them. */
+    listOpenPulls: () => githubList(`${base}/pulls?state=open&per_page=100`),
+
+    pullFiles,
+
+    /** The newest Docs workflow run for a pull request's head commit, or null. */
+    async latestDocsRunForHead(sha) {
+      const { data } = await github(`${base}/actions/workflows/docs.yml/runs?event=pull_request&head_sha=${sha}&per_page=1`);
+      return data?.workflow_runs?.[0] ?? null;
+    },
+
+    /** Reruns a workflow run. */
+    async rerunWorkflowRun(id) {
+      await github(`${base}/actions/runs/${id}/rerun`, { method: "POST" });
+    },
+
     async pull(n) {
       const { data: pr } = await github(`${base}/pulls/${n}`, { allow404: true });
       if (!pr || !("merge_commit_sha" in pr) || !pr.head) return null;
-      const files = await githubList(`${base}/pulls/${n}/files?per_page=100`);
+      const files = await pullFiles(n);
       return {
         number: pr.number,
         state: pr.state,
