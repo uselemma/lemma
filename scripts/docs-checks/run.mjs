@@ -17,6 +17,7 @@ import { runReleaseSources } from "./release-sources.mjs";
 import { runReleaseBump } from "./release-bump.mjs";
 import { makeClient } from "./release-client.mjs";
 import { readVersion } from "./release-sdks.mjs";
+import { mergeBase } from "./release-commit.mjs";
 import { annotations, summary } from "./report.mjs";
 
 const named = (checkName, fn) => Object.assign(fn, { checkName });
@@ -36,14 +37,24 @@ export function releaseChecks({ pr, base, head, main = base, repoRoot, client, e
     if (r.code !== 0) throw new Error(`git ${args[0]} failed: ${(r.error || r.stderr || "timed out").trim()}`);
     return r.stdout;
   };
-  const versionAt = async (sdk, side) => readVersion(sdk, await git(["show", `${side === "base" ? base : head}:${sdk.versionFile}`]));
+  // A PR's own change runs from where it branched off, not from base's tip; computed once for both checks.
+  let mb;
+  const branchPoint = () => (mb ??= mergeBase({ base, head, repoRoot, run }));
+  const notRun = (check, reason) => result({ check, status: "not_run", checked: null, skipped: null, reasons: [reason] });
   return [
-    named("release-sources", () => runReleaseSources({ pr: number, base, head, main, repoRoot, client: github })),
+    named("release-sources", async () => {
+      const { commit, error } = await branchPoint();
+      if (error) return notRun("release-sources", error);
+      return runReleaseSources({ pr: number, base, head, main, mergeBase: commit, repoRoot, client: github });
+    }),
     // Part C is advisory: when git can't answer, it warns instead of blocking the job.
     named("release-bump", async () => {
       let reason;
       try {
-        const changedFiles = (await git(["diff", "--name-only", "--no-renames", "--end-of-options", base, head])).split("\n").filter(Boolean);
+        const { commit: from, error } = await branchPoint();
+        if (error) throw new Error(error);
+        const versionAt = async (sdk, side) => readVersion(sdk, await git(["show", `${side === "base" ? from : head}:${sdk.versionFile}`]));
+        const changedFiles = (await git(["diff", "--name-only", "--no-renames", "--end-of-options", from, head])).split("\n").filter(Boolean);
         const r = await runReleaseBump({ changedFiles, versionAt });
         if (r?.status !== "not_run") return r;
         reason = r.reasons.join("; ");

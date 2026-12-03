@@ -157,7 +157,7 @@ test("release-bump turns a git failure into a skip with a warning, never not_run
   const repo = await sdkRepo("1.0.0");
   const badDiff = await bumpCheck({ ...repo, base: "0000000000000000000000000000000000000000" });
   assert.equal(badDiff.status, undefined);
-  assert.match(badDiff.skipped, /^couldn't check: git diff failed/);
+  assert.match(badDiff.skipped, /^couldn't check: git merge-base failed/);
   assert.deepEqual(badDiff.warnings, [{ message: `release-bump ${badDiff.skipped}` }]);
 
   const newSdk = await bumpCheck(await sdkRepo("1.0.0", { versionAtBase: false }));
@@ -165,5 +165,39 @@ test("release-bump turns a git failure into a skip with a warning, never not_run
   assert.equal(newSdk.warnings.length, 1);
 
   const throwing = await bumpCheck(repo, { exec: async () => { throw new Error("spawn broke"); } });
-  assert.deepEqual(throwing, { check: "release-bump", skipped: "couldn't check: spawn broke", warnings: [{ message: "release-bump couldn't check: spawn broke" }] });
+  assert.deepEqual(throwing, { check: "release-bump", skipped: "couldn't check: git merge-base failed: spawn broke", warnings: [{ message: "release-bump couldn't check: git merge-base failed: spawn broke" }] });
+});
+
+test("release-bump measures a branch behind main from its merge-base: main's SDK change isn't the PR's", async () => {
+  const { mkdtemp, mkdir, writeFile } = await import("node:fs/promises");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = await mkdtemp(join(tmpdir(), "release-bump-behind-"));
+  const git = async (...args) => (await exec("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir })).stdout.trim();
+  const put = async (path, text) => { await mkdir(join(dir, path, ".."), { recursive: true }); await writeFile(join(dir, path), text); };
+  await git("init", "-q", "-b", "main");
+  await put("packages/py/tracing/src/uselemma_tracing/a.py", "x = 1\n");
+  await put("packages/py/tracing/pyproject.toml", 'version = "1.0.0"\n');
+  await git("add", "-A"); await git("commit", "-qm", "base");
+  await git("checkout", "-q", "-b", "docs");
+  await put("docs/a.mdx", "# a\n");
+  await git("add", "-A"); await git("commit", "-qm", "docs only");
+  const head = await git("rev-parse", "HEAD");
+  await git("checkout", "-q", "main");
+  await put("packages/py/tracing/src/uselemma_tracing/a.py", "x = 2\n");
+  await git("add", "-A"); await git("commit", "-qm", "main merges SDK source");
+  const base = await git("rev-parse", "HEAD");
+  const r = await bumpCheck({ dir, base, head });
+  assert.equal(r.status, undefined, JSON.stringify(r));
+  assert.equal(r.skipped, "No SDK source changed.");
+  assert.deepEqual(r.warnings, []);
+});
+
+test("release-sources is not_run when git can't find the merge-base", async () => {
+  const { releaseChecks } = await import("./run.mjs");
+  const repo = await sdkRepo("1.0.0");
+  const checks = releaseChecks({ pr: 1, base: "0000000000000000000000000000000000000000", head: repo.head, repoRoot: repo.dir, client: {} });
+  const [r] = await runAll(checks.filter((c) => c.checkName === "release-sources"));
+  assert.equal(r.status, "not_run");
+  assert.match(r.reasons[0], /^git merge-base failed/);
 });

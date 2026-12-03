@@ -3,7 +3,7 @@ import { result } from "./result.mjs";
 import { SDKS, SDK_PAGE_MARKERS, sdkForSource, isDocs, readVersion } from "./release-sdks.mjs";
 import { parseCitations } from "./release-citations.mjs";
 import { Unavailable } from "./release-client.mjs";
-import { releaseCommit } from "./release-commit.mjs";
+import { releaseCommit, mergeBase } from "./release-commit.mjs";
 
 const CHECK = "release-sources";
 const SKIP_LABEL = "release-check: skip";
@@ -20,9 +20,11 @@ class NotRun extends Error {}
 
 /**
  * Part A: fails a docs PR that cites SDK code no published release contains, and warns when a later release changed it.
- * `base`/`head` are the PR's own diff; `main` is the current tip of main (defaults to `base`), used for cited PRs and releases.
+ * The PR's own change is measured from `merge-base(base, head)` to `head` (pass `mergeBase` when it's already known), so
+ * what main changed since the branch point isn't counted as the PR's. `main` is the current tip of main (defaults to
+ * `base`), used for cited PRs and releases.
  */
-export async function runReleaseSources({ pr, base, head, main = base, repoRoot, client, now = Date.now() }) {
+export async function runReleaseSources({ pr, base, head, main = base, mergeBase: from, repoRoot, client, now = Date.now() }) {
   const git = (args) => exec("git", args, { cwd: repoRoot, timeoutMs: GIT_TIMEOUT_MS });
   const gitOrNotRun = async (args) => {
     const r = await git(args);
@@ -37,8 +39,13 @@ export async function runReleaseSources({ pr, base, head, main = base, repoRoot,
   const notRun = (reasons, details = {}) => result({ check: CHECK, status: "not_run", checked: null, skipped: null, reasons, details });
 
   try {
+    if (!from) {
+      const mb = await mergeBase({ base, head, repoRoot });
+      if (mb.error) throw new NotRun(mb.error);
+      from = mb.commit;
+    }
     // 1. Only PRs that change docs pages.
-    const changed = (await gitOrNotRun(["diff", "--name-only", "--no-renames", "--end-of-options", base, head])).split("\n").filter(Boolean);
+    const changed = (await gitOrNotRun(["diff", "--name-only", "--no-renames", "--end-of-options", from, head])).split("\n").filter(Boolean);
     const docs = changed.filter(isDocs);
     if (docs.length === 0) return { skipped: "no docs change", warnings: [] };
 
@@ -106,13 +113,13 @@ export async function runReleaseSources({ pr, base, head, main = base, repoRoot,
     if (checked === 0) return { skipped: "no cited PR changed SDK source", warnings: [] };
 
     const releases = new Map();
-    /** The release a cited SDK change must be in: this PR's base when it bumps the version, else the published one. */
+    /** The release a cited SDK change must be in: this PR's merge when it bumps the version, else the published one. */
     const releaseFor = async (sdk) => {
       if (releases.has(sdk.id)) return releases.get(sdk.id);
       let release;
       const headText = await show(head, sdk.versionFile);
       const headVersion = headText === null ? null : readVersion(sdk, headText);
-      const baseText = await show(base, sdk.versionFile);
+      const baseText = await show(from, sdk.versionFile);
       const baseVersion = baseText === null ? null : readVersion(sdk, baseText);
       // 7. Go publishes only on a tag, so its version bump isn't a release.
       if (sdk.registry !== "go-tag" && headVersion && baseVersion && headVersion !== baseVersion) {

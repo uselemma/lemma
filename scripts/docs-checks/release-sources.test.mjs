@@ -351,3 +351,22 @@ test("6: a main PR whose merge commit isn't on main yet is not run", async () =>
   assert.deepEqual(r.reasons, ["#231's merge commit isn't on main yet; rerun after it lands"]);
   assert.ok(!client.calls.some(([n]) => n === "mergedPullForHead"));
 });
+
+test("1: a branch behind main is measured from its merge-base, so main's release isn't the PR's own", async () => {
+  const { dir, c } = makeRepo();
+  // The docs PR forked at 7.15.0; main then released 7.16.0 and merged #210, which no release contains.
+  const fork = docsPr(dir, c.r715);
+  const m210 = commit(dir, { [SERIALIZE]: "v4\n" }, "#210 after 7.16.0");
+  const client = fakeClient(dir, { body: "Based on #210", pulls: { 210: pyPull(210, m210) } });
+  const r = await runReleaseSources({ pr: 999, base: m210, head: fork.head, main: m210, repoRoot: dir, client, now: Date.UTC(2026, 0, 30) });
+  assert.equal(r.status, "failed", JSON.stringify(r));
+  assert.match(r.details.problems[0].message, /^uselemma-tracing 7\.16\.0 doesn't contain #210;/);
+});
+
+test("1: a merge-base git can't find is not run", async () => {
+  const { dir, c } = makeRepo();
+  const pr = docsPr(dir, c.r716);
+  const r = await runReleaseSources({ pr: 999, base: "0000000000000000000000000000000000000000", head: pr.head, repoRoot: dir, client: fakeClient(dir) });
+  assert.equal(r.status, "not_run");
+  assert.match(r.reasons[0], /^git merge-base failed/);
+});

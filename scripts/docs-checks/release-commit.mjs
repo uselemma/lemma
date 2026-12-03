@@ -3,6 +3,18 @@ import { readVersion } from "./release-sdks.mjs";
 
 const GIT_TIMEOUT_MS = 30_000;
 
+/** The commit a PR branched from (`git merge-base base head`): { commit } or { error }. */
+export async function mergeBase({ base, head, repoRoot, run = exec }) {
+  try {
+    const r = await run("git", ["merge-base", "--end-of-options", base, head], { cwd: repoRoot, timeoutMs: GIT_TIMEOUT_MS });
+    const commit = r.code === 0 ? r.stdout.trim() : "";
+    if (commit) return { commit };
+    return { error: `git merge-base failed: ${(r.error || r.stderr || (r.code === 0 ? "no common commit" : "timed out")).trim()}` };
+  } catch (error) {
+    return { error: `git merge-base failed: ${error?.message ?? error}` };
+  }
+}
+
 /** Finds the commit on `base` that a published SDK version was released from. */
 export async function releaseCommit({ sdk, published, base, repoRoot, now = Date.now() }) {
   if (sdk.registry === "go-tag") {
