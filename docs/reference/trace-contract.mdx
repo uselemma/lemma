@@ -93,18 +93,21 @@ Ingest accepts a name-only trace. Semantic fields are not HTTP-required, but wit
 
 ### Envelope and validation
 
-| Field | Ingest rule |
-| --- | --- |
-| Body | Must be a JSON object |
-| `project_id` | Required UUID |
-| `trace` | Required object |
-| `trace.name` | Required non-empty string |
-| `trace.spans[].name` | Required non-empty string for each span |
-| Span `id` values | Must be unique within the payload when provided |
-| `status` | Exact `"OK"` or `"ERROR"` on the trace or a span. Ingest ignores any other value |
-| Authorization | Required; missing credentials return `401` |
+<Note>
+  `contract/trace-contract.v1.schema.json` defines the canonical `schema_version: 1` wire contract below. Rollout of top-level `schema_version: 1` emission across the TypeScript, Python, and Go SDKs is in progress; during rollout, ingest also accepts omitted `schema_version` as `1` and legacy pre-flattened SDK attributes.
+</Note>
 
-Successful ingest returns **201**. Invalid shape returns **400**. Missing `trace.id` or span `id` values are generated server-side. Missing or invalid `spans[].type` defaults to `"span"`. Missing `parent_id` attaches the child under the synthetic root.
+{/* BEGIN GENERATED: v1-envelope-fields */}
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `schema_version` | `1` | Yes | Canonical wire contract version. Must be 1 for v1 payloads; ingest treats an omitted value as 1 during rollout and rejects unknown versions with 400. |
+| `project_id` | `string` (UUID) | Yes | UUID of the Lemma project receiving this trace. |
+| `trace` | `Trace` | Yes | Complete trace record for one agent execution, including all child spans. |
+
+{/* END GENERATED: v1-envelope-fields */}
+
+Successful ingest returns **201**. Invalid shape or an unknown `schema_version` returns **400**. Missing credentials return **401**. Payloads exceeding the 32&nbsp;MiB body limit or 5&nbsp;MiB per-span limit return **413**. Missing `trace.id` or span `id` values are generated server-side. Missing `spans[].type` defaults to `"span"`. Missing or `null` `parent_id` attaches the child under the synthetic root.
 
 Ingest stores `"OK"` or `"ERROR"` on the trace and on each span. Ingest ignores every other value, including `"UNSET"`, `"ok"`, and `null`, and returns **201**. Ingest stores an omitted status as unset. A non-empty `error` forces `ERROR` on the trace or span that contains it, even when `status` is `"OK"`.
 
@@ -130,6 +133,33 @@ The TypeScript SDK also caps each string value at 65,536 UTF-16 code units, abou
 
 The Go client applies the same cap, counting Unicode code points as the Python SDK does. It sends a `[]byte` as `"[binary N bytes]"` when the `[]byte` is the value itself or sits inside a `map[string]any` or `[]any`.
 
+### Payload cap and deduplication sentinels
+
+When optional payload capping (`max_payload_bytes`) or child-input deduplication (`deduplicate_span_inputs`) runs, the SDK replaces oversized or identical values with structured sentinel objects instead of dropping structural keys.
+
+{/* BEGIN GENERATED: v1-sentinel-fields */}
+
+#### Payload truncation sentinel (`TruncationSentinel`)
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `__lemma_truncated__` | `true` | Yes | Marker flag identifying a Lemma payload-cap truncation sentinel. |
+| `kind` | `string` | Yes | Reason the field was truncated (for example payload_cap). |
+| `original_bytes` | `integer` | Yes | UTF-8 byte length of the serialized value before truncation. |
+| `preview` | `string` | No | Optional leading preview excerpt when the original value was a string. |
+| `item_count` | `integer` | No | Optional element count when the original value was an array. |
+| `key_count` | `integer` | No | Optional key count when the original value was an object. |
+
+#### Input deduplication sentinel (`DeduplicationSentinel`)
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `__lemma_deduplicated__` | `true` | Yes | Marker flag identifying a Lemma input deduplication sentinel. |
+| `identical_to` | `"parent.input"` | Yes | Path on the parent span holding the identical input. |
+| `parent_id` | `string` | Yes | Span ID of the parent holding the original input. |
+
+{/* END GENERATED: v1-sentinel-fields */}
+
 ### Delivery and retries
 
 Deliver **one complete trace** when the execution (agent turn) finishes. This is required; patching a trace over time is not currently supported. Treat `ingest` as a single delivery, not an incremental merge API.
@@ -143,19 +173,30 @@ Deliver **one complete trace** when the execution (agent turn) finishes. This is
 
 ## Trace record
 
-| Field | Role |
-| --- | --- |
-| `id` | Stable identity for the execution; generated if omitted |
-| `name` | Agent / workflow name used for grouping and filtering |
-| `input` | Current user turn or execution entry point |
-| `output` | Final answer on success |
-| `error` / `status` | Failure message, plus exact `"OK"` or `"ERROR"`. Ingest ignores any other status and returns **201**. A non-empty `error` forces `ERROR`. Ingest stores an omitted status as unset |
-| `started_at` / `ended_at` / `duration_ms` | Trace timing |
-| `thread_id` | Groups multi-turn conversation traces |
-| `user_id` | Per-user slicing |
-| `release` | Optional: the deployed version, such as the commit SHA, from the SDK client (`release` / `LEMMA_RELEASE`). Trimmed; empty, over 200 characters, or values with newlines, tabs, or carriage returns are omitted (unreleased) |
-| `metadata` | Arbitrary JSON attached to the root. `lemma` and keys starting with `lemma.` are [reserved](#reserved-keys) |
-| `spans` | Child work |
+The root `trace` object records execution-level identity, input, final output or error, routing context, and timing.
+
+{/* BEGIN GENERATED: v1-trace-fields */}
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | No | Stable execution ID (UUID preferred), unique per turn; generated server-side if omitted. |
+| `name` | `string` | Yes | Non-empty agent or workflow name used for grouping and filtering. |
+| `input` | `JsonValue` | No | Current user turn or execution entry point. |
+| `output` | `JsonValue` | No | Final answer on success; omit on error. |
+| `status` | `"OK"` \| `"ERROR"` | No | Exact status literal (`"OK"` or `"ERROR"`); omit for unset. Non-empty error forces ERROR at ingest. |
+| `error` | `string` | No | Failure message when the root execution failed. Non-empty error forces ERROR at ingest. |
+| `thread_id` | `string` | No | Canonical conversation ID grouping multi-turn traces (do not send a session_id alias). |
+| `user_id` | `string` | No | End-user identifier for per-user slicing. |
+| `release` | `string` | No | Deployed app version or commit SHA (trimmed, single-line, at most 200 characters). |
+| `environment` | `string` | No | Deployment environment such as production, staging, or dev (trimmed, single-line, at most 64 characters). |
+| `tags` | `string[]` | No | Flat filter tags (up to 32 trimmed non-empty single-line strings, each at most 64 characters). |
+| `started_at` | `string` (RFC 3339) | No | Wall-clock start time in RFC 3339 UTC format. |
+| `ended_at` | `string` (RFC 3339) | No | Wall-clock end time in RFC 3339 UTC format. |
+| `duration_ms` | `number` | No | Explicit measured duration in milliseconds; otherwise computed from ended_at - started_at. |
+| `metadata` | `Record<string, JsonValue>` | No | Customer JSON metadata attached to the root trace. Keys named lemma or starting with lemma. are reserved for Lemma. |
+| `spans` | `Span[]` | No | Child spans in the execution tree. Span id values must be unique within the payload when provided. |
+
+{/* END GENERATED: v1-trace-fields */}
 
 **Semantic guidance:** include root `input` and either `output` or `error`. Without them, the dashboard can show timing but not what the user asked or whether the run succeeded.
 
@@ -165,29 +206,121 @@ Callback traces set `output` from the return value unless you override it with `
 
 Every child is a named object in `trace.spans[]`.
 
-| Field | Role |
-| --- | --- |
-| `id` | Stable child identity; generated if omitted |
-| `parent_id` | Parent span ID; omit to attach under the synthetic root |
-| `name` | Human-readable operation name |
-| `type` | `"span"`, `"generation"`, or `"tool"` |
-| `input` / `output` | Operation arguments and result |
-| `error` / `status` | Same `"OK"` and `"ERROR"` rule as the trace record. Prefer `error` over inventing an output |
-| `started_at` / `ended_at` / `duration_ms` | Timing |
-| `model` | Generation model name |
-| `usage` | Token counts when the provider supplied them (omit when unknown) |
-| `attributes` | Flattened contract attributes and escape-hatch keys. `lemma` and keys starting with `lemma.` are [reserved](#reserved-keys) |
-| `metadata` | Arbitrary JSON for the child. `lemma` and keys starting with `lemma.` are [reserved](#reserved-keys) |
+{/* BEGIN GENERATED: v1-span-common-fields */}
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | No | Stable span ID, unique within the payload; generated server-side when omitted. |
+| `parent_id` | `string` \| `null` | No | Parent span ID. Omit or pass null to attach under the synthetic root span {traceId}:root. |
+| `name` | `string` | Yes | Non-empty human-readable operation name. |
+| `type` | `"generation"` \| `"tool"` \| `"retrieval"` \| `"embedding"` \| `"reranker"` \| `"guardrail"` \| `"span"` | No | Closed 7-kind span discriminator; defaults to `"span"` when omitted. |
+| `input` | `JsonValue` | No | Operation input payload. Optional on generation spans when llm_input_messages is supplied. |
+| `output` | `JsonValue` | No | Operation output payload on success; omit on error. Optional on generation spans when llm_output_messages is supplied. |
+| `started_at` | `string` (RFC 3339) | No | Wall-clock start time in RFC 3339 UTC format. |
+| `ended_at` | `string` (RFC 3339) | No | Wall-clock end time in RFC 3339 UTC format. |
+| `duration_ms` | `number` | No | Explicit measured duration in milliseconds; otherwise computed from ended_at - started_at or inferred from remaining parent duration. |
+| `status` | `"OK"` \| `"ERROR"` | No | Exact status literal (`"OK"` or `"ERROR"`); omit for unset. Non-empty error forces ERROR at ingest. |
+| `error` | `string` | No | Failure message when this span failed. Non-empty error forces ERROR at ingest. |
+| `input_mime_type` | `string` | No | MIME type of input (for example application/json or text/plain). |
+| `output_mime_type` | `string` | No | MIME type of output (for example application/json or text/plain). |
+| `metadata` | `Record<string, JsonValue>` | No | Customer JSON metadata for this span. Keys named lemma or starting with lemma. are reserved. |
+| `attributes` | `SpanAttributes` | No | SDK provenance attributes and customer escape-hatch key-value pairs. |
+
+{/* END GENERATED: v1-span-common-fields */}
 
 ### Typed children
 
-| Type | Use for | Semantic fields |
+The `type` field uses a closed 7-kind discriminator so each operation kind carries its own typed wire fields.
+
+{/* BEGIN GENERATED: v1-span-kinds */}
+
+| `type` | Use for | Type-specific wire fields |
 | --- | --- | --- |
-| `span` | Retrieval, ranking, planning, app logic | `input` + `output` (or `error`) |
-| `generation` | One LLM call | `model`, prompt/messages, completion (or `error`), optional `usage` |
-| `tool` | One tool invocation | tool `name`, arguments, result (or `error`) |
+| `"generation"` | Single LLM call | `model`, `provider`, `invocation_parameters`, `tools`, `llm_input_messages`, `llm_output_messages`, `usage`, `finish_reason`, `time_to_first_token_ms`, `prompt_template`, `prompt_template_variables`, `prompt_template_version` |
+| `"tool"` | Single tool invocation | `tool_name`, `tool_call_id`, `tool_description`, `tool_parameters`, `user_facing_message` |
+| `"retrieval"` | Vector, BM25, or document lookup | `retrieval_documents` |
+| `"embedding"` | Embedding model call | `model`, `provider`, `invocation_parameters`, `usage` |
+| `"reranker"` | Document reranking step | `model`, `provider`, `reranker_input_documents`, `reranker_output_documents` |
+| `"guardrail"` | Input or output safety or policy check | `guardrail_triggered` |
+| `"span"` | Generic workflow, chain, or sub-agent step | Common span fields only |
+
+{/* END GENERATED: v1-span-kinds */}
 
 Type is a discriminator. Setting `model` alone does not make a generation; set `type: "generation"`.
+
+### Kind-specific span fields
+
+Each span kind accepts its own top-level wire fields in addition to the common span fields above.
+
+{/* BEGIN GENERATED: v1-span-kind-fields */}
+
+#### Generation fields (`type: "generation"`)
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `model` | `string` | Model identifier sent to the provider (for example gpt-4o). |
+| `provider` | `string` | Single canonical provider identifier (for example openai, anthropic, google, or bedrock). Replaces llm_provider and llm_system. |
+| `invocation_parameters` | `Record<string, JsonValue>` | Model invocation parameters such as temperature, max_tokens, or top_p. |
+| `tools` | `ToolDefinition[]` | Normalized tool definitions exposed to the model. |
+| `llm_input_messages` | `CanonicalMessage[]` | Full ordered message list sent to the model. When supplied and input is omitted, ingest derives input.value from this list. |
+| `llm_output_messages` | `CanonicalMessage[]` | Ordered message list returned by the model. When supplied and output is omitted, ingest derives output.value from this list. |
+| `usage` | `TokenUsage` | Provider-reported token usage. Omit when the provider did not supply usage; emit explicit 0 when returned. |
+| `finish_reason` | `"stop"` \| `"length"` \| `"tool_calls"` \| `"content_filter"` \| `"error"` \| `"other"` | Normalized stop reason returned by the model. |
+| `time_to_first_token_ms` | `number` | Streaming latency from request start to first output token, in milliseconds. |
+| `prompt_template` | `string` | Raw prompt template string used to render model input. |
+| `prompt_template_variables` | `Record<string, JsonValue>` | Variables interpolated into prompt_template. |
+| `prompt_template_version` | `string` | Version identifier of prompt_template. |
+
+#### Tool fields (`type: "tool"`)
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `tool_name` | `string` | Trimmed non-blank tool identifier (defaults to span.name at ingest when omitted). |
+| `tool_call_id` | `string` | Trimmed non-blank call ID linking this executed tool span to assistant tool_calls[].id and replayed `role: "tool"` messages. Omit when unavailable. |
+| `tool_description` | `string` | Human-readable description of the tool. |
+| `tool_parameters` | `Record<string, JsonValue>` | JSON Schema object describing the tool parameters. |
+| `user_facing_message` | `string` | Exact text this tool delivered directly to the end user. |
+
+#### Retrieval fields (`type: "retrieval"`)
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `retrieval_documents` | `Document[]` | Documents returned by a vector, BM25, or knowledge-base lookup. |
+
+#### Embedding fields (`type: "embedding"`)
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `model` | `string` | Embedding model identifier (for example text-embedding-3-small). |
+| `provider` | `string` | Canonical provider identifier. |
+| `invocation_parameters` | `Record<string, JsonValue>` | Embedding call parameters such as dimensions or encoding_format. |
+| `usage` | `TokenUsage` | Provider-reported token counts (typically input_tokens). |
+
+#### Reranker fields (`type: "reranker"`)
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `model` | `string` | Reranker model identifier (for example rerank-v3.5). |
+| `provider` | `string` | Canonical provider identifier. |
+| `reranker_input_documents` | `Document[]` | Candidate documents supplied to the reranker. |
+| `reranker_output_documents` | `Document[]` | Ranked documents returned by the reranker. |
+
+#### Guardrail fields (`type: "guardrail"`)
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `guardrail_triggered` | `boolean` | True when the safety or policy check tripped; false when the check passed. |
+
+#### Document object (`Document`)
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | No | Optional document identifier. |
+| `content` | `string` | Yes | Document text content. |
+| `score` | `number` | No | Optional relevance or similarity score. |
+| `metadata` | `Record<string, JsonValue>` | No | Optional document metadata such as source URI, title, or chunk index. |
+
+{/* END GENERATED: v1-span-kind-fields */}
 
 ### Nesting
 
@@ -210,6 +343,56 @@ Prefer both:
 - `llmInputMessages` / `llm_input_messages`: structured messages flattened into `llm.input_messages.{index}.message.*`
 
 `model` is the primary model identifier. Native generation props such as `llmProvider`, `llmInvocationParameters`, and `llmOutputMessages` populate OpenInference-style attributes. Pass `usage` (camelCase in TypeScript, snake_case kwargs in Python) when the provider returns token counts: see [Token usage](#token-usage).
+
+### Canonical message schema
+
+`llm_input_messages` and `llm_output_messages` use one canonical message format across all providers and frameworks, including 1-to-1 `role: "tool"` replays and metadata-only multimodal blocks.
+
+{/* BEGIN GENERATED: v1-message-fields */}
+
+#### Message roles (`CanonicalMessage`)
+
+| Role | Required fields | Optional fields |
+| --- | --- | --- |
+| `"system"`, `"developer"`, `"user"` | `role`, `content` | None |
+| `"assistant"` | `role`, plus `content` or `tool_calls` | `content`, `tool_calls` |
+| `"tool"` | `role`, `tool_call_id`, `name`, `content`, `is_error` | None |
+
+#### Replayed tool result (`role: "tool"`)
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `role` | `"tool"` | Yes | Must be `"tool"` (strictly 1 message per tool result). |
+| `tool_call_id` | `string` | Yes | Trimmed non-blank ID matching assistant tool_calls[].id (strictly 1 message per tool result). |
+| `name` | `string` | Yes | Trimmed non-blank tool name, resolved from the matching assistant tool_calls[].name when the provider omits it. |
+| `content` | `string` | Yes | Tool result as a string: verbatim text, JSON-serialized object, or empty string for void results. |
+| `is_error` | `boolean` | Yes | True on hard or SDK-detected soft tool failure; false on success. |
+
+#### Assistant tool call (`ToolCall`)
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `id` | `string` | Yes | Trimmed non-blank tool call identifier linking replayed tool results and executed tool spans. |
+| `name` | `string` | Yes | Trimmed non-blank name of the tool invoked by the model. |
+| `arguments` | `string` | Yes | Tool arguments as a string: JSON-encoded when structured, or preserved verbatim if the model emitted invalid JSON. |
+
+#### Tool definition (`ToolDefinition`)
+
+| Field | Type | Required | Description |
+| --- | --- | --- | --- |
+| `name` | `string` | Yes | Tool identifier. |
+| `description` | `string` | No | Human-readable tool description shown to the model. |
+| `parameters` | `Record<string, JsonValue>` | No | JSON Schema object describing accepted tool arguments. |
+
+#### Structured content blocks (`ContentBlock`)
+
+| Block `type` | Fields | Notes |
+| --- | --- | --- |
+| `"text"`, `"reasoning"` | `text` (`string`, required) | UTF-8 text or model reasoning content. |
+| `"image"` | `mime_type` (`string`), `url` (`string` (URI)), `byte_length` (`integer`) | Metadata only: inline `data:` URIs and raw base64 payloads are disallowed |
+| `"file"`, `"audio"` | `mime_type` (`string`), `filename` (`string`), `byte_length` (`integer`) | Metadata only: omit inline binary bytes |
+
+{/* END GENERATED: v1-message-fields */}
 
 ## Token usage
 
@@ -237,6 +420,20 @@ Healthy zero ≠ missing instrumentation. Analytics uses absence vs explicit zer
 ```
 
 All fields are optional. Only include fields the provider actually returned.
+
+{/* BEGIN GENERATED: v1-usage-fields */}
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `input_tokens` | `integer` | Prompt or input tokens consumed by the model. |
+| `output_tokens` | `integer` | Completion or output tokens generated by the model. |
+| `cache_read_input_tokens` | `integer` | Input tokens served from a prompt cache. |
+| `cache_creation_input_tokens` | `integer` | Input tokens written to create a prompt cache entry. |
+| `reasoning_output_tokens` | `integer` | Output tokens spent on model reasoning or thinking. |
+| `audio_input_tokens` | `integer` | Input tokens attributed to audio content. |
+| `audio_output_tokens` | `integer` | Output tokens attributed to audio content. |
+
+{/* END GENERATED: v1-usage-fields */}
 
 ### TypeScript
 
@@ -285,6 +482,203 @@ Tool spans should carry:
 - optional `toolParameters` / `tool_parameters` for the schema
 
 Ingest uses `tool_name` when present, otherwise the span `name`, and normalizes tool I/O into tool-call aliases for display.
+
+## Canonical v1 wire examples
+
+Each example below is rendered directly from the schema-validated golden fixtures in `contract/fixtures/`.
+
+{/* BEGIN GENERATED: v1-fixture-examples */}
+
+### Canonical generation span with replayed tool results
+
+This example from `contract/fixtures/multi-turn-tool-calls.json` shows a `generation` span with `provider`, 1-to-1 `role: "tool"` messages carrying `is_error`, structured `reasoning` + `text` output blocks, explicit zero vs omitted `usage`, `finish_reason`, and `time_to_first_token_ms`.
+
+```json
+{
+  "id": "gen-2",
+  "parent_id": "step-1",
+  "name": "chat gpt-4o",
+  "type": "generation",
+  "model": "gpt-4o",
+  "provider": "openai",
+  "invocation_parameters": {
+    "temperature": 0.2,
+    "max_tokens": 1024
+  },
+  "llm_input_messages": [
+    {
+      "role": "system",
+      "content": "You are a support agent for Acme."
+    },
+    {
+      "role": "developer",
+      "content": "Always call tools in parallel when requests are independent."
+    },
+    {
+      "role": "user",
+      "content": "Weather in Paris and status of order #1843?"
+    },
+    {
+      "role": "assistant",
+      "content": "",
+      "tool_calls": [
+        {
+          "id": "call_weather_1",
+          "name": "get_weather",
+          "arguments": "{\"city\":\"Paris\"}"
+        },
+        {
+          "id": "call_order_1",
+          "name": "lookup_order",
+          "arguments": "{\"orderId\":\"1843\"}"
+        }
+      ]
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_weather_1",
+      "name": "get_weather",
+      "content": "{\"temp\":18,\"unit\":\"C\"}",
+      "is_error": false
+    },
+    {
+      "role": "tool",
+      "tool_call_id": "call_order_1",
+      "name": "lookup_order",
+      "content": "order not found",
+      "is_error": true
+    }
+  ],
+  "llm_output_messages": [
+    {
+      "role": "assistant",
+      "content": [
+        {
+          "type": "reasoning",
+          "text": "Weather succeeded with 18°C; order lookup returned not found."
+        },
+        {
+          "type": "text",
+          "text": "It is 18°C in Paris, and I could not find order #1843."
+        }
+      ]
+    }
+  ],
+  "usage": {
+    "input_tokens": 1200,
+    "output_tokens": 340,
+    "cache_read_input_tokens": 800,
+    "cache_creation_input_tokens": 0,
+    "reasoning_output_tokens": 120
+  },
+  "finish_reason": "stop",
+  "time_to_first_token_ms": 215,
+  "started_at": "2026-12-02T20:00:01.000Z",
+  "ended_at": "2026-12-02T20:00:02.400Z",
+  "duration_ms": 1400,
+  "status": "OK",
+  "attributes": {
+    "lemma.sdk.language": "typescript",
+    "lemma.sdk.integration": "manual"
+  }
+}
+```
+
+### Canonical executed tool span on failure
+
+This example from `contract/fixtures/multi-turn-tool-calls.json` shows a failed `tool` span linked by `tool_call_id` with `status: "ERROR"`, `error`, and `output` omitted.
+
+```json
+{
+  "id": "tool-order-1",
+  "parent_id": "gen-1",
+  "name": "lookup_order",
+  "type": "tool",
+  "tool_name": "lookup_order",
+  "tool_call_id": "call_order_1",
+  "input": {
+    "orderId": "1843"
+  },
+  "started_at": "2026-12-02T20:00:00.790Z",
+  "ended_at": "2026-12-02T20:00:00.805Z",
+  "duration_ms": 15,
+  "status": "ERROR",
+  "error": "order not found",
+  "attributes": {
+    "lemma.sdk.language": "typescript",
+    "lemma.sdk.integration": "manual"
+  }
+}
+```
+
+### Canonical retrieval and guardrail spans
+
+These examples from `contract/fixtures/all-span-kinds.json` show first-class `retrieval` and `guardrail` span kinds.
+
+```json
+[
+  {
+    "id": "guard-input",
+    "parent_id": null,
+    "name": "prompt-injection-check",
+    "type": "guardrail",
+    "input": "How do I configure trace retention?",
+    "output": {
+      "allowed": true,
+      "category": "none"
+    },
+    "guardrail_triggered": false,
+    "started_at": "2026-12-02T20:05:00.010Z",
+    "ended_at": "2026-12-02T20:05:00.055Z",
+    "duration_ms": 45,
+    "status": "OK",
+    "attributes": {
+      "lemma.sdk.language": "typescript",
+      "lemma.sdk.integration": "openai-agents"
+    }
+  },
+  {
+    "id": "retrieval-1",
+    "parent_id": "step-retrieve",
+    "name": "vector-search",
+    "type": "retrieval",
+    "input": {
+      "query": "trace retention configuration",
+      "top_k": 2
+    },
+    "retrieval_documents": [
+      {
+        "id": "doc-retention-1",
+        "content": "Configure trace retention in Settings > Retention. Default is 30 days.",
+        "score": 0.94,
+        "metadata": {
+          "source": "/platform/traces",
+          "section": "retention"
+        }
+      },
+      {
+        "id": "doc-pricing-2",
+        "content": "Enterprise plans support custom retention windows up to 365 days.",
+        "score": 0.81,
+        "metadata": {
+          "source": "/platform/overview",
+          "section": "plans"
+        }
+      }
+    ],
+    "started_at": "2026-12-02T20:05:00.190Z",
+    "ended_at": "2026-12-02T20:05:00.340Z",
+    "duration_ms": 150,
+    "status": "OK",
+    "attributes": {
+      "lemma.sdk.language": "typescript",
+      "lemma.sdk.integration": "langchain"
+    }
+  }
+]
+```
+
+{/* END GENERATED: v1-fixture-examples */}
 
 ## Record failures
 

@@ -6,9 +6,13 @@
     "type-check": "turbo run type-check",
     "test": "turbo run test",
     "clean": "turbo run clean",
-    "example": "node scripts/run-example.mjs"
+    "example": "node scripts/run-example.mjs",
+    "contract:docs": "node scripts/trace-contract.mjs docs",
+    "contract:check": "node scripts/trace-contract.mjs check && node --test scripts/trace-contract.test.mjs"
   },
   "devDependencies": {
+    "ajv": "^8.20.0",
+    "ajv-formats": "^3.0.1",
     "turbo": "^2"
   }
 }

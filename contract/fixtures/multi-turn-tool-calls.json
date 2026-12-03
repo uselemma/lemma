@@ -1,0 +1,261 @@
+{
+  "schema_version": 1,
+  "project_id": "12345678-1234-4234-8234-123456789012",
+  "trace": {
+    "id": "trace-multi-turn-tool-calls-01",
+    "name": "support-agent",
+    "input": "Weather in Paris and status of order #1843?",
+    "output": "It is 18°C in Paris, and I could not find order #1843.",
+    "status": "OK",
+    "thread_id": "thread-support-42",
+    "user_id": "user-7",
+    "release": "2.4.0",
+    "environment": "production",
+    "tags": ["support", "tier-1"],
+    "started_at": "2026-12-02T20:00:00.000Z",
+    "ended_at": "2026-12-02T20:00:02.410Z",
+    "duration_ms": 2410,
+    "metadata": {
+      "channel": "web_chat",
+      "locale": "en-US"
+    },
+    "spans": [
+      {
+        "id": "step-1",
+        "parent_id": null,
+        "name": "answer-customer-turn",
+        "type": "span",
+        "input": "Weather in Paris and status of order #1843?",
+        "output": "It is 18°C in Paris, and I could not find order #1843.",
+        "started_at": "2026-12-02T20:00:00.010Z",
+        "ended_at": "2026-12-02T20:00:02.405Z",
+        "duration_ms": 2395,
+        "status": "OK",
+        "attributes": {
+          "lemma.sdk.language": "typescript",
+          "lemma.sdk.integration": "manual"
+        }
+      },
+      {
+        "id": "gen-1",
+        "parent_id": "step-1",
+        "name": "chat gpt-4o",
+        "type": "generation",
+        "model": "gpt-4o",
+        "provider": "openai",
+        "invocation_parameters": {
+          "temperature": 0.2,
+          "max_tokens": 1024
+        },
+        "prompt_template": "You are a support agent for {{company}}.",
+        "prompt_template_variables": {
+          "company": "Acme"
+        },
+        "prompt_template_version": "v3",
+        "tools": [
+          {
+            "name": "get_weather",
+            "description": "Fetch current weather for a city.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "city": { "type": "string" }
+              },
+              "required": ["city"]
+            }
+          },
+          {
+            "name": "lookup_order",
+            "description": "Look up an order by ID.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "orderId": { "type": "string" }
+              },
+              "required": ["orderId"]
+            }
+          }
+        ],
+        "llm_input_messages": [
+          {
+            "role": "system",
+            "content": "You are a support agent for Acme."
+          },
+          {
+            "role": "developer",
+            "content": "Always call tools in parallel when requests are independent."
+          },
+          {
+            "role": "user",
+            "content": "Weather in Paris and status of order #1843?"
+          }
+        ],
+        "llm_output_messages": [
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call_weather_1",
+                "name": "get_weather",
+                "arguments": "{\"city\":\"Paris\"}"
+              },
+              {
+                "id": "call_order_1",
+                "name": "lookup_order",
+                "arguments": "{\"orderId\":\"1843\"}"
+              }
+            ]
+          }
+        ],
+        "usage": {
+          "input_tokens": 410,
+          "output_tokens": 48,
+          "cache_read_input_tokens": 0
+        },
+        "finish_reason": "tool_calls",
+        "time_to_first_token_ms": 180,
+        "started_at": "2026-12-02T20:00:00.020Z",
+        "ended_at": "2026-12-02T20:00:00.780Z",
+        "duration_ms": 760,
+        "status": "OK",
+        "attributes": {
+          "lemma.sdk.language": "typescript",
+          "lemma.sdk.integration": "manual"
+        }
+      },
+      {
+        "id": "tool-weather-1",
+        "parent_id": "gen-1",
+        "name": "get_weather",
+        "type": "tool",
+        "tool_name": "get_weather",
+        "tool_call_id": "call_weather_1",
+        "tool_description": "Fetch current weather for a city.",
+        "tool_parameters": {
+          "type": "object",
+          "properties": {
+            "city": { "type": "string" }
+          },
+          "required": ["city"]
+        },
+        "input": { "city": "Paris" },
+        "output": { "temp": 18, "unit": "C" },
+        "started_at": "2026-12-02T20:00:00.790Z",
+        "ended_at": "2026-12-02T20:00:00.970Z",
+        "duration_ms": 180,
+        "status": "OK",
+        "attributes": {
+          "lemma.sdk.language": "typescript",
+          "lemma.sdk.integration": "manual"
+        }
+      },
+      {
+        "id": "tool-order-1",
+        "parent_id": "gen-1",
+        "name": "lookup_order",
+        "type": "tool",
+        "tool_name": "lookup_order",
+        "tool_call_id": "call_order_1",
+        "input": { "orderId": "1843" },
+        "started_at": "2026-12-02T20:00:00.790Z",
+        "ended_at": "2026-12-02T20:00:00.805Z",
+        "duration_ms": 15,
+        "status": "ERROR",
+        "error": "order not found",
+        "attributes": {
+          "lemma.sdk.language": "typescript",
+          "lemma.sdk.integration": "manual"
+        }
+      },
+      {
+        "id": "gen-2",
+        "parent_id": "step-1",
+        "name": "chat gpt-4o",
+        "type": "generation",
+        "model": "gpt-4o",
+        "provider": "openai",
+        "invocation_parameters": {
+          "temperature": 0.2,
+          "max_tokens": 1024
+        },
+        "llm_input_messages": [
+          {
+            "role": "system",
+            "content": "You are a support agent for Acme."
+          },
+          {
+            "role": "developer",
+            "content": "Always call tools in parallel when requests are independent."
+          },
+          {
+            "role": "user",
+            "content": "Weather in Paris and status of order #1843?"
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call_weather_1",
+                "name": "get_weather",
+                "arguments": "{\"city\":\"Paris\"}"
+              },
+              {
+                "id": "call_order_1",
+                "name": "lookup_order",
+                "arguments": "{\"orderId\":\"1843\"}"
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_weather_1",
+            "name": "get_weather",
+            "content": "{\"temp\":18,\"unit\":\"C\"}",
+            "is_error": false
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_order_1",
+            "name": "lookup_order",
+            "content": "order not found",
+            "is_error": true
+          }
+        ],
+        "llm_output_messages": [
+          {
+            "role": "assistant",
+            "content": [
+              {
+                "type": "reasoning",
+                "text": "Weather succeeded with 18°C; order lookup returned not found."
+              },
+              {
+                "type": "text",
+                "text": "It is 18°C in Paris, and I could not find order #1843."
+              }
+            ]
+          }
+        ],
+        "usage": {
+          "input_tokens": 1200,
+          "output_tokens": 340,
+          "cache_read_input_tokens": 800,
+          "cache_creation_input_tokens": 0,
+          "reasoning_output_tokens": 120
+        },
+        "finish_reason": "stop",
+        "time_to_first_token_ms": 215,
+        "started_at": "2026-12-02T20:00:01.000Z",
+        "ended_at": "2026-12-02T20:00:02.400Z",
+        "duration_ms": 1400,
+        "status": "OK",
+        "attributes": {
+          "lemma.sdk.language": "typescript",
+          "lemma.sdk.integration": "manual"
+        }
+      }
+    ]
+  }
+}
