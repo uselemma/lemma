@@ -1,4 +1,4 @@
-import { test } from "node:test";
+import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,13 +15,15 @@ const GO_VERSION = "packages/go/tracing/version.go";
 const HOUR = 3600_000;
 
 function git(cwd, args, date) {
-  return execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
+  return execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...args], {
     cwd, encoding: "utf8",
     env: { ...process.env, ...(date ? { GIT_COMMITTER_DATE: date, GIT_AUTHOR_DATE: date } : {}) },
   }).trim();
 }
 
 let day = 0;
+const dirs = [];
+after(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
 function commit(dir, files, msg) {
   for (const [path, text] of Object.entries(files)) {
     if (text === null) { rmSync(join(dir, path)); continue; }
@@ -44,6 +46,7 @@ const goVersion = (v) => `package tracing\n\nconst Version = "${v}"\n`;
 function makeRepo() {
   day = 0;
   const dir = mkdtempSync(join(tmpdir(), "release-sources-"));
+  dirs.push(dir);
   git(dir, ["init", "-q", "-b", "main"]);
   const c = {};
   c.init = commit(dir, { [PYPROJECT]: pyproject("7.14.0"), [SERIALIZE]: "v0\n", [`${PY}uv.lock`]: "l0\n", [GO_VERSION]: goVersion("0.1.0"), [GO_SRC]: "g0\n", "docs/index.mdx": "# Home\n" }, "init");
@@ -90,7 +93,7 @@ function fakeClient(dir, { body = "", author = { login: "dev", type: "User" }, p
   };
 }
 
-const run = (dir, pr, client, now = Date.UTC(2026, 0, 30)) => runReleaseSources({ pr: 999, base: pr.base, head: pr.head, repoRoot: dir, client, now });
+const run = (dir, pr, client, now = Date.UTC(2026, 0, 30), main) => runReleaseSources({ pr: 999, base: pr.base, head: pr.head, main, repoRoot: dir, client, now });
 
 test("1: no docs change is skipped without network", async () => {
   const { dir, c } = makeRepo();
@@ -160,7 +163,7 @@ test("5: a cited, unmerged SDK PR fails", async () => {
   const r = await run(dir, pr, fakeClient(dir, { body: "Based on #191 and #205", pulls }));
   assert.equal(r.status, "failed");
   assert.equal(r.checked, 2);
-  assert.deepEqual(r.details.problems.map((p) => p.message).filter((m) => /merged/.test(m)), ["#205 isn't merged."]);
+  assert.deepEqual(r.details.problems.map((p) => p.message).filter((m) => /merged/.test(m)), ["#205 isn't merged; merge it, or remove it from the Based on line."]);
 });
 
 test("6: a stacked PR follows its base to the PR that reached main", async () => {
@@ -225,7 +228,7 @@ test("8: merge commit in no release fails", async () => {
   const pr = docsPr(dir, m210);
   const r = await run(dir, pr, fakeClient(dir, { body: "Based on https://github.com/uselemma/lemma/pull/210", pulls: { 210: pyPull(210, m210) } }));
   assert.equal(r.status, "failed");
-  assert.equal(r.details.problems[0].message, "uselemma-tracing 7.16.0 doesn't contain #210.");
+  assert.equal(r.details.problems[0].message, "uselemma-tracing 7.16.0 doesn't contain #210; release a version that contains it before merging these docs, or add the release-check: skip label with a reason.");
 });
 
 test("8: an untagged Go change fails with the tag step", async () => {
@@ -293,7 +296,7 @@ test("11: the skip label waives failures into warnings", async () => {
   const r = await run(dir, pr, client);
   assert.equal(r.status, "passed");
   const messages = r.details.warnings.map((w) => w.message);
-  assert.ok(messages.includes("uselemma-tracing 7.16.0 doesn't contain #210."));
+  assert.ok(messages.includes("uselemma-tracing 7.16.0 doesn't contain #210; release a version that contains it before merging these docs, or add the release-check: skip label with a reason."));
   assert.ok(messages.includes("waived by the release-check: skip label"));
   assert.ok(client.calls.some(([n, num, label]) => n === "labelAddedByHuman" && num === 999 && label === "release-check: skip"));
 });
@@ -314,4 +317,37 @@ test("11: without the label a failure stays failed", async () => {
   const pr = docsPr(dir, m210);
   const r = await run(dir, pr, fakeClient(dir, { body: "Based on #210", pulls: { 210: pyPull(210, m210) } }));
   assert.equal(r.status, "failed");
+});
+
+test("8: an unbumped Go change says to bump Version, then tag", async () => {
+  const { dir, c } = makeRepo();
+  const m221 = commit(dir, { [GO_SRC]: "g2\n" }, "#221 go, no bump");
+  const pr = docsPr(dir, m221, { "docs/sdk/go.mdx": "packages/go/tracing\n" });
+  const pulls = { 221: pyPull(221, m221, { files: [{ filename: GO_SRC }] }) };
+  const r = await run(dir, pr, fakeClient(dir, { body: "Based on #221", pulls, published: { go: { version: "0.1.0", commit: c.init } } }));
+  assert.equal(r.status, "failed");
+  const msg = r.details.problems[0].message;
+  assert.match(msg, /bump Version in packages\/go\/tracing\/version\.go, then push the tag packages\/go\/tracing\/v<new version>/);
+  assert.ok(!msg.includes("<Version>") && !msg.includes("v0.1.0"), msg);
+});
+
+test("6: a PR merged into main after this PR's base is checked against main, not followed", async () => {
+  const { dir, c } = makeRepo();
+  const pr = docsPr(dir, c.r716);
+  const m230 = commit(dir, { [SERIALIZE]: "v5\n" }, "#230 on main after the docs PR branched");
+  const client = fakeClient(dir, { body: "Based on #230", pulls: { 230: pyPull(230, m230) } });
+  const r = await run(dir, pr, client, undefined, m230);
+  assert.equal(r.status, "failed", JSON.stringify(r));
+  assert.match(r.details.problems[0].message, /^uselemma-tracing 7\.16\.0 doesn't contain #230;/);
+  assert.ok(!client.calls.some(([n]) => n === "mergedPullForHead"));
+});
+
+test("6: a main PR whose merge commit isn't on main yet is not run", async () => {
+  const { dir, c } = makeRepo();
+  const pr = docsPr(dir, c.r716);
+  const client = fakeClient(dir, { body: "Based on #231", pulls: { 231: pyPull(231, "5555555") } });
+  const r = await run(dir, pr, client);
+  assert.equal(r.status, "not_run");
+  assert.deepEqual(r.reasons, ["#231's merge commit isn't on main yet; rerun after it lands"]);
+  assert.ok(!client.calls.some(([n]) => n === "mergedPullForHead"));
 });

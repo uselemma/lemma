@@ -18,8 +18,11 @@ const AUTOPILOT_NO_CITATION = "Autopilot PRs must list their sources on a 'Based
 
 class NotRun extends Error {}
 
-/** Part A: fails a docs PR that cites SDK code no published release contains, and warns when a later release changed it. */
-export async function runReleaseSources({ pr, base, head, repoRoot, client, now = Date.now() }) {
+/**
+ * Part A: fails a docs PR that cites SDK code no published release contains, and warns when a later release changed it.
+ * `base`/`head` are the PR's own diff; `main` is the current tip of main (defaults to `base`), used for cited PRs and releases.
+ */
+export async function runReleaseSources({ pr, base, head, main = base, repoRoot, client, now = Date.now() }) {
   const git = (args) => exec("git", args, { cwd: repoRoot, timeoutMs: GIT_TIMEOUT_MS });
   const gitOrNotRun = async (args) => {
     const r = await git(args);
@@ -77,10 +80,11 @@ export async function runReleaseSources({ pr, base, head, repoRoot, client, now 
       if (touched.length === 0) { skipped.push(`#${n} (no SDK source changed)`); continue; }
       checked += 1;
       // 5. Unmerged.
-      if (!pull.merged) { problems.push({ message: `#${n} isn't merged.` }); continue; }
+      if (!pull.merged) { problems.push({ message: `#${n} isn't merged; merge it, or remove it from the Based on line.` }); continue; }
       // 6. Merge commit not on main: follow stacked PRs.
       let merge = pull.mergeCommit;
-      if (!merge || !(await client.contains(merge, base))) {
+      if (!merge || !(await client.contains(merge, main))) {
+        if (pull.baseRef === "main") { notRuns.push(`#${n}'s merge commit isn't on main yet; rerun after it lands`); continue; }
         const chain = [`#${n}`];
         let at = pull;
         merge = null;
@@ -88,7 +92,7 @@ export async function runReleaseSources({ pr, base, head, repoRoot, client, now 
           const next = await client.mergedPullForHead(at.baseRef);
           if (!next) break;
           chain.push(`#${next.number}`);
-          if (next.mergeCommit && (await client.contains(next.mergeCommit, base))) merge = next.mergeCommit;
+          if (next.mergeCommit && (await client.contains(next.mergeCommit, main))) merge = next.mergeCommit;
           at = next;
         }
         if (!merge) { notRuns.push(`#${n}'s merge commit isn't on main, following ${chain.join(" → ")}; merge the stack into main first.`); continue; }
@@ -112,11 +116,12 @@ export async function runReleaseSources({ pr, base, head, repoRoot, client, now 
       const baseVersion = baseText === null ? null : readVersion(sdk, baseText);
       // 7. Go publishes only on a tag, so its version bump isn't a release.
       if (sdk.registry !== "go-tag" && headVersion && baseVersion && headVersion !== baseVersion) {
-        release = { commit: base, version: headVersion, bumped: true };
+        // The release is this PR's merge, which contains main's tip.
+        release = { commit: main, version: headVersion, bumped: true };
       } else {
         // 8. The commit the published version was released from.
         const published = await client.published(sdk);
-        const found = await releaseCommit({ sdk, published, base, repoRoot, now });
+        const found = await releaseCommit({ sdk, published, base: main, repoRoot, now });
         release = found.notRun ? { notRun: found.notRun } : { ...found, version: published.version, headVersion };
       }
       releases.set(sdk.id, release);
@@ -133,8 +138,7 @@ export async function runReleaseSources({ pr, base, head, repoRoot, client, now 
             ? `${sdk.name} ${newer.version} hasn't reached the registry after 2 hours; check the publish workflow`
             : `publish in progress for ${sdk.name} ${newer.version}; rerun`);
         } else {
-          const tag = sdk.registry === "go-tag" ? `; push the tag ${sdk.tagPrefix}${release.headVersion ?? "<Version>"}` : "";
-          problems.push({ message: `${sdk.name} ${release.version} doesn't contain #${n}${tag}.` });
+          problems.push({ message: `${sdk.name} ${release.version} doesn't contain #${n}; ${releaseStep(sdk, release)} before merging these docs, or add the ${SKIP_LABEL} label with a reason.` });
         }
         continue;
       }
@@ -175,4 +179,13 @@ async function changedLater(gitOrNotRun, merge, release, files) {
     else if (line.includes("\t") && commits.length) commits.at(-1).paths.push(...line.split("\t").slice(1));
   }
   return commits.filter((c) => c.paths.some((p) => !VERSION_FILES.has(p) && !LOCKFILE.test(p))).map((c) => c.sha);
+}
+
+/** What to do so a release contains the cited change: Go needs a tag (and a Version bump when there isn't one). */
+function releaseStep(sdk, release) {
+  if (sdk.registry !== "go-tag") return "release a version that contains it";
+  if (!release.headVersion || release.headVersion === release.version) {
+    return `bump Version in ${sdk.versionFile}, then push the tag ${sdk.tagPrefix}<new version>`;
+  }
+  return `push the tag ${sdk.tagPrefix}${release.headVersion}`;
 }
