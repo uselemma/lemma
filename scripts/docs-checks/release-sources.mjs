@@ -23,21 +23,12 @@ class NotRun extends Error {}
  * The PR's own change is measured from `merge-base(base, head)` to `head` (pass `mergeBase` when it's already known), so
  * what main changed since the branch point isn't counted as the PR's. `main` is the current tip of main (defaults to
  * `base`), used for cited PRs and releases.
+ *
+ * Phases: collect the citations and resolve the cited SDK PRs, resolve each SDK's release, evaluate each cited PR against
+ * it, then apply the waiver and Autopilot policy and build the result.
  */
 export async function runReleaseSources({ pr, base, head, main = base, mergeBase: from, repoRoot, client, now = Date.now() }) {
-  const git = (args) => exec("git", args, { cwd: repoRoot, timeoutMs: GIT_TIMEOUT_MS });
-  const gitOrNotRun = async (args) => {
-    const r = await git(args);
-    if (r.code !== 0) throw new NotRun(`git ${args[0]} failed: ${(r.error || r.stderr || "timed out").trim()}`);
-    return r.stdout;
-  };
-  /** A file's text at a commit, or null when it doesn't exist there. */
-  const show = async (commit, path) => {
-    const r = await git(["show", `${commit}:${path}`]);
-    return r.code === 0 ? r.stdout : null;
-  };
-  const notRun = (reasons, details = {}) => result({ check: CHECK, status: "not_run", checked: null, skipped: null, reasons, details });
-
+  const git = gitHelpers(repoRoot);
   try {
     if (!from) {
       const mb = await mergeBase({ base, head, repoRoot });
@@ -45,147 +36,206 @@ export async function runReleaseSources({ pr, base, head, main = base, mergeBase
       from = mb.commit;
     }
     // 1. Only PRs that change docs pages.
-    const changed = (await gitOrNotRun(["diff", "--name-only", "--no-renames", "--end-of-options", from, head])).split("\n").filter(Boolean);
+    const changed = (await git.orNotRun(["diff", "--name-only", "--no-renames", "--end-of-options", from, head])).split("\n").filter(Boolean);
     const docs = changed.filter(isDocs);
     if (docs.length === 0) return { skipped: "no docs change", warnings: [] };
 
     const self = await client.pull(pr);
     if (!self) throw new NotRun(`#${pr} isn't a pull request.`);
     const { cited, ignored } = parseCitations(self.body, pr);
-    // The label waives only while it's on the PR and the latest time it was added was by a person.
-    const waive = async (problems, warnings) =>
-      ((self.labels ?? []).includes(SKIP_LABEL) && (await client.labelAddedByHuman(pr, SKIP_LABEL)))
-        ? [...warnings, ...problems, { message: `waived by the ${SKIP_LABEL} label` }] : null;
-
-    /** The first changed docs page that names an SDK package, or null. */
-    const sdkPage = async () => {
-      for (const path of docs) {
-        const text = await show(head, path);
-        if (text !== null && SDK_PAGE_MARKERS.some((m) => text.includes(m))) return path;
-      }
-      return null;
-    };
-    const autopilot = self.author?.type === "Bot" && String(self.author?.login ?? "").startsWith("mintlify");
-    /** Autopilot must cite SDK code for an SDK page: fails (or is waived), else the skip with `warnings`. */
-    const uncited = async (reason, page, warnings, details) => {
-      if (!page || !autopilot) return { skipped: reason, warnings, details };
-      const problems = [{ file: page, message: AUTOPILOT_NO_CITATION }];
-      const waived = await waive(problems, []);
-      if (waived) return { skipped: reason, warnings: waived, details };
-      return result({ check: CHECK, status: "failed", checked: 0, skipped: details.skipped.length, reasons: [AUTOPILOT_NO_CITATION], details: { problems, warnings: [], ...details } });
-    };
+    const policy = makePolicy({ pr, self, docs, head, client, git });
 
     // 2. No citations: warn a person, fail Autopilot, when a changed page documents an SDK.
-    if (cited.length === 0) {
-      const page = await sdkPage();
-      const warnings = page && !autopilot ? [{ file: page, message: NO_CITATION }] : [];
-      return uncited("no code PR cited", page, warnings, { ignored, skipped: [] });
-    }
+    if (cited.length === 0) return policy.noCitation(ignored);
 
-    const problems = [];
-    const warnings = [];
-    const notRuns = [];
-    const skipped = [];
-    const sources = []; // { n, merge, sdk, files } per merged cited PR and SDK it touched
-    let checked = 0;
-
-    for (const n of cited) {
-      // 3. Not a PR.
-      const pull = await client.pull(n);
-      if (!pull) { ignored.push(`#${n} (not a PR)`); continue; }
-      // 4. No SDK source.
-      const touched = SDKS.filter((sdk) => pull.files.some((f) => sdkForSource(f.filename) === sdk || (f.previous_filename && sdkForSource(f.previous_filename) === sdk)));
-      if (touched.length === 0) { skipped.push(`#${n} (no SDK source changed)`); continue; }
-      checked += 1;
-      // 5. Unmerged.
-      if (!pull.merged) { problems.push({ message: `#${n} isn't merged; merge it, or remove it from the Based on line.` }); continue; }
-      // 6. Merge commit not on main: follow stacked PRs.
-      let merge = pull.mergeCommit;
-      if (!merge || !(await client.contains(merge, main))) {
-        if (pull.baseRef === "main") { notRuns.push(`#${n}'s merge commit isn't on main yet; rerun after it lands`); continue; }
-        const chain = [`#${n}`];
-        let at = pull;
-        merge = null;
-        for (let i = 0; i < MAX_FOLLOWS && !merge; i++) {
-          const next = await client.mergedPullForHead(at.baseRef);
-          if (!next) break;
-          chain.push(`#${next.number}`);
-          if (next.mergeCommit && (await client.contains(next.mergeCommit, main))) merge = next.mergeCommit;
-          at = next;
-        }
-        if (!merge) { notRuns.push(`#${n}'s merge commit isn't on main, following ${chain.join(" → ")}; merge the stack into main first.`); continue; }
-      }
-      for (const sdk of touched) {
-        const files = pull.files.flatMap((f) => [f.filename, f.previous_filename]).filter((p) => p && p.startsWith(sdk.root));
-        sources.push({ n, merge, sdk, files });
-      }
-    }
-
+    const pulls = await resolveCitedPulls({ cited, ignored, client, main });
     // Citing only non-SDK PRs doesn't meet Autopilot's duty to cite.
-    if (checked === 0) return uncited("no cited PR changed SDK source", autopilot ? await sdkPage() : null, [], { ignored, skipped });
+    if (pulls.checked === 0) return policy.noSdkCitation(ignored, pulls.skipped);
 
-    const releases = new Map();
-    /** The release a cited SDK change must be in: this PR's merge when it bumps the version, else the published one. */
-    const releaseFor = async (sdk) => {
-      if (releases.has(sdk.id)) return releases.get(sdk.id);
-      let release;
-      const headText = await show(head, sdk.versionFile);
-      const headVersion = headText === null ? null : readVersion(sdk, headText);
-      const baseText = await show(from, sdk.versionFile);
-      const baseVersion = baseText === null ? null : readVersion(sdk, baseText);
-      // 7. Go publishes only on a tag, so its version bump isn't a release.
-      if (sdk.registry !== "go-tag" && headVersion && baseVersion && headVersion !== baseVersion) {
-        // The release is this PR's merge, which contains main's tip.
-        release = { commit: main, version: headVersion, bumped: true };
-      } else {
-        // 8. The commit the published version was released from.
-        const published = await client.published(sdk);
-        const found = await releaseCommit({ sdk, published, base: main, repoRoot, now });
-        release = found.notRun ? { notRun: found.notRun } : { ...found, version: published.version, headVersion };
-      }
-      releases.set(sdk.id, release);
-      return release;
-    };
-
-    for (const { n, merge, sdk, files } of sources) {
-      const release = await releaseFor(sdk);
-      if (release.notRun) { if (!notRuns.includes(release.notRun)) notRuns.push(release.notRun); continue; }
-      if (!release.bumped && !(await client.contains(merge, release.commit))) {
-        const { newer } = release;
-        if (newer && (await client.contains(merge, newer.commit))) {
-          notRuns.push(now - newer.time > STUCK_MS
-            ? `${sdk.name} ${newer.version} hasn't reached the registry after 2 hours; check the publish workflow`
-            : `publish in progress for ${sdk.name} ${newer.version}; rerun`);
-        } else {
-          problems.push({ message: `${sdk.name} ${release.version} doesn't contain #${n}; ${releaseStep(sdk, release)} before merging these docs, or add the ${SKIP_LABEL} label with a reason.` });
-        }
-        continue;
-      }
-      // 9. Changed later.
-      const later = await changedLater(gitOrNotRun, merge, release.commit, files);
-      if (later.length > 0) {
-        const listed = later.slice(0, MAX_LISTED).map((sha) => sha.slice(0, 7)).join(", ");
-        const more = later.length > MAX_LISTED ? ` and ${later.length - MAX_LISTED} more` : "";
-        warnings.push({ message: `${sdk.name} ${release.version} changed the files #${n} changed after it merged (${listed}${more}). Check the docs against ${sdk.name} ${release.version}.` });
-      }
-    }
-
-    const details = { problems, warnings, ignored, skipped };
-    if (notRuns.length > 0) return notRun(notRuns, details);
-    if (problems.length > 0) {
-      // 11. Label waiver.
-      const waived = await waive(problems, warnings);
-      if (waived) return result({ check: CHECK, status: "passed", checked, skipped: skipped.length, reasons: [], details: { problems: [], warnings: waived, ignored, skipped } });
-      return result({ check: CHECK, status: "failed", checked, skipped: skipped.length,
-        reasons: [`${problems.length} cited code PR(s) aren't in a published release`], details });
-    }
-    return result({ check: CHECK, status: "passed", checked, skipped: skipped.length, reasons: [], details });
+    const releases = await resolveReleases({ sources: pulls.sources, head, from, main, repoRoot, client, git, now });
+    const evaluation = await evaluateSources({ sources: pulls.sources, releases, client, git, now });
+    return policy.finish({
+      checked: pulls.checked, ignored, skipped: pulls.skipped,
+      problems: [...pulls.problems, ...evaluation.problems],
+      warnings: evaluation.warnings,
+      notRuns: [...pulls.notRuns, ...evaluation.notRuns],
+    });
   } catch (error) {
     // 10. Outages and unreadable history are not run.
     if (error instanceof Unavailable || error instanceof NotRun) return notRun([error.message]);
     if (/^Could not find the version in /.test(error?.message ?? "")) return notRun([error.message]);
     throw error;
   }
+}
+
+const notRun = (reasons, details = {}) => result({ check: CHECK, status: "not_run", checked: null, skipped: null, reasons, details });
+
+/** git in the repo: `orNotRun` returns stdout or throws NotRun; `show` returns a file's text at a commit, or null when it doesn't exist there. */
+function gitHelpers(repoRoot) {
+  const git = (args) => exec("git", args, { cwd: repoRoot, timeoutMs: GIT_TIMEOUT_MS });
+  return {
+    async orNotRun(args) {
+      const r = await git(args);
+      if (r.code !== 0) throw new NotRun(`git ${args[0]} failed: ${(r.error || r.stderr || "timed out").trim()}`);
+      return r.stdout;
+    },
+    async show(commit, path) {
+      const r = await git(["show", `${commit}:${path}`]);
+      return r.code === 0 ? r.stdout : null;
+    },
+  };
+}
+
+/**
+ * Phase 1: looks up each cited PR. Returns the merged ones that changed SDK source as `sources` ({ n, merge, sdk, files }
+ * per PR and SDK it touched), how many cited PRs changed SDK source (`checked`), and the problems and not-run reasons
+ * found on the way. Adds non-PRs to `ignored`.
+ */
+async function resolveCitedPulls({ cited, ignored, client, main }) {
+  const out = { sources: [], checked: 0, problems: [], notRuns: [], skipped: [] };
+  for (const n of cited) {
+    // 3. Not a PR.
+    const pull = await client.pull(n);
+    if (!pull) { ignored.push(`#${n} (not a PR)`); continue; }
+    // 4. No SDK source.
+    const touched = SDKS.filter((sdk) => pull.files.some((f) => sdkForSource(f.filename) === sdk || (f.previous_filename && sdkForSource(f.previous_filename) === sdk)));
+    if (touched.length === 0) { out.skipped.push(`#${n} (no SDK source changed)`); continue; }
+    out.checked += 1;
+    // 5. Unmerged.
+    if (!pull.merged) { out.problems.push({ message: `#${n} isn't merged; merge it, or remove it from the Based on line.` }); continue; }
+    const merge = await mergeOnMain(n, pull, client, main);
+    if (merge.notRun) { out.notRuns.push(merge.notRun); continue; }
+    for (const sdk of touched) {
+      const files = pull.files.flatMap((f) => [f.filename, f.previous_filename]).filter((p) => p && p.startsWith(sdk.root));
+      out.sources.push({ n, merge: merge.commit, sdk, files });
+    }
+  }
+  return out;
+}
+
+/** 6. The commit on main that brought cited PR #n in, following stacked PRs: { commit } or { notRun }. */
+async function mergeOnMain(n, pull, client, main) {
+  if (pull.mergeCommit && (await client.contains(pull.mergeCommit, main))) return { commit: pull.mergeCommit };
+  if (pull.baseRef === "main") return { notRun: `#${n}'s merge commit isn't on main yet; rerun after it lands` };
+  const chain = [`#${n}`];
+  let at = pull;
+  for (let i = 0; i < MAX_FOLLOWS; i++) {
+    const next = await client.mergedPullForHead(at.baseRef);
+    if (!next) break;
+    chain.push(`#${next.number}`);
+    if (next.mergeCommit && (await client.contains(next.mergeCommit, main))) return { commit: next.mergeCommit };
+    at = next;
+  }
+  return { notRun: `#${n}'s merge commit isn't on main, following ${chain.join(" → ")}; merge the stack into main first.` };
+}
+
+/**
+ * Phase 2: the release each cited SDK's change must be in, by SDK id: this PR's merge when it bumps the version, else the
+ * published one ({ commit, version, newer?, headVersion }), or { notRun }.
+ */
+async function resolveReleases({ sources, head, from, main, repoRoot, client, git, now }) {
+  const releases = new Map();
+  for (const { sdk } of sources) {
+    if (releases.has(sdk.id)) continue;
+    const headText = await git.show(head, sdk.versionFile);
+    const headVersion = headText === null ? null : readVersion(sdk, headText);
+    const baseText = await git.show(from, sdk.versionFile);
+    const baseVersion = baseText === null ? null : readVersion(sdk, baseText);
+    // 7. Go publishes only on a tag, so its version bump isn't a release.
+    if (sdk.registry !== "go-tag" && headVersion && baseVersion && headVersion !== baseVersion) {
+      // The release is this PR's merge, which contains main's tip.
+      releases.set(sdk.id, { commit: main, version: headVersion, bumped: true });
+      continue;
+    }
+    // 8. The commit the published version was released from.
+    const published = await client.published(sdk);
+    const found = await releaseCommit({ sdk, published, base: main, repoRoot, now });
+    releases.set(sdk.id, found.notRun ? { notRun: found.notRun } : { ...found, version: published.version, headVersion });
+  }
+  return releases;
+}
+
+/** Phase 3: checks each cited SDK change against its release; returns the problems, warnings and not-run reasons. */
+async function evaluateSources({ sources, releases, client, git, now }) {
+  const out = { problems: [], warnings: [], notRuns: [] };
+  for (const { n, merge, sdk, files } of sources) {
+    const release = releases.get(sdk.id);
+    if (release.notRun) { if (!out.notRuns.includes(release.notRun)) out.notRuns.push(release.notRun); continue; }
+    if (!release.bumped && !(await client.contains(merge, release.commit))) {
+      const { newer } = release;
+      if (newer && (await client.contains(merge, newer.commit))) {
+        out.notRuns.push(now - newer.time > STUCK_MS
+          ? `${sdk.name} ${newer.version} hasn't reached the registry after 2 hours; check the publish workflow`
+          : `publish in progress for ${sdk.name} ${newer.version}; rerun`);
+      } else {
+        out.problems.push({ message: `${sdk.name} ${release.version} doesn't contain #${n}; ${releaseStep(sdk, release)} before merging these docs, or add the ${SKIP_LABEL} label with a reason.` });
+      }
+      continue;
+    }
+    // 9. Changed later.
+    const later = await changedLater(git.orNotRun, merge, release.commit, files);
+    if (later.length > 0) {
+      const listed = later.slice(0, MAX_LISTED).map((sha) => sha.slice(0, 7)).join(", ");
+      const more = later.length > MAX_LISTED ? ` and ${later.length - MAX_LISTED} more` : "";
+      out.warnings.push({ message: `${sdk.name} ${release.version} changed the files #${n} changed after it merged (${listed}${more}). Check the docs against ${sdk.name} ${release.version}.` });
+    }
+  }
+  return out;
+}
+
+/**
+ * Phases 4 and 5: the waiver and Autopilot policy, and the result. The label waives only while it's on the PR and the
+ * latest time it was added was by a person. Autopilot (Mintlify's app) must cite SDK code for a page naming an SDK.
+ */
+function makePolicy({ pr, self, docs, head, client, git }) {
+  const waive = async (problems, warnings) =>
+    ((self.labels ?? []).includes(SKIP_LABEL) && (await client.labelAddedByHuman(pr, SKIP_LABEL)))
+      ? [...warnings, ...problems, { message: `waived by the ${SKIP_LABEL} label` }] : null;
+  const autopilot = self.author?.type === "Bot" && String(self.author?.login ?? "").startsWith("mintlify");
+
+  /** The first changed docs page that names an SDK package, or null. */
+  const sdkPage = async () => {
+    for (const path of docs) {
+      const text = await git.show(head, path);
+      if (text !== null && SDK_PAGE_MARKERS.some((m) => text.includes(m))) return path;
+    }
+    return null;
+  };
+
+  /** Autopilot must cite SDK code for an SDK page: fails (or is waived), else the skip with `warnings`. */
+  const uncited = async (reason, page, warnings, details) => {
+    if (!page || !autopilot) return { skipped: reason, warnings, details };
+    const problems = [{ file: page, message: AUTOPILOT_NO_CITATION }];
+    const waived = await waive(problems, []);
+    if (waived) return { skipped: reason, warnings: waived, details };
+    return result({ check: CHECK, status: "failed", checked: 0, skipped: details.skipped.length, reasons: [AUTOPILOT_NO_CITATION], details: { problems, warnings: [], ...details } });
+  };
+
+  return {
+    /** No citations at all: a person's SDK page gets a warning, Autopilot's fails. */
+    async noCitation(ignored) {
+      const page = await sdkPage();
+      const warnings = page && !autopilot ? [{ file: page, message: NO_CITATION }] : [];
+      return uncited("no code PR cited", page, warnings, { ignored, skipped: [] });
+    },
+    /** Citations, but none that changed SDK source. */
+    async noSdkCitation(ignored, skipped) {
+      return uncited("no cited PR changed SDK source", autopilot ? await sdkPage() : null, [], { ignored, skipped });
+    },
+    /** The checked citations' result: not run, failed (unless waived), or passed. */
+    async finish({ checked, ignored, skipped, problems, warnings, notRuns }) {
+      const details = { problems, warnings, ignored, skipped };
+      if (notRuns.length > 0) return notRun(notRuns, details);
+      if (problems.length > 0) {
+        // 11. Label waiver.
+        const waived = await waive(problems, warnings);
+        if (waived) return result({ check: CHECK, status: "passed", checked, skipped: skipped.length, reasons: [], details: { problems: [], warnings: waived, ignored, skipped } });
+        return result({ check: CHECK, status: "failed", checked, skipped: skipped.length,
+          reasons: [`${problems.length} cited code PR(s) aren't in a published release`], details });
+      }
+      return result({ check: CHECK, status: "passed", checked, skipped: skipped.length, reasons: [], details });
+    },
+  };
 }
 
 /** Commits in merge..release that changed `files`, ignoring ones that changed only version files or lockfiles. */
