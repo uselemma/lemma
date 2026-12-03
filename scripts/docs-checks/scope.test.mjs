@@ -80,3 +80,18 @@ test("the CLI writes the outputs, and the defaults without BASE", async () => {
   execFileSync(process.execPath, [script], { cwd: dir, env: { ...process.env, BASE: "", GITHUB_OUTPUT: out } });
   assert.equal(readFileSync(out, "utf8"), "docs=true\nskills=true\nrelease=false\nscope=docs,skills\n");
 });
+
+test("the release scope follows SDKS and isDocs from release-sdks.mjs", async () => {
+  const { SDKS } = await import("./release-sdks.mjs");
+  const { decideScope: decide } = await import("./scope.mjs");
+  for (const sdk of SDKS) assert.equal(decide({ pullRequest: true, changed: [`${sdk.root}anything`] }).release, true, sdk.root);
+  assert.equal(decide({ pullRequest: true, changed: ["docs/a.mdx"] }).release, true);
+  assert.equal(decide({ pullRequest: true, changed: ["docs/.mintlify/AGENTS.md"] }).release, false);
+  // Only release-sdks.mjs knows the SDK roots: a root added there is in scope here.
+  SDKS.push({ id: "rs", root: "packages/rs/tracing/" });
+  try {
+    assert.equal(decide({ pullRequest: true, changed: ["packages/rs/tracing/lib.rs"] }).release, true);
+  } finally {
+    SDKS.pop();
+  }
+});

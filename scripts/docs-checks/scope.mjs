@@ -9,10 +9,10 @@ import { appendFile } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { exec } from "./exec.mjs";
 import { mergeBase } from "./release-commit.mjs";
+import { SDKS, isDocs } from "./release-sdks.mjs";
 
 const DOCS = /^(docs\/|skills\/|scripts\/docs-checks\/|scripts\/check-skill-mcp-tools|scripts\/docs-agent-rules|\.agents\/skills\/lemma-(writing-guidelines|changelog)\/|AGENTS\.md$|\.github\/workflows\/docs\.yml)/;
 const SKILLS = /^(skills\/|scripts\/docs-checks\/|scripts\/check-skill-mcp-tools|\.github\/workflows\/docs\.yml)/;
-const RELEASE = /^(docs\/|packages\/(ts|py|go)\/tracing\/)/;
 const GIT_TIMEOUT_MS = 30_000;
 
 /**
@@ -25,7 +25,7 @@ export function decideScope({ pullRequest, changed }) {
   return {
     docs: changed.some((p) => DOCS.test(p)),
     skills: changed.some((p) => SKILLS.test(p)),
-    release: changed.some((p) => !p.startsWith("docs/.mintlify/") && RELEASE.test(p)),
+    release: changed.some((p) => isDocs(p) || SDKS.some((sdk) => p.startsWith(sdk.root))),
   };
 }
 
