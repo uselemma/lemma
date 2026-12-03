@@ -78,3 +78,27 @@ test("git failure is not_run", async () => {
   const r = await releaseCommit({ sdk: ts, published: { version: "7.15.0" }, base: "no-such-branch", repoRoot: dir });
   assert.ok(r.notRun);
 });
+
+test("version file deleted then re-added still finds the earlier release", async () => {
+  const { dir, c1 } = makeRepo();
+  git(dir, ["rm", "-q", ts.versionFile]);
+  git(dir, ["commit", "-m", "delete"], "2026-01-05T00:00:00Z");
+  commit(dir, { [ts.versionFile]: pkg("7.18.0") }, "v7.18.0", "2026-01-06T00:00:00Z");
+  const r = await releaseCommit({ sdk: ts, published: { version: "7.15.0" }, base: "main", repoRoot: dir });
+  assert.equal(r.commit, c1);
+  assert.equal(r.newer.version, "7.18.0");
+});
+
+test("follows first-parent history: a bump on a side branch resolves to the merge commit", async () => {
+  const { dir } = makeRepo();
+  git(dir, ["checkout", "-q", "-b", "side"]);
+  commit(dir, { [ts.versionFile]: pkg("7.19.0") }, "v7.19.0 on side", "2026-01-07T00:00:00Z");
+  git(dir, ["checkout", "-q", "main"]);
+  commit(dir, { "packages/ts/tracing/src/c.ts": "c" }, "main work", "2026-01-08T00:00:00Z");
+  git(dir, ["merge", "--no-ff", "-m", "merge side", "side"], "2026-01-09T00:00:00Z");
+  const merge = git(dir, ["rev-parse", "HEAD"]);
+  const r = await releaseCommit({ sdk: ts, published: { version: "7.16.0" }, base: "main", repoRoot: dir });
+  assert.equal(r.newer.version, "7.19.0");
+  assert.equal(r.newer.commit, merge);
+  assert.equal(r.newer.time, Date.parse("2026-01-09T00:00:00Z"));
+});

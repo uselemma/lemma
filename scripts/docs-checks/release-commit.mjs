@@ -11,12 +11,14 @@ export async function releaseCommit({ sdk, published, base, repoRoot, now = Date
   const git = (args) => exec("git", args, { cwd: repoRoot, timeoutMs: GIT_TIMEOUT_MS });
   const fail = (what, r) => ({ notRun: `git ${what} failed: ${(r.error || r.stderr || "timed out").trim()}` });
 
-  const log = await git(["log", "--reverse", "--format=%H %ct", base, "--", sdk.versionFile]);
+  const log = await git(["log", "--first-parent", "--reverse", "--format=%H %ct", "--end-of-options", base, "--", sdk.versionFile]);
   if (log.code !== 0) return fail("log", log);
 
   const entries = [];
   for (const line of log.stdout.split("\n").filter(Boolean)) {
     const [sha, ct] = line.split(" ");
+    const exists = await git(["cat-file", "-e", `${sha}:${sdk.versionFile}`]);
+    if (exists.code !== 0) continue; // the file was deleted or renamed away in this commit
     const show = await git(["show", `${sha}:${sdk.versionFile}`]);
     if (show.code !== 0) return fail("show", show);
     let version;
