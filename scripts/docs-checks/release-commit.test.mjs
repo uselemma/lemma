@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { SDKS } from "./release-sdks.mjs";
 import { releaseCommit } from "./release-commit.mjs";
+import { exec } from "./exec.mjs";
 
 const ts = SDKS.find((s) => s.id === "ts");
 const go = SDKS.find((s) => s.id === "go");
@@ -121,4 +122,25 @@ test("an unparseable version file at or after the published release is not_run",
   commit(dir, { [ts.versionFile]: pkg("7.16.0") }, "v7.16.0", "2026-01-03T00:00:00Z");
   const r = await releaseCommit({ sdk: ts, published: { version: "7.15.0" }, base: "main", repoRoot: dir });
   assert.match(r.notRun, /packages\/ts\/tracing\/package\.json/);
+});
+
+test("reads from the newest version-file commit back, and stops at the end of the published version's run", async () => {
+  const { dir, c2 } = makeRepo();
+  const c3 = commit(dir, { [ts.versionFile]: pkg("7.17.0") }, "v7.17.0", "2026-01-05T00:00:00Z");
+  const shown = [];
+  const run = (cmd, args, opts) => {
+    if (args[0] === "show") shown.push(args[1].split(":")[0]);
+    return exec(cmd, args, opts);
+  };
+  const r = await releaseCommit({ sdk: ts, published: { version: "7.16.0" }, base: "main", repoRoot: dir, run });
+  assert.deepEqual(r, { commit: c2, newer: { version: "7.17.0", commit: c3, time: Date.parse("2026-01-05T00:00:00Z") } });
+  // 7.17.0, 7.16.0, then 7.15.0 ends 7.16.0's run; the commits before it aren't read.
+  assert.equal(shown.length, 3);
+});
+
+test("a run of commits at the published version resolves to its oldest", async () => {
+  const { dir, c2 } = makeRepo();
+  commit(dir, { [ts.versionFile]: JSON.stringify({ name: "@uselemma/tracing", version: "7.16.0", private: false }) }, "same version", "2026-01-05T00:00:00Z");
+  const r = await releaseCommit({ sdk: ts, published: { version: "7.16.0" }, base: "main", repoRoot: dir });
+  assert.deepEqual(r, { commit: c2 });
 });
