@@ -1,0 +1,73 @@
+name: Docs
+
+# Runs on every pull request so it can be a required check: a required check
+# filtered by paths never reports on other PRs, and they wait for it forever.
+# The scope step skips the work when nothing it checks changed.
+on:
+  pull_request:
+  push:
+    branches:
+      - main
+  # The MCP catalog changes in another repository, so a weekly run catches a
+  # tool the platform retires after the skills last changed.
+  schedule:
+    - cron: "23 7 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      # On main, scheduled and manual runs everything is checked. On a pull
+      # request, the skill check runs only when skills or their check changed,
+      # so a production outage doesn't fail a docs-only change.
+      - name: Decide what to check
+        id: scope
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ -z "$BASE" ]; then
+            echo "docs=true" >> "$GITHUB_OUTPUT"
+            echo "skills=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only "$BASE" HEAD)"
+          has() { if grep -qE "$1" <<< "$changed"; then echo true; else echo false; fi; }
+          echo "docs=$(has '^(docs/|skills/|scripts/docs-checks/|scripts/check-skill-mcp-tools|\.github/workflows/docs\.yml)')" >> "$GITHUB_OUTPUT"
+          echo "skills=$(has '^(skills/|scripts/docs-checks/|scripts/check-skill-mcp-tools|\.github/workflows/docs\.yml)')" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/setup-node@v4
+        if: steps.scope.outputs.docs == 'true'
+        with:
+          node-version: 24
+
+      - name: Test the checks
+        if: steps.scope.outputs.docs == 'true'
+        run: node --test 'scripts/docs-checks/*.test.mjs' scripts/check-skill-mcp-tools.test.mjs
+
+      # A failed download leaves no file, so the skill check reports not_run
+      # and the job fails instead of passing without checking.
+      - name: Download the API description
+        if: ${{ !cancelled() && steps.scope.outputs.skills == 'true' }}
+        run: curl -fsS --max-time 60 https://api.uselemma.ai/openapi.json -o "$RUNNER_TEMP/openapi.json" || echo "::warning::Couldn't download the API description."
+
+      - name: Validate pages, links and skill citations
+        if: ${{ !cancelled() && steps.scope.outputs.docs == 'true' }}
+        env:
+          SKIP: ${{ steps.scope.outputs.skills != 'true' && '--skip skill-mcp-tools' || '' }}
+        run: node scripts/docs-checks/run.mjs --schema "$RUNNER_TEMP/openapi.json" --out "$RUNNER_TEMP/docs-checks.json" $SKIP
+
+      - uses: actions/upload-artifact@v4
+        if: ${{ always() && steps.scope.outputs.docs == 'true' }}
+        with:
+          name: docs-checks
+          path: ${{ runner.temp }}/docs-checks.json
+          if-no-files-found: ignore
