@@ -9,6 +9,8 @@ defined in the v1 SDK trace contract.
 from __future__ import annotations
 
 import base64
+import copy
+from datetime import datetime
 import gzip
 import json
 from pathlib import Path
@@ -43,23 +45,287 @@ _FORBIDDEN_ATTR_PREFIXES = (
 )
 
 
-def _load_validator() -> Draft202012Validator:
+def _load_validators() -> tuple[
+    Draft202012Validator,
+    Draft202012Validator,
+    Draft202012Validator,
+]:
     schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
     Draft202012Validator.check_schema(schema)
-    return Draft202012Validator(schema, format_checker=FormatChecker())
+    defs = schema.get("$defs", {})
+    root = Draft202012Validator(schema, format_checker=FormatChecker())
+    truncation = Draft202012Validator(
+        {"$defs": defs, "$ref": "#/$defs/TruncationSentinel"},
+        format_checker=FormatChecker(),
+    )
+    deduplication = Draft202012Validator(
+        {"$defs": defs, "$ref": "#/$defs/DeduplicationSentinel"},
+        format_checker=FormatChecker(),
+    )
+    return root, truncation, deduplication
 
 
-VALIDATOR = _load_validator()
+VALIDATOR, TRUNCATION_SENTINEL_VALIDATOR, DEDUPLICATION_SENTINEL_VALIDATOR = (
+    _load_validators()
+)
 
 
-def _assert_schema_valid(payload: dict[str, Any]) -> None:
-    errors = sorted(VALIDATOR.iter_errors(payload), key=lambda err: list(err.path))
-    if errors:
-        formatted = "\n".join(
-            f"  - {'/'.join(str(p) for p in err.path) or '<root>'}: {err.message}"
-            for err in errors
+def _walk_sentinels(value: Any, path: str, errors: list[str]) -> None:
+    """Validate every TruncationSentinel / DeduplicationSentinel sub-object
+    against its canonical ``$defs`` sub-schema, matching ``scripts/trace-contract.mjs``."""
+    if isinstance(value, list):
+        for idx, item in enumerate(value):
+            _walk_sentinels(item, f"{path}[{idx}]", errors)
+        return
+    if not isinstance(value, dict):
+        return
+
+    if "__lemma_truncated__" in value:
+        for err in sorted(
+            TRUNCATION_SENTINEL_VALIDATOR.iter_errors(value),
+            key=lambda item: list(item.path),
+        ):
+            sub_path = "/" + "/".join(str(p) for p in err.path) if err.path else ""
+            errors.append(
+                f"{path}{sub_path}: invalid TruncationSentinel: {err.message}"
+            )
+    if "__lemma_deduplicated__" in value:
+        for err in sorted(
+            DEDUPLICATION_SENTINEL_VALIDATOR.iter_errors(value),
+            key=lambda item: list(item.path),
+        ):
+            sub_path = "/" + "/".join(str(p) for p in err.path) if err.path else ""
+            errors.append(
+                f"{path}{sub_path}: invalid DeduplicationSentinel: {err.message}"
+            )
+
+    for key, child in value.items():
+        _walk_sentinels(child, f"{path}.{key}", errors)
+
+
+def check_cross_field_invariants(payload: dict[str, Any]) -> list[str]:
+    """Port of ``checkCrossFieldInvariants`` from ``scripts/trace-contract.mjs``."""
+    errors: list[str] = []
+    trace = payload.get("trace")
+    if not isinstance(trace, dict):
+        return errors
+
+    # 1. Error precedence: output MUST be omitted on error traces.
+    trace_is_error = trace.get("status") == "ERROR" or (
+        isinstance(trace.get("error"), str) and len(trace["error"]) > 0
+    )
+    if trace_is_error and "output" in trace:
+        errors.append(
+            "$.trace.output: must be omitted when trace.status is ERROR or trace.error is set"
         )
-        pytest.fail(f"Payload failed trace-contract.v1.schema.json validation:\n{formatted}")
+
+    spans = trace.get("spans")
+    if not isinstance(spans, list):
+        return errors
+
+    # 2. Span ID uniqueness and parent_id referential integrity.
+    seen_ids: set[str] = set()
+    for idx, span in enumerate(spans):
+        if not isinstance(span, dict):
+            continue
+        span_id = span.get("id")
+        if isinstance(span_id, str):
+            if span_id in seen_ids:
+                errors.append(
+                    f"$.trace.spans[{idx}].id: duplicate span id {span_id!r}"
+                )
+            seen_ids.add(span_id)
+
+    for idx, span in enumerate(spans):
+        if not isinstance(span, dict):
+            continue
+        parent_id = span.get("parent_id")
+        if isinstance(parent_id, str):
+            if parent_id == span.get("id"):
+                errors.append(
+                    f"$.trace.spans[{idx}].parent_id: span cannot reference itself ({parent_id!r})"
+                )
+            elif parent_id not in seen_ids:
+                errors.append(
+                    f"$.trace.spans[{idx}].parent_id: references unknown span id {parent_id!r}"
+                )
+
+        # 3. Error precedence: output MUST be omitted on error spans.
+        span_is_error = span.get("status") == "ERROR" or (
+            isinstance(span.get("error"), str) and len(span["error"]) > 0
+        )
+        if span_is_error and "output" in span:
+            errors.append(
+                f"$.trace.spans[{idx}].output: must be omitted when span.status is ERROR or span.error is set"
+            )
+
+        # 4. finish_reason == "error" implies status == "ERROR" and non-empty error.
+        if span.get("type") == "generation" and span.get("finish_reason") == "error":
+            if span.get("status") != "ERROR":
+                errors.append(
+                    f"$.trace.spans[{idx}].status: must be ERROR when finish_reason is 'error'"
+                )
+            if not (isinstance(span.get("error"), str) and len(span["error"]) > 0):
+                errors.append(
+                    f"$.trace.spans[{idx}].error: must be non-empty when finish_reason is 'error'"
+                )
+
+    return errors
+
+
+def validate_contract(payload: dict[str, Any]) -> list[str]:
+    """Run Draft 2020-12 schema, sentinel sub-schemas, and cross-field invariants."""
+    errors: list[str] = []
+    for err in sorted(VALIDATOR.iter_errors(payload), key=lambda item: list(item.path)):
+        path = "/".join(str(p) for p in err.path) or "<root>"
+        errors.append(f"{path}: {err.message}")
+    _walk_sentinels(payload, "$", errors)
+    errors.extend(check_cross_field_invariants(payload))
+    return errors
+
+
+def _assert_schema_valid(payload: dict[str, Any], *, check_behavior: bool = True) -> None:
+    errors = validate_contract(payload)
+    if errors:
+        formatted = "\n".join(f"  - {err}" for err in errors)
+        pytest.fail(
+            f"Payload failed trace-contract.v1 validation:\n{formatted}"
+        )
+    if check_behavior:
+        _assert_behavioral_invariants(payload)
+
+
+def _parse_iso(value: Any) -> datetime | None:
+    if not isinstance(value, str) or not value:
+        return None
+    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+
+
+def _assert_behavioral_invariants(payload: dict[str, Any]) -> None:
+    """Verify ordering, temporal containment, TTFT bounds, and causal tool-call IDs."""
+    trace = payload.get("trace")
+    assert isinstance(trace, dict)
+    spans = trace.get("spans") or []
+    assert isinstance(spans, list)
+
+    trace_start = _parse_iso(trace.get("started_at"))
+    trace_end = _parse_iso(trace.get("ended_at"))
+    if trace_start is not None and trace_end is not None:
+        assert trace_start <= trace_end, (
+            f"Trace ended_at {trace_end} precedes started_at {trace_start}"
+        )
+
+    index_by_id: dict[str, int] = {}
+    by_id: dict[str, dict[str, Any]] = {}
+    for idx, span in enumerate(spans):
+        span_id = span.get("id")
+        if isinstance(span_id, str):
+            index_by_id[span_id] = idx
+            by_id[span_id] = span
+
+    # 1. Parent-before-child ordering + 2. Temporal containment + 3. TTFT <= duration_ms
+    for idx, span in enumerate(spans):
+        span_start = _parse_iso(span.get("started_at"))
+        span_end = _parse_iso(span.get("ended_at"))
+        if span_start is not None and span_end is not None:
+            assert span_start <= span_end, (
+                f"Span {span.get('name')!r} ended_at {span_end} precedes started_at {span_start}"
+            )
+        if trace_start is not None and span_start is not None:
+            assert trace_start <= span_start, (
+                f"Span {span.get('name')!r} started_at {span_start} precedes trace started_at {trace_start}"
+            )
+        if trace_end is not None and span_end is not None:
+            assert span_end <= trace_end, (
+                f"Span {span.get('name')!r} ended_at {span_end} exceeds trace ended_at {trace_end}"
+            )
+
+        parent_id = span.get("parent_id")
+        if isinstance(parent_id, str):
+            assert parent_id in index_by_id, (
+                f"Span {span.get('name')!r} references missing parent_id {parent_id!r}"
+            )
+            assert index_by_id[parent_id] < idx, (
+                f"Child span {span.get('name')!r} (index {idx}) appears before parent {parent_id!r} (index {index_by_id[parent_id]})"
+            )
+            parent = by_id[parent_id]
+            parent_start = _parse_iso(parent.get("started_at"))
+            parent_end = _parse_iso(parent.get("ended_at"))
+            if parent_start is not None and span_start is not None:
+                assert parent_start <= span_start, (
+                    f"Child span {span.get('name')!r} started_at {span_start} precedes parent started_at {parent_start}"
+                )
+            if parent_end is not None and span_end is not None:
+                assert span_end <= parent_end, (
+                    f"Child span {span.get('name')!r} ended_at {span_end} exceeds parent ended_at {parent_end}"
+                )
+
+        if span.get("type") == "generation":
+            ttft = span.get("time_to_first_token_ms")
+            if isinstance(ttft, (int, float)):
+                assert ttft >= 0
+                duration = span.get("duration_ms")
+                if isinstance(duration, (int, float)):
+                    assert ttft <= duration, (
+                        f"Generation {span.get('name')!r} time_to_first_token_ms ({ttft}) > duration_ms ({duration})"
+                    )
+                elif span_start is not None and span_end is not None:
+                    elapsed_ms = (span_end - span_start).total_seconds() * 1000.0
+                    assert ttft <= elapsed_ms + 1.0, (
+                        f"Generation {span.get('name')!r} time_to_first_token_ms ({ttft}) > elapsed ({elapsed_ms}ms)"
+                    )
+
+    # 4. Causal tool-call ID integrity:
+    #    assistant tool_calls[].id <-> tool span tool_call_id <-> replayed role="tool" tool_call_id
+    announced_in_output: dict[str, int] = {}
+    all_assistant_tool_call_ids: dict[str, int] = {}
+
+    for idx, span in enumerate(spans):
+        if span.get("type") != "generation":
+            continue
+        prior_in_messages: set[str] = set()
+        for msg in span.get("llm_input_messages") or []:
+            if not isinstance(msg, dict):
+                continue
+            role = msg.get("role")
+            if role == "assistant":
+                for call in msg.get("tool_calls") or []:
+                    if isinstance(call, dict) and isinstance(call.get("id"), str):
+                        prior_in_messages.add(call["id"])
+                        all_assistant_tool_call_ids.setdefault(call["id"], idx)
+            elif role == "tool":
+                tcid = msg.get("tool_call_id")
+                assert isinstance(tcid, str) and tcid, (
+                    f"Replayed tool message in {span.get('name')!r} missing tool_call_id"
+                )
+                assert tcid in prior_in_messages or tcid in announced_in_output, (
+                    f"Replayed tool message tool_call_id={tcid!r} in {span.get('name')!r} "
+                    f"does not match any prior assistant tool_calls[].id"
+                )
+
+        for msg in span.get("llm_output_messages") or []:
+            if not isinstance(msg, dict) or msg.get("role") != "assistant":
+                continue
+            for call in msg.get("tool_calls") or []:
+                if isinstance(call, dict) and isinstance(call.get("id"), str):
+                    announced_in_output.setdefault(call["id"], idx)
+                    all_assistant_tool_call_ids.setdefault(call["id"], idx)
+
+    if all_assistant_tool_call_ids:
+        for idx, span in enumerate(spans):
+            if span.get("type") != "tool":
+                continue
+            tcid = span.get("tool_call_id")
+            if isinstance(tcid, str) and tcid:
+                assert tcid in all_assistant_tool_call_ids, (
+                    f"Tool span {span.get('name')!r} tool_call_id={tcid!r} "
+                    f"does not match any assistant tool_calls[].id"
+                )
+                if tcid in announced_in_output:
+                    assert announced_in_output[tcid] < idx, (
+                        f"Tool span {span.get('name')!r} (index {idx}) precedes "
+                        f"generation announcing tool_call_id={tcid!r} (index {announced_in_output[tcid]})"
+                    )
 
 
 def _assert_no_preflattened_native_attributes(payload: dict[str, Any]) -> None:
@@ -119,7 +385,7 @@ def _capture_transport(captured: list[dict[str, Any]]):
 )
 def test_golden_contract_fixtures_validate_against_v1_schema(fixture_path: Path):
     payload = json.loads(fixture_path.read_text(encoding="utf-8"))
-    _assert_schema_valid(payload)
+    _assert_schema_valid(payload, check_behavior=False)
     assert payload["schema_version"] == SCHEMA_VERSION
 
 
@@ -265,6 +531,7 @@ def test_manual_all_seven_span_kinds_gzip_binary_and_multimodal_conform():
                 "audio_input_tokens": 40,
             },
             finish_reason="tool_use",
+            duration_ms=420,
             time_to_first_token_ms=145.5,
             prompt_template="Answer {{topic}}",
             prompt_template_variables={"topic": "retention"},
@@ -460,7 +727,8 @@ def test_manual_error_precedence_truncation_and_deduplication_conform():
     assert tool_msg["tool_call_id"] == "call_big_1"
     assert tool_msg["name"] == "search"
     assert tool_msg["is_error"] is True
-    assert "__lemma_truncated__" in tool_msg["content"]
+    assert "…[truncated " in tool_msg["content"]
+    assert not tool_msg["content"].startswith('{"__lemma_truncated__')
 
     assert spans["search"]["tool_call_id"] == "call_big_1"
     assert spans["search"]["status"] == "ERROR"
@@ -870,6 +1138,7 @@ def test_langchain_multi_turn_retriever_tool_calls_ttft_and_errors_conform():
         },
     )
     handler.on_llm_new_token("", run_id="llm-1")
+    handler.on_llm_new_token("Checking", run_id="llm-1")
     ai_turn_1 = SimpleNamespace(
         type="ai",
         content="",
@@ -1509,5 +1778,415 @@ def test_review_edge_cases_conform_to_v1_schema():
         "input_tokens": 15,
         "output_tokens": 7,
     }
+
+
+# ---------------------------------------------------------------------------
+# 5. Cross-field validator, sentinel sub-schemas, and audit regression tests
+# ---------------------------------------------------------------------------
+
+
+def test_validator_rejects_cross_field_and_sentinel_violations():
+    base = json.loads(
+        (FIXTURES_DIR / "multi-turn-tool-calls.json").read_text(encoding="utf-8")
+    )
+    assert validate_contract(base) == []
+
+    # 1. Error trace with output present
+    bad_trace_err = copy.deepcopy(base)
+    bad_trace_err["trace"]["status"] = "ERROR"
+    bad_trace_err["trace"]["error"] = "failed"
+    bad_trace_err["trace"]["output"] = "should not exist"
+    assert any("$.trace.output" in err for err in validate_contract(bad_trace_err))
+
+    # 2. Duplicate span.id
+    dup_id = copy.deepcopy(base)
+    dup_id["trace"]["spans"][1]["id"] = dup_id["trace"]["spans"][0]["id"]
+    assert any("duplicate span id" in err for err in validate_contract(dup_id))
+
+    # 3. Dangling parent_id
+    dangling_parent = copy.deepcopy(base)
+    dangling_parent["trace"]["spans"][0]["parent_id"] = "span_does_not_exist"
+    assert any("unknown span id" in err for err in validate_contract(dangling_parent))
+
+    # 4. Self-referencing parent_id
+    self_parent = copy.deepcopy(base)
+    self_parent["trace"]["spans"][0]["parent_id"] = self_parent["trace"]["spans"][0]["id"]
+    assert any("cannot reference itself" in err for err in validate_contract(self_parent))
+
+    # 5. Span error with output present
+    bad_span_err = copy.deepcopy(base)
+    bad_span_err["trace"]["spans"][0]["status"] = "ERROR"
+    bad_span_err["trace"]["spans"][0]["error"] = "boom"
+    bad_span_err["trace"]["spans"][0]["output"] = "leaked"
+    assert any("spans[0].output" in err for err in validate_contract(bad_span_err))
+
+    # 6. Generation finish_reason == "error" without status=ERROR / error
+    bad_finish = copy.deepcopy(base)
+    gen_idx = next(
+        i for i, s in enumerate(bad_finish["trace"]["spans"]) if s["type"] == "generation"
+    )
+    bad_finish["trace"]["spans"][gen_idx]["finish_reason"] = "error"
+    bad_finish["trace"]["spans"][gen_idx]["status"] = "OK"
+    bad_finish["trace"]["spans"][gen_idx].pop("error", None)
+    finish_errors = validate_contract(bad_finish)
+    assert any("must be ERROR when finish_reason is 'error'" in err for err in finish_errors)
+    assert any("must be non-empty when finish_reason is 'error'" in err for err in finish_errors)
+
+    # 7. Malformed TruncationSentinel sub-object
+    bad_trunc = copy.deepcopy(base)
+    bad_trunc["trace"]["input"] = {"__lemma_truncated__": True, "kind": "invalid_kind"}
+    assert any("invalid TruncationSentinel" in err for err in validate_contract(bad_trunc))
+
+    # 8. Malformed DeduplicationSentinel sub-object
+    bad_dedup = copy.deepcopy(base)
+    bad_dedup["trace"]["spans"][0]["input"] = {
+        "__lemma_deduplicated__": True,
+        "identical_to": "wrong_field",
+    }
+    assert any("invalid DeduplicationSentinel" in err for err in validate_contract(bad_dedup))
+
+
+def test_openai_agents_parent_id_guard_and_provider_inference_conform():
+    captured: list[dict[str, Any]] = []
+    processor = openai_agents(
+        api_key="key",
+        project_id=PROJECT_ID,
+        transport=_capture_transport(captured),
+    )
+
+    tid = "trace_oa_guard_and_provider"
+    trace_obj = SimpleNamespace(trace_id=tid, name="multi-provider-agent", group_id=None, metadata=None)
+    processor.on_trace_start(trace_obj)
+
+    # Missing/unrecorded parent_id must be dropped rather than emitted dangling
+    orphan_span = _oa_span(
+        "span_orphan",
+        tid,
+        {
+            "type": "generation",
+            "model": "anthropic/claude-sonnet-4-5",
+            "input": [{"role": "user", "content": "Hello Claude"}],
+            "output": [{"role": "assistant", "content": "Hi from Claude"}],
+        },
+        parent_id="span_never_recorded",
+        started_at="2026-12-02T20:00:00.010Z",
+        ended_at="2026-12-02T20:00:00.200Z",
+    )
+    processor.on_span_start(orphan_span)
+    processor.on_span_end(orphan_span)
+
+    # Self-referencing parent_id must be dropped; bare claude model inferred as anthropic
+    self_ref_span = _oa_span(
+        "span_self_ref",
+        tid,
+        {
+            "type": "response",
+            "input": [{"role": "user", "content": "Hi again"}],
+            "response": {
+                "model": "claude-3-5-sonnet-20241022",
+                "status": "completed",
+                "output": [
+                    {
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [{"type": "output_text", "text": "Still Claude"}],
+                    }
+                ],
+            },
+        },
+        parent_id="span_self_ref",
+        started_at="2026-12-02T20:00:00.210Z",
+        ended_at="2026-12-02T20:00:00.400Z",
+    )
+    processor.on_span_start(self_ref_span)
+    processor.on_span_end(self_ref_span)
+
+    # Explicit provider metadata and Gemini model inference + OpenAI default
+    explicit_provider_span = _oa_span(
+        "span_bedrock",
+        tid,
+        {
+            "type": "generation",
+            "provider": "amazon_bedrock",
+            "model": "custom-model",
+            "input": [{"role": "user", "content": "Hi Bedrock"}],
+            "output": [{"role": "assistant", "content": "Hi from Bedrock"}],
+        },
+        started_at="2026-12-02T20:00:00.410Z",
+        ended_at="2026-12-02T20:00:00.500Z",
+    )
+    processor.on_span_start(explicit_provider_span)
+    processor.on_span_end(explicit_provider_span)
+
+    gemini_span = _oa_span(
+        "span_gemini",
+        tid,
+        {
+            "type": "generation",
+            "model": "gemini-2.5-pro",
+            "input": [{"role": "user", "content": "Hi Gemini"}],
+            "output": [{"role": "assistant", "content": "Hi from Gemini"}],
+        },
+        started_at="2026-12-02T20:00:00.510Z",
+        ended_at="2026-12-02T20:00:00.600Z",
+    )
+    processor.on_span_start(gemini_span)
+    processor.on_span_end(gemini_span)
+
+    default_span = _oa_span(
+        "span_default",
+        tid,
+        {
+            "type": "generation",
+            "model": "custom-fine-tuned-model",
+            "input": [{"role": "user", "content": "Hi default"}],
+            "output": [{"role": "assistant", "content": "Hi from OpenAI"}],
+        },
+        started_at="2026-12-02T20:00:00.610Z",
+        ended_at="2026-12-02T20:00:00.700Z",
+    )
+    processor.on_span_start(default_span)
+    processor.on_span_end(default_span)
+
+    processor.on_trace_end(trace_obj)
+
+    assert len(captured) == 1
+    payload = captured[0]["payload"]
+    _assert_schema_valid(payload)
+    _assert_no_preflattened_native_attributes(payload)
+
+    spans = {span["id"]: span for span in payload["trace"]["spans"]}
+    assert "parent_id" not in spans["span_orphan"]
+    assert "parent_id" not in spans["span_self_ref"]
+    assert spans["span_orphan"]["provider"] == "anthropic"
+    assert spans["span_self_ref"]["provider"] == "anthropic"
+    assert spans["span_bedrock"]["provider"] == "bedrock"
+    assert spans["span_gemini"]["provider"] == "google"
+    assert spans["span_default"]["provider"] == "openai"
+
+
+def test_langchain_monotonic_ttft_empty_chunk_and_llm_json_error_key_conform(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from datetime import timezone
+    import importlib
+
+    lc_mod = importlib.import_module("uselemma_tracing.langchain")
+    lc_filter_mod = importlib.import_module("uselemma_tracing.langchain_span_filter")
+
+    captured: list[dict[str, Any]] = []
+    handler = langchain(
+        api_key="key",
+        project_id=PROJECT_ID,
+        transport=_capture_transport(captured),
+    )
+
+    # Simulate wall clock moving slowly (50ms total) while monotonic advances 80ms
+    # to prove monotonic TTFT ignores "" chunks and clamps to <= duration_ms.
+    wall_now = [datetime(2026, 12, 2, 20, 0, 0, 0, tzinfo=timezone.utc)]
+    mono_now = [100.000]
+    monkeypatch.setattr(lc_mod, "_now", lambda: wall_now[0])
+    monkeypatch.setattr(lc_filter_mod.time, "monotonic", lambda: mono_now[0])
+
+    # Case 1: Empty "" chunks ignored; real token sets TTFT clamped to duration_ms (50ms);
+    # normal LLM JSON output containing {"error": "none", "success": false} stays non-error!
+    handler.on_chat_model_start(
+        {"name": "ChatOpenAI", "id": ["langchain", "chat_models", "openai", "ChatOpenAI"]},
+        [[SimpleNamespace(type="human", content="Return JSON status")]],
+        run_id="llm-json-1",
+        invocation_params={"model": "gpt-4o"},
+    )
+    mono_now[0] = 100.010
+    handler.on_llm_new_token("", run_id="llm-json-1")
+    mono_now[0] = 100.080
+    handler.on_llm_new_token("{", run_id="llm-json-1")
+    wall_now[0] = datetime(2026, 12, 2, 20, 0, 0, 50_000, tzinfo=timezone.utc)
+    json_reply = '{"error": "none", "success": false, "details": "validation preview"}'
+    ai_msg = SimpleNamespace(
+        type="ai",
+        content=json_reply,
+        response_metadata={"model_name": "gpt-4o", "finish_reason": "stop"},
+    )
+    handler.on_llm_end(
+        SimpleNamespace(
+            generations=[[SimpleNamespace(text=json_reply, message=ai_msg)]],
+            llm_output={"model_name": "gpt-4o"},
+        ),
+        run_id="llm-json-1",
+    )
+
+    # Case 2: Only empty "" chunks -> time_to_first_token_ms is omitted
+    wall_now[0] = datetime(2026, 12, 2, 20, 0, 0, 100_000, tzinfo=timezone.utc)
+    mono_now[0] = 101.000
+    handler.on_chat_model_start(
+        {"name": "ChatOpenAI", "id": ["langchain", "chat_models", "openai", "ChatOpenAI"]},
+        [[SimpleNamespace(type="human", content="Silent chunks only")]],
+        run_id="llm-empty-chunks",
+        invocation_params={"model": "gpt-4o"},
+    )
+    mono_now[0] = 101.020
+    handler.on_llm_new_token("", run_id="llm-empty-chunks")
+    wall_now[0] = datetime(2026, 12, 2, 20, 0, 0, 200_000, tzinfo=timezone.utc)
+    ai_msg2 = SimpleNamespace(
+        type="ai",
+        content="done",
+        response_metadata={"model_name": "gpt-4o", "finish_reason": "stop"},
+    )
+    handler.on_llm_end(
+        SimpleNamespace(
+            generations=[[SimpleNamespace(text="done", message=ai_msg2)]],
+            llm_output={"model_name": "gpt-4o"},
+        ),
+        run_id="llm-empty-chunks",
+    )
+    # Case 3: Empty "" chunk at 10ms is ignored; first non-empty chunk at 25ms sets exact TTFT=25ms (< 100ms duration)
+    wall_now[0] = datetime(2026, 12, 2, 20, 0, 0, 300_000, tzinfo=timezone.utc)
+    mono_now[0] = 102.000
+    handler.on_chat_model_start(
+        {"name": "ChatOpenAI", "id": ["langchain", "chat_models", "openai", "ChatOpenAI"]},
+        [[SimpleNamespace(type="human", content="Stream reply")]],
+        run_id="llm-stream-exact",
+        invocation_params={"model": "gpt-4o"},
+    )
+    mono_now[0] = 102.010
+    handler.on_llm_new_token("", run_id="llm-stream-exact")
+    mono_now[0] = 102.025
+    handler.on_llm_new_token("Hello", run_id="llm-stream-exact")
+    mono_now[0] = 102.060
+    handler.on_llm_new_token(" world", run_id="llm-stream-exact")
+    wall_now[0] = datetime(2026, 12, 2, 20, 0, 0, 400_000, tzinfo=timezone.utc)
+    ai_msg3 = SimpleNamespace(
+        type="ai",
+        content="Hello world",
+        response_metadata={"model_name": "gpt-4o", "finish_reason": "stop"},
+    )
+    handler.on_llm_end(
+        SimpleNamespace(
+            generations=[[SimpleNamespace(text="Hello world", message=ai_msg3)]],
+            llm_output={"model_name": "gpt-4o"},
+        ),
+        run_id="llm-stream-exact",
+    )
+    handler.flush()
+
+    assert len(captured) == 3
+    payload1 = captured[0]["payload"]
+    _assert_schema_valid(payload1)
+    gen1 = payload1["trace"]["spans"][0]
+    assert gen1.get("status") != "ERROR"
+    assert "error" not in gen1
+    assert gen1["llm_output_messages"] == [{"role": "assistant", "content": json_reply}]
+    assert gen1["duration_ms"] == 50
+    assert gen1["time_to_first_token_ms"] == 50
+
+    payload2 = captured[1]["payload"]
+    _assert_schema_valid(payload2)
+    gen2 = payload2["trace"]["spans"][0]
+    assert "time_to_first_token_ms" not in gen2
+
+    payload3 = captured[2]["payload"]
+    _assert_schema_valid(payload3)
+    gen3 = payload3["trace"]["spans"][0]
+    assert gen3["duration_ms"] == 100
+    assert gen3["time_to_first_token_ms"] == 25
+
+
+def test_core_sdk_ttft_clamp_and_shaping_pipeline_order_conform():
+    # Part 1: TTFT > duration_ms is clamped to duration_ms in core SDK
+    ttft_captured: list[dict[str, Any]] = []
+    lemma_ttft = Lemma(
+        api_key="key",
+        project_id=PROJECT_ID,
+        transport=_capture_transport(ttft_captured),
+    )
+    lemma_ttft.trace(
+        "ttft-clamp",
+        lambda t: t.record_generation(
+            name="fast-gen",
+            model="gpt-4o",
+            provider="openai",
+            llm_input_messages=[{"role": "user", "content": "hi"}],
+            llm_output_messages=[{"role": "assistant", "content": "hello"}],
+            duration_ms=42,
+            time_to_first_token_ms=120,
+        ),
+        input="hi",
+    )
+    _assert_schema_valid(ttft_captured[0]["payload"])
+    gen = ttft_captured[0]["payload"]["trace"]["spans"][0]
+    assert gen["duration_ms"] == 42
+    assert gen["time_to_first_token_ms"] == 42
+
+    # Part 2: Shaping pipeline order is deduplicate_span_inputs -> before_send -> max_payload_bytes
+    # A) before_send sees deduplicated child AND full un-truncated input so it can strip secrets
+    #    before max_payload_bytes runs (avoiding unnecessary truncation).
+    seen_in_before_send: dict[str, Any] = {}
+
+    def strip_secret(payload: dict[str, Any]) -> dict[str, Any]:
+        spans = {s["name"]: s for s in payload["trace"]["spans"]}
+        seen_in_before_send["child_input"] = copy.deepcopy(spans["child"]["input"])
+        seen_in_before_send["parent_output_len"] = len(spans["parent"]["output"])
+        spans["parent"]["output"] = "[redacted]"
+        return payload
+
+    strip_captured: list[dict[str, Any]] = []
+    lemma_strip = Lemma(
+        api_key="key",
+        project_id=PROJECT_ID,
+        deduplicate_span_inputs=True,
+        before_send=strip_secret,
+        max_payload_bytes=2_000,
+        transport=_capture_transport(strip_captured),
+    )
+
+    def run_strip(trace):
+        p = trace.start_span(name="parent", input={"q": "same"})
+        c = trace.start_span(name="child", parent_id=p.id, input={"q": "same"})
+        c.end(output="ok")
+        p.end(output="SECRET-" + "X" * 4_000)
+        return "ok"
+
+    lemma_strip.trace("strip-before-cap", run_strip, input="same")
+    assert seen_in_before_send["child_input"]["__lemma_deduplicated__"] is True
+    assert seen_in_before_send["parent_output_len"] > 4_000
+    _assert_schema_valid(strip_captured[0]["payload"])
+    strip_spans = {s["name"]: s for s in strip_captured[0]["payload"]["trace"]["spans"]}
+    assert strip_spans["parent"]["output"] == "[redacted]"
+
+    # B) If before_send adds large data, max_payload_bytes still enforces the final cap,
+    #    truncating string schema fields with …[truncated N chars] and JSON fields with TruncationSentinel.
+    def bloat_payload(payload: dict[str, Any]) -> dict[str, Any]:
+        payload["trace"]["spans"][0]["llm_input_messages"][0]["content"] = "Z" * 5_000
+        payload["trace"]["spans"][0]["metadata"] = {"blob": "M" * 5_000}
+        return payload
+
+    bloat_captured: list[dict[str, Any]] = []
+    lemma_bloat = Lemma(
+        api_key="key",
+        project_id=PROJECT_ID,
+        before_send=bloat_payload,
+        max_payload_bytes=2_000,
+        transport=_capture_transport(bloat_captured),
+    )
+    lemma_bloat.trace(
+        "cap-after-before-send",
+        lambda t: t.record_generation(
+            name="gen",
+            model="gpt-4o",
+            provider="openai",
+            llm_input_messages=[{"role": "user", "content": "small"}],
+            llm_output_messages=[{"role": "assistant", "content": "ok"}],
+        ),
+        input="small",
+    )
+    payload = bloat_captured[0]["payload"]
+    _assert_schema_valid(payload)
+    capped_gen = payload["trace"]["spans"][0]
+    assert len(bloat_captured[0]["raw_bytes"]) <= 2_000
+    msg_content = capped_gen["llm_input_messages"][0]["content"]
+    assert isinstance(msg_content, str) and "…[truncated " in msg_content
+    assert not msg_content.startswith('{"__lemma_truncated__')
+    assert capped_gen["metadata"]["blob"]["__lemma_truncated__"] is True
+    assert capped_gen["metadata"]["blob"]["kind"] == "payload_cap"
 
 

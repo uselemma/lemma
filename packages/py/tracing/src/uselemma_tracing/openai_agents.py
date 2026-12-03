@@ -61,7 +61,110 @@ _LIVE_SPAN_DATA_KEYS = (
     "tool_call_id",
     "toolCallId",
     "triggered",
+    "provider",
+    "llm_provider",
+    "llmProvider",
+    "system",
 )
+
+_PROVIDER_ALIASES: dict[str, str] = {
+    "azure_openai": "azure",
+    "azure-openai": "azure",
+    "google_genai": "google",
+    "google-genai": "google",
+    "google_vertexai": "google",
+    "vertex_ai": "google",
+    "vertexai": "google",
+    "gemini": "google",
+    "amazon_bedrock": "bedrock",
+    "aws_bedrock": "bedrock",
+    "mistralai": "mistral",
+    "huggingface_hub": "huggingface",
+    "x_ai": "xai",
+    "x-ai": "xai",
+}
+
+_SLASH_PROVIDERS: frozenset[str] = frozenset(
+    {
+        "openai",
+        "anthropic",
+        "google",
+        "gemini",
+        "vertex_ai",
+        "vertexai",
+        "azure",
+        "azure_openai",
+        "bedrock",
+        "amazon_bedrock",
+        "mistral",
+        "mistralai",
+        "cohere",
+        "groq",
+        "deepseek",
+        "xai",
+        "x_ai",
+        "together",
+        "together_ai",
+        "fireworks",
+        "fireworks_ai",
+        "perplexity",
+        "ollama",
+        "openrouter",
+        "huggingface",
+        "litellm",
+    }
+)
+
+
+def _normalize_provider_name(raw: Any) -> str | None:
+    text = normalize_single_line(raw)
+    if not text:
+        return None
+    lower = text.lower().replace(" ", "_")
+    normalized = _PROVIDER_ALIASES.get(lower, lower)
+    return _PROVIDER_ALIASES.get(normalized.replace("-", "_"), normalized)
+
+
+def _infer_provider(data: dict[str, Any], model: str | None) -> str:
+    """Infer LLM provider from span/response metadata or model id, defaulting to ``openai``."""
+    response_dict = as_response_dict(data.get("response") or data.get("_response"))
+    model_config = data.get("model_config")
+    sources = (
+        data,
+        model_config if isinstance(model_config, dict) else None,
+        response_dict,
+    )
+    for source in sources:
+        if not isinstance(source, dict):
+            continue
+        for key in ("provider", "llm_provider", "llmProvider", "system"):
+            normalized = _normalize_provider_name(source.get(key))
+            if normalized:
+                return normalized
+
+    if isinstance(model, str) and model.strip():
+        lower = model.strip().lower()
+        if lower.startswith("litellm/"):
+            lower = lower.split("/", 1)[1]
+        if "/" in lower:
+            prefix = lower.split("/", 1)[0].replace("-", "_")
+            if prefix in _SLASH_PROVIDERS:
+                return _PROVIDER_ALIASES.get(prefix, prefix)
+        if lower.startswith(("anthropic.", "amazon.", "meta.llama", "ai21.")):
+            return "bedrock"
+        if lower.startswith("claude") or "claude-" in lower:
+            return "anthropic"
+        if lower.startswith(("gemini", "palm", "imagen")):
+            return "google"
+        if lower.startswith(("mistral", "mixtral", "codestral", "pixtral", "ministral")):
+            return "mistral"
+        if lower.startswith(("command", "rerank-")):
+            return "cohere"
+        if lower.startswith("deepseek"):
+            return "deepseek"
+        if lower.startswith("grok"):
+            return "xai"
+    return "openai"
 
 
 @dataclass
@@ -623,6 +726,21 @@ class LemmaOpenAIAgentsProcessor:
     def _stored_for_span(self, span: Any) -> _StoredTrace | None:
         return self._traces.get(_get(span, "trace_id"))
 
+    def _resolve_parent_id(self, span: Any) -> str | None:
+        raw_parent_id = _get(span, "parent_id")
+        if not isinstance(raw_parent_id, str) or not raw_parent_id:
+            return None
+        span_id = _get(span, "span_id")
+        if raw_parent_id == span_id:
+            return None
+        parent = self._spans.get(raw_parent_id) or self._ended_spans.get(raw_parent_id)
+        if parent is None:
+            return None
+        trace_id = _get(span, "trace_id")
+        if trace_id is not None and parent.trace_id != trace_id:
+            return None
+        return raw_parent_id
+
     def _start_span(self, span: Any) -> SpanHandle | None:
         stored = self._stored_for_span(span)
         if stored is None:
@@ -640,7 +758,7 @@ class LemmaOpenAIAgentsProcessor:
 
         common = {
             "id": _get(span, "span_id"),
-            "parent_id": _get(span, "parent_id"),
+            "parent_id": self._resolve_parent_id(span),
             "name": _span_name(data),
             "input": input_value,
             "metadata": dict(self.metadata) if self.metadata else None,
@@ -648,10 +766,11 @@ class LemmaOpenAIAgentsProcessor:
             "started_at": span_started_at,
         }
         if _is_generation_type(span_type):
+            model = pick_model_identity(data)
             return stored.context.start_generation(
                 **common,
-                model=pick_model_identity(data),
-                provider="openai",
+                model=model,
+                provider=_infer_provider(data, model),
             )
         if span_type == "function":
             tool_name = normalize_single_line(data.get("name"))
@@ -681,7 +800,7 @@ class LemmaOpenAIAgentsProcessor:
             handle=handle,
             trace_id=_get(span, "trace_id"),
             type=data.get("type"),
-            parent_id=_get(span, "parent_id"),
+            parent_id=handle.parent_id,
         )
 
     def _track_span(self, span: Any, handle: SpanHandle) -> SpanRecord:
@@ -791,7 +910,7 @@ class LemmaOpenAIAgentsProcessor:
                 extracted = extract_pending_tool_calls(
                     snapshot["raw_output_messages"],
                     generation_span_id=str(_get(span, "span_id") or ""),
-                    parent_id=_get(span, "parent_id"),
+                    parent_id=meta.parent_id,
                     generation_seq=stored.generation_seq,
                 )
                 for call in extracted:
@@ -813,7 +932,7 @@ class LemmaOpenAIAgentsProcessor:
                 if data.get("input") is not None
                 else data.get("_input")
             )
-            parent_id_val = _get(span, "parent_id")
+            parent_id_val = meta.parent_id
             resolved_tcid = consume_matching_tool_call_id(
                 stored.pending_tool_calls,
                 tool_name=tool_name,
@@ -834,6 +953,10 @@ class LemmaOpenAIAgentsProcessor:
             if isinstance(data.get("triggered"), bool):
                 late_input["guardrail_triggered"] = data["triggered"]
 
+        resolved_model = pick_model_identity(data)
+        if _is_generation_type(span_type):
+            late_input["provider"] = _infer_provider(data, resolved_model or handle.model)
+
         handle.end(
             **late_input,
             attributes=_attributes(span, data),
@@ -841,7 +964,7 @@ class LemmaOpenAIAgentsProcessor:
             output=ended_output,
             error=error_message,
             status="ERROR" if error_message else None,
-            model=pick_model_identity(data),
+            model=resolved_model,
             ended_at=ended_at_value,
             duration_ms=_duration_ms(raw_started_at, ended_at_value),
             usage=None if snapshot is None else snapshot["usage"],
@@ -859,11 +982,15 @@ class LemmaOpenAIAgentsProcessor:
                 self._ended_spans,
             )
 
-        parent_id = _get(span, "parent_id")
-        if parent_id and span_type == "function":
+        seen_parents: set[str] = set()
+        parent_id = meta.parent_id
+        while parent_id and parent_id not in seen_parents:
+            seen_parents.add(parent_id)
             parent = self._spans.get(parent_id) or self._ended_spans.get(parent_id)
-            if parent is not None:
-                parent.handle.ensure_ended_at(ended_at_value)
+            if parent is None:
+                break
+            parent.handle.ensure_ended_at(ended_at_value)
+            parent_id = parent.parent_id
 
 
 def openai_agents(

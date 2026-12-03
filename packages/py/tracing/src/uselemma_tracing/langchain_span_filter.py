@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from fnmatch import fnmatch
+import time
 from typing import Any
 
 from .client import SpanHandle
@@ -34,7 +35,8 @@ class StoredRun:
     skipped: bool = False
     tool_name: str | None = None
     tool_call_id: str | None = None
-    first_token_at: datetime | None = None
+    started_monotonic: float | None = None
+    first_token_monotonic: float | None = None
 
 
 def keep_span(
@@ -87,6 +89,7 @@ def store_run(
         skipped=skipped,
         tool_name=tool_name,
         tool_call_id=tool_call_id,
+        started_monotonic=time.monotonic(),
     )
     runs[str(run_id)] = run
     return run

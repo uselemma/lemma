@@ -134,20 +134,16 @@ def truncation_marker(value: Any, *, kind: str = "payload_cap") -> dict[str, Any
 
 
 def _string_truncation_replacement(value: str, value_bytes: int) -> str | None:
-    """Schema-valid string replacement for string-typed fields under payload cap."""
-    full_marker = dumps_json(truncation_marker(value), separators=(",", ":"))
-    if encoded_size(full_marker) < value_bytes:
-        return full_marker
-    compact_marker = dumps_json(
-        {
-            TRUNCATION_MARKER_KEY: True,
-            "kind": "payload_cap",
-            "original_bytes": value_bytes,
-        },
-        separators=(",", ":"),
-    )
-    if encoded_size(compact_marker) < value_bytes:
-        return compact_marker
+    """Truncate string-only schema fields to ``<preview>…[truncated N chars]``,
+    matching the TypeScript and Go SDKs."""
+    if len(value) > TRUNCATION_PREVIEW_CHARS:
+        omitted = len(value) - TRUNCATION_PREVIEW_CHARS
+        candidate = f"{value[:TRUNCATION_PREVIEW_CHARS]}…[truncated {omitted} chars]"
+        if encoded_size(candidate) < value_bytes:
+            return candidate
+    compact = f"…[truncated {len(value)} chars]"
+    if encoded_size(compact) < value_bytes:
+        return compact
     return None
 
 
@@ -320,10 +316,12 @@ def apply_payload_cap(payload: dict[str, Any], max_bytes: int) -> dict[str, Any]
 
     Structural keys are never replaced. String-typed schema fields (such as
     message content, tool arguments, document content, and error strings) are
-    replaced with JSON-encoded truncation sentinel strings so the capped
-    payload remains valid against ``trace-contract.v1.schema.json``. If the
-    structural envelope alone exceeds ``max_bytes``, the payload is returned
-    with content truncated and may still serialize above the cap.
+    truncated to ``…[truncated N chars]`` (matching the TS and Go SDKs) while
+    arbitrary-JSON fields (``input``, ``output``, ``metadata``, ``attributes``)
+    receive a ``TruncationSentinel`` dict so the capped payload remains valid
+    against ``trace-contract.v1.schema.json``. If the structural envelope alone
+    exceeds ``max_bytes``, the payload is returned with content truncated and
+    may still serialize above the cap.
 
     Size is tracked with a running byte ledger: each field and marker is
     serialized once, then the payload total is updated by the delta so a

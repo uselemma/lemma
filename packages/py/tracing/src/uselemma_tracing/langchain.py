@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import functools
 import threading
+import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -31,7 +32,6 @@ from .langsmith_parent import resolve_traceable_ghost
 from .model import pick_generation_model_identity, pick_model_identity
 from .reply_text import read_content_reply
 from .tool_call_id import resolve_tool_call_id_from_sources
-from .tool_result import tool_result_error
 from .usage import normalize_token_usage
 
 try:
@@ -1291,9 +1291,15 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
 
     @_locked
     def on_llm_new_token(self, token: str, *, run_id: str, **_: Any) -> None:
+        if not isinstance(token, str) or not token:
+            return
         run = self._runs.get(str(run_id))
-        if run is not None and run.kind == "llm" and run.first_token_at is None:
-            run.first_token_at = _now()
+        if (
+            run is not None
+            and run.kind == "llm"
+            and run.first_token_monotonic is None
+        ):
+            run.first_token_monotonic = time.monotonic()
 
     @_locked
     def on_llm_end(self, response: Any, *, run_id: str, **_: Any) -> None:
@@ -1304,18 +1310,20 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         ended_at = _now()
         structured = llm_structured_output(response)
         output_messages = llm_output_messages(response)
-        soft_error = tool_result_error(structured)
-        awaiting_tools = soft_error is None and _has_tool_calls(structured)
-        finish_reason = (
-            "error"
-            if soft_error is not None
-            else llm_finish_reason(response, output_messages)
-        )
-        ttft_ms = (
-            _duration_ms(run.started_at, run.first_token_at)
-            if run.first_token_at is not None
-            else None
-        )
+        awaiting_tools = _has_tool_calls(structured)
+        finish_reason = llm_finish_reason(response, output_messages)
+        duration_ms = _duration_ms(run.started_at, ended_at)
+        ttft_ms: int | None = None
+        if (
+            run.first_token_monotonic is not None
+            and run.started_monotonic is not None
+        ):
+            ttft_ms = max(
+                0,
+                int((run.first_token_monotonic - run.started_monotonic) * 1000),
+            )
+            if duration_ms is not None and ttft_ms > duration_ms:
+                ttft_ms = duration_ms
 
         stored = self._traces.get(run.owning_trace_id)
         if stored is not None:
@@ -1324,12 +1332,12 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
         model = pick_generation_model_identity(response)
         end_run_handle(
             run,
-            output=structured if soft_error is None else None,
-            error=soft_error,
-            status="ERROR" if soft_error else None,
+            output=structured,
+            error=None,
+            status=None,
             ended_at=ended_at,
-            duration_ms=_duration_ms(run.started_at, ended_at),
-            llm_output_messages=(output_messages if soft_error is None else None),
+            duration_ms=duration_ms,
+            llm_output_messages=output_messages,
             usage=llm_token_usage(response),
             finish_reason=finish_reason,
             time_to_first_token_ms=ttft_ms,
@@ -1338,13 +1346,7 @@ class LemmaLangChainCallbackHandler(_CallbackHandlerBase):
 
         if stored is not None:
             self._note_bounds(stored, run.started_at, ended_at)
-            if run.owns_trace:
-                if soft_error:
-                    self._note_root_error(stored, soft_error)
-                else:
-                    self._note_root_output(stored, structured)
-            elif soft_error is None:
-                self._note_root_output(stored, structured)
+            self._note_root_output(stored, structured)
 
         if awaiting_tools:
             # Keep the run stub so tool/follow-up generation callbacks can nest

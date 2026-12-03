@@ -698,7 +698,8 @@ class TraceContext:
         del embedding_embeddings  # Dropped in canonical v1 schema.
         span_type = _normalize_span_type(type)
         started = started_at or _now()
-        ended_iso = None if open_span else _iso(ended_at or _now())
+        resolved_ended = None if open_span else (ended_at or _now())
+        ended_iso = None if resolved_ended is None else _iso(resolved_ended)
         resolved_usage = _resolve_usage(usage)
         resolved_finish_reason = (
             normalize_finish_reason(finish_reason)
@@ -721,6 +722,14 @@ class TraceContext:
             resolved_output = output
 
         resolved_input = input
+        resolved_duration = _non_negative_number(duration_ms)
+        effective_duration = (
+            resolved_duration
+            if resolved_duration is not None
+            else _duration_ms(started, resolved_ended)
+            if (started_at is not None and ended_at is not None and resolved_ended is not None)
+            else None
+        )
         span: dict[str, Any] = {
             "id": normalize_single_line_string(id),
             "parent_id": normalize_single_line_string(parent_id),
@@ -728,7 +737,7 @@ class TraceContext:
             "type": span_type,
             "started_at": _iso(started),
             "ended_at": ended_iso,
-            "duration_ms": _non_negative_number(duration_ms),
+            "duration_ms": resolved_duration,
             "status": resolved_status,
             "error": resolved_error,
             "input_mime_type": normalize_single_line_string(input_mime_type),
@@ -754,6 +763,13 @@ class TraceContext:
                 resolved_output = None
             else:
                 norm_output_msgs = None
+            resolved_ttft = _non_negative_number(time_to_first_token_ms)
+            if (
+                resolved_ttft is not None
+                and effective_duration is not None
+                and resolved_ttft > effective_duration
+            ):
+                resolved_ttft = effective_duration
             span.update(
                 {
                     "model": _first_single_line(llm_model_name, model),
@@ -770,9 +786,7 @@ class TraceContext:
                     "llm_output_messages": norm_output_msgs,
                     "usage": resolved_usage,
                     "finish_reason": resolved_finish_reason,
-                    "time_to_first_token_ms": _non_negative_number(
-                        time_to_first_token_ms
-                    ),
+                    "time_to_first_token_ms": resolved_ttft,
                     "prompt_template": _non_empty_str(
                         prompt_template
                         if prompt_template is not None
@@ -1928,7 +1942,11 @@ class Lemma:
             report_dropped_trace(ctx.id, failure.cause)
 
     def _shape_payload(self, payload: dict[str, Any]) -> dict[str, Any] | None:
-        """Copy, optionally shrink, then let ``before_send`` redact or drop."""
+        """Copy, deduplicate, let ``before_send`` redact/drop, then enforce cap.
+
+        Order matches TypeScript and Go SDKs:
+        ``deduplicate_span_inputs -> before_send -> max_payload_bytes``.
+        """
         needs_copy = (
             self.deduplicate_span_content
             or self.max_payload_bytes is not None
@@ -1938,10 +1956,13 @@ class Lemma:
             payload = copy.deepcopy(payload)
         if self.deduplicate_span_content:
             payload = apply_span_content_dedup(payload)
+        if self.before_send is not None:
+            shaped = apply_before_send(payload, self.before_send)
+            if shaped is None:
+                return None
+            payload = shaped
         if self.max_payload_bytes is not None:
             payload = apply_payload_cap(payload, self.max_payload_bytes)
-        if self.before_send is not None:
-            return apply_before_send(payload, self.before_send)
         return payload
 
     def _send_trace(

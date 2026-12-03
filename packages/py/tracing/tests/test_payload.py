@@ -173,3 +173,48 @@ def test_payload_cap_preserves_structural_tool_call_id():
     capped = apply_payload_cap(payload, 2_000)
     assert capped["trace"]["spans"][0]["tool_call_id"] == "call_keep_me"
 
+
+def test_payload_cap_truncates_string_schema_fields_with_ellipsis_not_json_sentinel():
+    payload = _payload(
+        [
+            {
+                "id": "gen-1",
+                "name": "chat",
+                "type": "generation",
+                "llm_input_messages": [
+                    {"role": "user", "content": "U" * 5_000},
+                    {
+                        "role": "assistant",
+                        "content": [{"type": "reasoning", "text": "R" * 5_000}],
+                        "tool_calls": [
+                            {
+                                "id": "call_1",
+                                "name": "search",
+                                "arguments": '{"q":"' + ("A" * 5_000) + '"}',
+                            }
+                        ],
+                    },
+                ],
+                "retrieval_documents": [
+                    {"id": "doc-1", "content": "D" * 5_000, "metadata": {"raw": "M" * 5_000}}
+                ],
+            }
+        ]
+    )
+    capped = apply_payload_cap(payload, 2_500)
+    assert encoded_size(capped) <= 2_500
+    span = capped["trace"]["spans"][0]
+    user_content = span["llm_input_messages"][0]["content"]
+    reasoning_text = span["llm_input_messages"][1]["content"][0]["text"]
+    call_args = span["llm_input_messages"][1]["tool_calls"][0]["arguments"]
+    doc_content = span["retrieval_documents"][0]["content"]
+    doc_meta_raw = span["retrieval_documents"][0]["metadata"]["raw"]
+
+    for text_field in (user_content, reasoning_text, call_args, doc_content):
+        assert isinstance(text_field, str)
+        assert "…[truncated " in text_field
+        assert not text_field.startswith('{"__lemma_truncated__')
+    assert isinstance(doc_meta_raw, dict)
+    assert doc_meta_raw[TRUNCATION_MARKER_KEY] is True
+    assert doc_meta_raw["kind"] == "payload_cap"
+
