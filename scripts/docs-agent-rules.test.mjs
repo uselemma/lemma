@@ -1,5 +1,4 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -79,8 +78,6 @@ async function repoWith({ writing = WRITING, changelog = CHANGELOG, agents = ROO
   return root;
 }
 
-const sha256 = (text) => createHash("sha256").update(text).digest("hex");
-
 describe("build", () => {
   it("keeps the writing rules and the changelog skill, and drops frontmatter and review-only parts", async () => {
     const text = await build(await repoWith());
@@ -92,11 +89,10 @@ describe("build", () => {
     }
   });
 
-  it("names each source with its hash and says how to regenerate", async () => {
+  it("names each source and says how to regenerate", async () => {
     const text = await build(await repoWith());
-    assert.ok(text.includes(`\`${SOURCES[0]}\` sha256 ${sha256(WRITING)}`));
-    assert.ok(text.includes(`\`${SOURCES[1]}\` sha256 ${sha256(CHANGELOG)}`));
-    assert.ok(text.includes(`\`${SOURCES[2]}\` sha256 ${sha256(ROOT_AGENTS)}`));
+    for (const source of SOURCES) assert.ok(text.includes(`- \`${source}\``), `doesn't name ${source}`);
+    assert.ok(!text.includes("sha256"));
     assert.ok(text.includes("node scripts/docs-agent-rules.mjs --write"));
   });
 
@@ -133,7 +129,7 @@ describe("build", () => {
     assert.ok(!crlf.includes("\r"));
   });
 
-  it("builds the same file, hashes included, from CRLF and LF sources", async () => {
+  it("builds the same file from CRLF and LF sources", async () => {
     const lf = await build(await repoWith());
     const crlf = await build(await repoWith({ writing: WRITING.replaceAll("\n", "\r\n"), changelog: CHANGELOG.replaceAll("\n", "\r\n"), agents: ROOT_AGENTS.replaceAll("\n", "\r\n") }));
     assert.equal(crlf, lf);
@@ -160,10 +156,20 @@ describe("check", () => {
     await writeFile(join(root, OUTPUT), await build(root));
     assert.equal((await check(root)).ok, true);
 
-    await writeFile(join(root, SOURCES[1]), CHANGELOG + "- One more rule\n");
+    await writeFile(join(root, SOURCES[1]), CHANGELOG.replace("- Newest entry first", "- Newest entry first\n- One more rule"));
     const stale = await check(root);
     assert.equal(stale.ok, false);
     assert.match(stale.message, /--write/);
+  });
+
+  it("still passes after a source changes only outside the parts copied in", async () => {
+    const root = await repoWith();
+    await mkdir(join(root, OUTPUT, ".."), { recursive: true });
+    await writeFile(join(root, OUTPUT), await build(root));
+
+    await writeFile(join(root, SOURCES[2]), ROOT_AGENTS.replace("Follow the skills.", "Follow the skills, and run the tests."));
+    await writeFile(join(root, SOURCES[1]), CHANGELOG + "Bump the version too.\n");
+    assert.equal((await check(root)).ok, true);
   });
 
   it("fails when the file is missing", async () => {
