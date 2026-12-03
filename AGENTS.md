@@ -8,6 +8,8 @@ When writing or reviewing `docs/`, follow [`.agents/skills/lemma-writing-guideli
 
 When adding or editing changelog entries, follow [`.agents/skills/lemma-changelog/SKILL.md`](.agents/skills/lemma-changelog/SKILL.md), including its maintenance section when the skill changes.
 
+`docs/.mintlify/AGENTS.md` is Mintlify's agent's copy of both skills and of the publish protocol below, generated because that agent reads no other file. After editing any of them, run `node scripts/docs-agent-rules.mjs --write` and commit the result; the Docs workflow fails when it's stale.
+
 ## Publish protocol
 
 npm and PyPI publish only when a package version field changes on `main`. The Go module is released by git tag instead: see its version field below.

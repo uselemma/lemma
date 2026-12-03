@@ -41,7 +41,7 @@ jobs:
           fi
           changed="$(git diff --name-only "$BASE" HEAD)"
           has() { if grep -qE "$1" <<< "$changed"; then echo true; else echo false; fi; }
-          echo "docs=$(has '^(docs/|skills/|scripts/docs-checks/|scripts/check-skill-mcp-tools|\.github/workflows/docs\.yml)')" >> "$GITHUB_OUTPUT"
+          echo "docs=$(has '^(docs/|skills/|scripts/docs-checks/|scripts/check-skill-mcp-tools|scripts/docs-agent-rules|\.agents/skills/lemma-(writing-guidelines|changelog)/|AGENTS\.md$|\.github/workflows/docs\.yml)')" >> "$GITHUB_OUTPUT"
           echo "skills=$(has '^(skills/|scripts/docs-checks/|scripts/check-skill-mcp-tools|\.github/workflows/docs\.yml)')" >> "$GITHUB_OUTPUT"
 
       - uses: actions/setup-node@v4
@@ -51,7 +51,11 @@ jobs:
 
       - name: Test the checks
         if: steps.scope.outputs.docs == 'true'
-        run: node --test 'scripts/docs-checks/*.test.mjs' scripts/check-skill-mcp-tools.test.mjs
+        run: node --test 'scripts/docs-checks/*.test.mjs' scripts/check-skill-mcp-tools.test.mjs scripts/docs-agent-rules.test.mjs
+
+      - name: Check Mintlify's agent rules match their sources
+        if: ${{ !cancelled() && steps.scope.outputs.docs == 'true' }}
+        run: node scripts/docs-agent-rules.mjs
 
       # A failed download leaves no file, so the skill check reports not_run
       # and the job fails instead of passing without checking.
