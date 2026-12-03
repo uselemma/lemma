@@ -306,4 +306,5 @@ def test_timed_out_runner_closes_the_open_model_call_as_failed():
     assert generation["ended_at"]
     assert generation.get("output") is None
     assert generation["model"] == "stalled-model"
-    assert generation["input"] == [{"role": "user", "content": "hi"}]
+    assert generation["llm_input_messages"] == [{"role": "user", "content": "hi"}]
+    assert "input" not in generation

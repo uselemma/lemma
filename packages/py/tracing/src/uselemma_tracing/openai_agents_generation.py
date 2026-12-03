@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping
 from typing import Any
 
+from .canonical import (
+    normalize_finish_reason,
+    normalize_openai_responses_messages,
+    normalize_tool_definitions,
+)
 from .usage import normalize_token_usage
 
 _RESPONSE_SETTING_KEYS = (
@@ -18,13 +24,6 @@ _RESPONSE_SETTING_KEYS = (
     "text",
     "service_tier",
 )
-
-_HISTORY_ITEM_ROLES = {
-    "function_call": "assistant",
-    "reasoning": "assistant",
-    "function_call_result": "tool",
-    "function_call_output": "tool",
-}
 
 
 def response_mapping(data: dict[str, Any]) -> dict[str, Any] | None:
@@ -58,6 +57,10 @@ def as_response_dict(value: Any) -> dict[str, Any] | None:
         "output_text",
         "tools",
         "usage",
+        "status",
+        "error",
+        "incomplete_details",
+        "finish_reason",
         *_RESPONSE_SETTING_KEYS,
     ):
         if hasattr(value, key):
@@ -65,7 +68,7 @@ def as_response_dict(value: Any) -> dict[str, Any] | None:
     return mapping or None
 
 
-# Message bodies a response span already stores as the span input and output.
+# Message bodies a response or generation span already stores as canonical messages.
 _RESPONSE_BODY_KEYS = ("output", "output_text", "instructions", "input")
 
 
@@ -73,7 +76,7 @@ def span_data_for_attribute(data: dict[str, Any]) -> dict[str, Any]:
     """Span data for the ``openai.agents.span_data`` attribute, without prompt bodies."""
     copy = dict(data)
     copy.pop("_input", None)
-    if copy.get("type") == "response":
+    if copy.get("type") in {"response", "generation"}:
         for key in _RESPONSE_BODY_KEYS:
             copy.pop(key, None)
     for key in ("response", "_response"):
@@ -102,44 +105,49 @@ def _is_same_system_message(message: Any, instructions: str) -> bool:
     )
 
 
-def _with_history_role(message: Any) -> Any:
-    if not isinstance(message, dict):
-        return message
-    if isinstance(message.get("role"), str) and message.get("role"):
-        return message
-    role = _HISTORY_ITEM_ROLES.get(message.get("type"))
-    if role is None:
-        return message
-    return {**message, "role": role}
+def _input_messages(
+    input_value: Any,
+    response: dict[str, Any] | None,
+    *,
+    tool_call_names: Mapping[str, str] | None = None,
+    failed_tool_call_ids: Iterable[str] | None = None,
+) -> list[dict[str, Any]] | None:
+    instructions = _instructions_text(
+        None if response is None else response.get("instructions")
+    )
+    raw_items: list[Any] | None = None
+    if isinstance(input_value, list):
+        raw_items = list(input_value)
+    elif isinstance(input_value, str) and input_value:
+        raw_items = [{"role": "user", "content": input_value}]
+
+    if instructions is not None:
+        if raw_items is None:
+            raw_items = [{"role": "system", "content": instructions}]
+        elif not any(
+            _is_same_system_message(message, instructions) for message in raw_items
+        ):
+            raw_items = [{"role": "system", "content": instructions}, *raw_items]
+
+    if raw_items is None:
+        return None
+    normalized = normalize_openai_responses_messages(
+        raw_items,
+        tool_call_names=tool_call_names,
+        failed_tool_call_ids=failed_tool_call_ids,
+    )
+    return normalized or None
 
 
-def _history_messages(messages: list[Any]) -> list[Any]:
-    return [_with_history_role(message) for message in messages]
-
-
-def _input_messages(input_value: Any, response: dict[str, Any] | None) -> list[Any] | None:
-    instructions = _instructions_text(None if response is None else response.get("instructions"))
-    messages = input_value if isinstance(input_value, list) else None
-    if instructions is None:
-        return None if messages is None else _history_messages(messages)
-    if messages is not None and any(
-        _is_same_system_message(message, instructions) for message in messages
-    ):
-        return _history_messages(messages)
-    system = {"role": "system", "content": instructions}
-    if messages is None:
-        if isinstance(input_value, str) and input_value:
-            return _history_messages([system, {"role": "user", "content": input_value}])
-        return _history_messages([system])
-    return _history_messages([system, *messages])
-
-
-def _tools(data: dict[str, Any], response: dict[str, Any] | None) -> Any:
+def _tools(
+    data: dict[str, Any], response: dict[str, Any] | None
+) -> list[dict[str, Any]] | None:
+    raw = None
     if response is not None and response.get("tools") is not None:
-        return response.get("tools")
-    if data.get("tools") is not None:
-        return data.get("tools")
-    return None
+        raw = response.get("tools")
+    elif data.get("tools") is not None:
+        raw = data.get("tools")
+    return normalize_tool_definitions(raw)
 
 
 def _invocation_parameters(data: dict[str, Any], response: dict[str, Any] | None) -> Any:
@@ -155,7 +163,9 @@ def _invocation_parameters(data: dict[str, Any], response: dict[str, Any] | None
     return settings or None
 
 
-def _output_messages(data: dict[str, Any], response: dict[str, Any] | None) -> list[Any] | None:
+def _raw_output_messages(
+    data: dict[str, Any], response: dict[str, Any] | None
+) -> list[Any] | None:
     span_type = data.get("type")
     if span_type not in {"generation", "response"}:
         return None
@@ -163,13 +173,62 @@ def _output_messages(data: dict[str, Any], response: dict[str, Any] | None) -> l
         return data.get("output")
     if response is not None and isinstance(response.get("output"), list):
         return response.get("output")
-    output = data.get("output")
-    if isinstance(output, list):
-        return output
+    if isinstance(data.get("output"), list):
+        return data.get("output")
+    if response is not None and isinstance(response.get("output_text"), str):
+        return [{"role": "assistant", "content": response["output_text"]}]
     return None
 
 
-def _usage(data: dict[str, Any], response: dict[str, Any] | None) -> dict[str, int | float] | None:
+def _output_messages(
+    raw_output: list[Any] | None,
+    *,
+    tool_call_names: Mapping[str, str] | None = None,
+    failed_tool_call_ids: Iterable[str] | None = None,
+) -> list[dict[str, Any]] | None:
+    if raw_output is None:
+        return None
+    normalized = normalize_openai_responses_messages(
+        raw_output,
+        tool_call_names=tool_call_names,
+        failed_tool_call_ids=failed_tool_call_ids,
+    )
+    return normalized or None
+
+
+def _finish_reason(
+    data: dict[str, Any],
+    response: dict[str, Any] | None,
+    output_messages: list[dict[str, Any]] | None,
+) -> str | None:
+    direct = normalize_finish_reason(data.get("finish_reason"))
+    if direct is not None:
+        return direct
+    if response is not None:
+        resp_direct = normalize_finish_reason(response.get("finish_reason"))
+        if resp_direct is not None:
+            return resp_direct
+        status = response.get("status")
+        if status == "incomplete":
+            details = response.get("incomplete_details")
+            reason = details.get("reason") if isinstance(details, Mapping) else None
+            return normalize_finish_reason(reason) or "length"
+        if status == "failed":
+            return "error"
+        if status == "cancelled" or status == "canceled":
+            return "error"
+    if output_messages and any(
+        isinstance(msg, dict) and msg.get("tool_calls") for msg in output_messages
+    ):
+        return "tool_calls"
+    if response is not None and response.get("status") == "completed":
+        return "stop"
+    return None
+
+
+def _usage(
+    data: dict[str, Any], response: dict[str, Any] | None
+) -> dict[str, int] | None:
     direct = normalize_token_usage(data.get("usage"))
     if direct is not None:
         return direct
@@ -178,23 +237,44 @@ def _usage(data: dict[str, Any], response: dict[str, Any] | None) -> dict[str, i
     return normalize_token_usage(response.get("usage"))
 
 
-def generation_snapshot(data: dict[str, Any], input_value: Any) -> dict[str, Any]:
+def generation_snapshot(
+    data: dict[str, Any],
+    input_value: Any,
+    *,
+    tool_call_names: Mapping[str, str] | None = None,
+    failed_tool_call_ids: Iterable[str] | None = None,
+) -> dict[str, Any]:
     """One read of the response object for messages, tools, settings, and usage."""
     response = response_mapping(data)
     fields: dict[str, Any] = {}
-    messages = _input_messages(input_value, response)
+    messages = _input_messages(
+        input_value,
+        response,
+        tool_call_names=tool_call_names,
+        failed_tool_call_ids=failed_tool_call_ids,
+    )
     if messages is not None:
         fields["llm_input_messages"] = messages
     parameters = _invocation_parameters(data, response)
     if parameters is not None:
-        fields["llm_invocation_parameters"] = parameters
+        fields["invocation_parameters"] = parameters
     tools = _tools(data, response)
     if tools is not None:
-        fields["llm_tools"] = tools
+        fields["tools"] = tools
+    raw_output_messages = _raw_output_messages(data, response)
+    output_messages = _output_messages(
+        raw_output_messages,
+        tool_call_names=tool_call_names,
+        failed_tool_call_ids=failed_tool_call_ids,
+    )
+    finish_reason = _finish_reason(data, response, output_messages)
+    if finish_reason is not None:
+        fields["finish_reason"] = finish_reason
     return {
         "response": response,
         "fields": fields,
-        "output_messages": _output_messages(data, response),
+        "raw_output_messages": raw_output_messages,
+        "output_messages": output_messages,
         "usage": _usage(data, response),
     }
 

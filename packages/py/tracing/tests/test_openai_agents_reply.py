@@ -82,8 +82,24 @@ def test_openai_agents_reply_text_for_streamed_response_and_chat_turn():
     processor.on_trace_end(FakeTrace(trace_id="trace_chat", name="support-agent"))
 
     assert calls[0]["trace"]["output"] == "It arrives Friday."
-    assert calls[0]["trace"]["spans"][0]["output"] == "It arrives Friday."
+    assert calls[0]["trace"]["spans"][0]["llm_output_messages"] == [
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "reasoning", "text": ""},
+                {"type": "text", "text": "It arrives Friday."},
+            ],
+        }
+    ]
     assert "gAAAA-secret-blob" not in calls[0]["trace"]["output"]
     assert calls[1]["trace"]["output"] == "Ships Friday."
-    assert calls[1]["trace"]["spans"][0]["output"] == "Ships Friday."
+    assert calls[1]["trace"]["spans"][0]["llm_output_messages"] == [
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "reasoning", "text": "checking the shipment"},
+                {"type": "text", "text": "Ships Friday."},
+            ],
+        }
+    ]
     assert "checking the shipment" not in calls[1]["trace"]["output"]

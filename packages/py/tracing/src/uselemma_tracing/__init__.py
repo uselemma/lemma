@@ -1,3 +1,12 @@
+from .canonical import (
+    SCHEMA_VERSION,
+    SPAN_TYPES,
+    FinishReason,
+    SpanType,
+    normalize_environment,
+    normalize_finish_reason,
+    normalize_tags,
+)
 from .client import Lemma, SpanHandle, TraceContext, TraceHandle
 from .payload import STRUCTURAL_PAYLOAD_KEYS, BeforeSend
 from .turn import (
@@ -27,9 +36,14 @@ from .openai_agents import (
 )
 from .langchain import LemmaLangChainCallbackHandler, langchain, langgraph
 from .release import normalize_release
+from .tool_call_id import normalize_tool_call_id
 from .usage import normalize_token_usage
 
 __all__ = [
+    "SCHEMA_VERSION",
+    "SPAN_TYPES",
+    "SpanType",
+    "FinishReason",
     "Lemma",
     "SpanHandle",
     "TraceContext",
@@ -43,6 +57,10 @@ __all__ = [
     "start_turn",
     "normalize_token_usage",
     "normalize_release",
+    "normalize_environment",
+    "normalize_tags",
+    "normalize_finish_reason",
+    "normalize_tool_call_id",
     "STRUCTURAL_PAYLOAD_KEYS",
     "BeforeSend",
     # Mode flags

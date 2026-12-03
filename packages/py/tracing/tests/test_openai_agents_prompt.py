@@ -65,11 +65,15 @@ def test_openai_agents_span_data_omits_prompt_bodies():
 
     span = calls[0]["trace"]["spans"][0]
     span_data = json.loads(span["attributes"]["openai.agents.span_data"])
-    assert span["input"] == [{"role": "user", "content": prompt}]
-    assert span["output"] == reply
-    assert span["attributes"]["llm.model_name"] == "gpt-4.1"
-    assert span["attributes"]["llm.input_messages.1.message.content"] == prompt
-    assert json.loads(span["attributes"]["llm.tools"]) == tools
+    assert span["llm_input_messages"] == [
+        {"role": "system", "content": instructions},
+        {"role": "user", "content": prompt},
+    ]
+    assert span["llm_output_messages"] == [{"role": "assistant", "content": reply}]
+    assert "input" not in span
+    assert "output" not in span
+    assert span["model"] == "gpt-4.1"
+    assert span["tools"] == [{"name": "lookup_order"}]
     assert span["usage"]["input_tokens"] == 12
     assert span["usage"]["output_tokens"] == 4
     assert span_data["_response"]["model"] == "gpt-4.1"
@@ -115,8 +119,15 @@ def test_openai_agents_live_response_input_is_omitted_from_span_data():
 
     span = calls[0]["trace"]["spans"][0]
     span_data = json.loads(span["attributes"]["openai.agents.span_data"])
-    assert span["input"] == [{"role": "user", "content": prompt}]
-    assert span["output"] == "LIVE-OUTPUT-once"
+    assert span["llm_input_messages"] == [
+        {"role": "system", "content": "LIVE-SYSTEM-once"},
+        {"role": "user", "content": prompt},
+    ]
+    assert span["llm_output_messages"] == [
+        {"role": "assistant", "content": "LIVE-OUTPUT-once"}
+    ]
+    assert "input" not in span
+    assert "output" not in span
     assert "input" not in span_data
     assert span_data["response"]["model"] == "gpt-4.1"
     assert span_data["response"]["tools"] == [{"type": "function", "name": "lookup_order"}]

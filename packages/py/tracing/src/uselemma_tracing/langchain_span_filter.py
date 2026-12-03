@@ -12,6 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from fnmatch import fnmatch
+import time
 from typing import Any
 
 from .client import SpanHandle
@@ -32,6 +33,10 @@ class StoredRun:
     # Filtered out: keep the run so children nest under the nearest included
     # ancestor, but never end() the passthrough handle.
     skipped: bool = False
+    tool_name: str | None = None
+    tool_call_id: str | None = None
+    started_monotonic: float | None = None
+    first_token_monotonic: float | None = None
 
 
 def keep_span(
@@ -63,6 +68,8 @@ def store_run(
     start_handle: Callable[[], SpanHandle],
     exclude_span_names: tuple[str, ...],
     include_span: Callable[[str], bool] | None,
+    tool_name: str | None = None,
+    tool_call_id: str | None = None,
 ) -> StoredRun:
     skipped = not keep_span(name, exclude_span_names, include_span)
     handle: SpanHandle | None = None
@@ -80,6 +87,9 @@ def store_run(
         parent_run_id=str(parent_run_id) if parent_run_id is not None else None,
         handle=handle,
         skipped=skipped,
+        tool_name=tool_name,
+        tool_call_id=tool_call_id,
+        started_monotonic=time.monotonic(),
     )
     runs[str(run_id)] = run
     return run
@@ -105,9 +115,13 @@ def end_run_handle(run: StoredRun, **kwargs: Any) -> None:
     """End a recorded span. No-op when the run was filtered or has no handle."""
     if run.skipped or run.handle is None:
         return
-    kwargs["output"] = recorded_span_output(
-        kwargs.get("output"),
-        owns_trace=run.owns_trace,
-        status=kwargs.get("status"),
-    )
+    if (
+        kwargs.get("llm_output_messages") is None
+        and kwargs.get("retrieval_documents") is None
+    ):
+        kwargs["output"] = recorded_span_output(
+            kwargs.get("output"),
+            owns_trace=run.owns_trace,
+            status=kwargs.get("status"),
+        )
     run.handle.end(**kwargs)

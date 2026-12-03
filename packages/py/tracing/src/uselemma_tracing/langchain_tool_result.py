@@ -25,11 +25,21 @@ TOOL_ERROR_FALLBACK = "Tool returned an error result"
 
 def tool_end_error(output: Any) -> str | None:
     """The soft failure in a tool's result, or None when it succeeded."""
-    if not isinstance(output, ToolMessage):
+    is_tool_msg = isinstance(output, ToolMessage) or (
+        not isinstance(output, (dict, str, bytes, list, tuple))
+        and getattr(output, "type", None) == "tool"
+        and hasattr(output, "content")
+    )
+    if not is_tool_msg:
         return tool_result_error(output)
-    content = output.content
+    content = getattr(output, "content", None)
     text = content.strip() if isinstance(content, str) else content_text(content)
-    error = tool_result_error(text) or tool_result_error(output.artifact)
-    if error is None and output.status == "error":
+    artifact = getattr(output, "artifact", None)
+    error = (
+        tool_result_error(content)
+        or tool_result_error(text)
+        or tool_result_error(artifact)
+    )
+    if error is None and getattr(output, "status", None) == "error":
         error = text or TOOL_ERROR_FALLBACK
     return error
