@@ -20,7 +20,7 @@ function compare(a, b) {
 }
 
 /** Client for the GitHub API and the package registries; all release-check network access goes through it. */
-export function makeClient({ token, fetchImpl = fetch, repo = "uselemma/lemma", timeoutMs = 20_000 } = {}) {
+export function makeClient({ token, repo, fetchImpl = fetch, timeoutMs = 20_000 } = {}) {
   const base = `${GITHUB}/repos/${repo}`;
 
   /** Fetches a URL; returns the Response (404 included), throws Unavailable on other failures. */
@@ -46,6 +46,7 @@ export function makeClient({ token, fetchImpl = fetch, repo = "uselemma/lemma", 
   /** Calls a GitHub URL; returns { res, data } with data null on 404 when allow404, else 404 is Unavailable. Only a GET's body is read. */
   async function github(url, { allow404 = false, method = "GET" } = {}) {
     if (!token) throw new Unavailable("GITHUB_TOKEN is not set");
+    if (!repo) throw new Unavailable("GITHUB_REPOSITORY is not set");
     const res = await request(url, {
       Accept: "application/vnd.github+json",
       Authorization: `Bearer ${token}`,
@@ -115,6 +116,7 @@ export function makeClient({ token, fetchImpl = fetch, repo = "uselemma/lemma", 
     },
 
     async mergedPullForHead(ref) {
+      if (!repo) throw new Unavailable("GITHUB_REPOSITORY is not set");
       const owner = repo.split("/")[0];
       const list = await githubList(`${base}/pulls?state=closed&head=${encodeURIComponent(`${owner}:${ref}`)}&per_page=100`);
       const hit = list.find((p) => p.merged_at);

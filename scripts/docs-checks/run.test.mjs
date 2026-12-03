@@ -254,3 +254,13 @@ test("exec decodes multi-byte UTF-8 split across output chunks", async () => {
   const r = await exec("cat", [], { input: text, timeoutMs: 5000 });
   assert.equal(r.stdout, text);
 });
+
+test("release-sources is not_run without GITHUB_REPOSITORY; release-bump doesn't need it", async () => {
+  const { releaseChecks } = await import("./run.mjs");
+  const repo = await sdkRepo("1.0.0");
+  const checks = releaseChecks({ pr: 1, base: repo.base, head: repo.head, repoRoot: repo.dir, repo: undefined, token: "t" });
+  const [sources, bump] = await runAll(checks);
+  assert.equal(sources.status, "not_run");
+  assert.deepEqual(sources.reasons, ["GITHUB_REPOSITORY is not set"]);
+  assert.equal(bump.status, "passed");
+});

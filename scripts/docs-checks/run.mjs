@@ -26,14 +26,18 @@ const named = (checkName, fn) => Object.assign(fn, { checkName });
 const NOT_IN_SCOPE = "not in scope for this change";
 const GIT_TIMEOUT_MS = 30_000;
 
-/** The release checks for a pull request: none without --pr, --base and --head; all three or none. */
-export function releaseChecks({ pr, base, head, main = base, repoRoot, client, exec: run = exec } = {}) {
+/**
+ * The release checks for a pull request: none without --pr, --base and --head; all three or none. The GitHub client is
+ * for `repo` (GITHUB_REPOSITORY); without one, release-sources is not_run. release-bump needs no network.
+ */
+export function releaseChecks({ pr, base, head, main = base, repoRoot, client, exec: run = exec,
+  repo = process.env.GITHUB_REPOSITORY, token = process.env.GITHUB_TOKEN } = {}) {
   const given = [pr, base, head].filter((v) => v !== undefined && v !== null && v !== "");
   if (given.length === 0) return [];
   if (given.length < 3) throw new Error("--pr, --base and --head must be given together");
   const number = Number(pr);
   if (!Number.isInteger(number) || number <= 0) throw new Error(`--pr must be a pull request number, not "${pr}"`);
-  const github = client ?? makeClient({ token: process.env.GITHUB_TOKEN });
+  const github = client ?? (repo ? makeClient({ token, repo }) : null);
   const git = async (args) => {
     const r = await run("git", args, { cwd: repoRoot, timeoutMs: GIT_TIMEOUT_MS });
     if (r.code !== 0) throw new Error(`git ${args[0]} failed: ${(r.error || r.stderr || "timed out").trim()}`);
@@ -45,6 +49,7 @@ export function releaseChecks({ pr, base, head, main = base, repoRoot, client, e
   const notRun = (check, reason) => result({ check, status: "not_run", checked: null, skipped: null, reasons: [reason] });
   return [
     named("release-sources", async () => {
+      if (!github) return notRun("release-sources", "GITHUB_REPOSITORY is not set");
       const { commit, error } = await branchPoint();
       if (error) return notRun("release-sources", error);
       return runReleaseSources({ pr: number, base, head, main, mergeBase: commit, repoRoot, client: github });

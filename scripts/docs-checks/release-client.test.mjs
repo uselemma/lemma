@@ -16,7 +16,7 @@ function fake(routes, seen = []) {
     return typeof hit === "function" ? hit() : hit;
   };
 }
-const gh = (routes, seen) => makeClient({ token: "t", fetchImpl: fake(routes, seen) });
+const gh = (routes, seen) => makeClient({ token: "t", repo: "uselemma/lemma", fetchImpl: fake(routes, seen) });
 
 test("contains is true only when behind_by is 0", async () => {
   const cases = [[{ status: "ahead", behind_by: 0 }, true], [{ status: "identical", behind_by: 0 }, true], [{ status: "behind", behind_by: 2 }, false], [{ status: "diverged", behind_by: 1 }, false]];
@@ -153,4 +153,14 @@ test("the GitHub methods need a token and the repository passed in", async () =>
   const c = makeClient({ repo: "o/r", token: "t", fetchImpl: fake({ "https://api.github.com/repos/o/r/pulls?state=open&per_page=100": json([]) }, seen) });
   assert.deepEqual(await c.listOpenPulls(), []);
   await assert.rejects(makeClient({ fetchImpl: fake({}) }).rerunWorkflowRun(1), /GITHUB_TOKEN/);
+});
+
+test("the GitHub methods need the repository; the registries don't", async () => {
+  const seen = [];
+  const c = makeClient({ token: "t", fetchImpl: fake({ "https://pypi.org/pypi/uselemma-tracing/json": json({ info: { version: "1.0.0" } }) }, seen) });
+  for (const call of [() => c.pull(1), () => c.listOpenPulls(), () => c.mergedPullForHead("feat"), () => c.rerunWorkflowRun(1)]) {
+    await assert.rejects(call(), (e) => e instanceof Unavailable && e.message === "GITHUB_REPOSITORY is not set");
+  }
+  assert.ok(!seen.some((s) => s.url.includes("api.github.com")));
+  assert.deepEqual(await c.published(SDKS.find((s) => s.id === "py")), { version: "1.0.0" });
 });
