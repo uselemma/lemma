@@ -67,6 +67,49 @@ function messageText(value: unknown): string {
     .join("");
 }
 
+function extractPiToolError(result: unknown): string {
+  const sanitized = sanitizeValue(result);
+  if (typeof sanitized === "string" && sanitized.trim()) {
+    return sanitized.trim();
+  }
+  if (sanitized && typeof sanitized === "object") {
+    const fromText = messageText(sanitized).trim();
+    if (fromText) return fromText;
+    const record = sanitized as Record<string, unknown>;
+    if (typeof record.error === "string" && record.error.trim()) {
+      return record.error.trim();
+    }
+    if (record.error && typeof record.error === "object") {
+      const nestedMessage = (record.error as { message?: unknown }).message;
+      if (typeof nestedMessage === "string" && nestedMessage.trim()) {
+        return nestedMessage.trim();
+      }
+    }
+    if (typeof record.message === "string" && record.message.trim()) {
+      return record.message.trim();
+    }
+    if (typeof record.details === "string" && record.details.trim()) {
+      return record.details.trim();
+    }
+    if (record.details && typeof record.details === "object") {
+      const detailRecord = record.details as Record<string, unknown>;
+      for (const key of ["error", "message", "stderr", "reason"]) {
+        const value = detailRecord[key];
+        if (typeof value === "string" && value.trim()) return value.trim();
+      }
+    }
+    try {
+      const serialized = JSON.stringify(sanitized);
+      if (serialized && serialized !== "{}" && serialized !== "[]") {
+        return serialized;
+      }
+    } catch {
+      // Fall through to default message.
+    }
+  }
+  return "Pi tool execution failed";
+}
+
 function assistantResponse(event: AgentEndEvent): string {
   for (let index = event.messages.length - 1; index >= 0; index -= 1) {
     const message = event.messages[index] as { role?: unknown };
@@ -198,7 +241,7 @@ export function createLemmaPiExtension(
         toolUseId: event.toolCallId,
         toolName: event.toolName,
         output: event.isError ? undefined : sanitizeValue(event.result),
-        error: event.isError ? "Pi tool execution failed" : undefined,
+        error: event.isError ? extractPiToolError(event.result) : undefined,
         endedAt: now().toISOString(),
       });
     });

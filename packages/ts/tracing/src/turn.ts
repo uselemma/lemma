@@ -3,7 +3,11 @@ import {
   SpanHandle,
   TraceContext,
   TraceHandle,
+  type EmbeddingOptions,
   type GenerationOptions,
+  type GuardrailOptions,
+  type RerankerOptions,
+  type RetrievalOptions,
   type SpanOptions,
   type SpanType,
   type ToolOptions,
@@ -155,26 +159,49 @@ function startFromRecord(
   options: SpanOptions,
 ): SpanHandle {
   const type = options.type ?? "span";
-  if (type === "generation") {
-    return context.startGeneration(options);
+  switch (type) {
+    case "generation":
+      return context.startGeneration(options);
+    case "tool":
+      return context.startTool(options);
+    case "retrieval":
+      return context.startRetrieval(options);
+    case "embedding":
+      return context.startEmbedding(options);
+    case "reranker":
+      return context.startReranker(options);
+    case "guardrail":
+      return context.startGuardrail(options);
+    default:
+      return context.startSpan(options);
   }
-  if (type === "tool") {
-    return context.startTool(options);
-  }
-  return context.startSpan(options);
 }
 
 function recordFromRecord(context: TraceContext, options: SpanOptions) {
   const type = options.type ?? "span";
-  if (type === "generation") {
-    context.recordGeneration(options);
-    return;
+  switch (type) {
+    case "generation":
+      context.recordGeneration(options);
+      return;
+    case "tool":
+      context.recordTool(options);
+      return;
+    case "retrieval":
+      context.recordRetrieval(options);
+      return;
+    case "embedding":
+      context.recordEmbedding(options);
+      return;
+    case "reranker":
+      context.recordReranker(options);
+      return;
+    case "guardrail":
+      context.recordGuardrail(options);
+      return;
+    default:
+      context.recordSpan(options);
+      return;
   }
-  if (type === "tool") {
-    context.recordTool(options);
-    return;
-  }
-  context.recordSpan(options);
 }
 
 /**
@@ -225,9 +252,13 @@ export function assembleTurn(
     name: options.name ?? parsed.name ?? "trace",
     input: options.input,
     output: options.output,
+    status: options.status,
+    error: options.error,
     metadata: options.metadata,
     threadId: options.threadId ?? parsed.threadId,
     userId: options.userId ?? parsed.userId,
+    environment: options.environment,
+    tags: options.tags,
     durationMs: options.durationMs,
     startedAt: options.startedAt ?? parsed.startedAt,
   });
@@ -279,6 +310,26 @@ function attachedSpanOps(
     startTool(options: string | Omit<ToolOptions, "endedAt" | "type">) {
       return writeStart("tool", nest(asNamedOptions(options)));
     },
+    startRetrieval(
+      options: string | Omit<RetrievalOptions, "endedAt" | "type">,
+    ) {
+      return writeStart("retrieval", nest(asNamedOptions(options)));
+    },
+    startEmbedding(
+      options: string | Omit<EmbeddingOptions, "endedAt" | "type">,
+    ) {
+      return writeStart("embedding", nest(asNamedOptions(options)));
+    },
+    startReranker(
+      options: string | Omit<RerankerOptions, "endedAt" | "type">,
+    ) {
+      return writeStart("reranker", nest(asNamedOptions(options)));
+    },
+    startGuardrail(
+      options: string | Omit<GuardrailOptions, "endedAt" | "type">,
+    ) {
+      return writeStart("guardrail", nest(asNamedOptions(options)));
+    },
     recordSpan(options: string | SpanOptions) {
       return writeRecord("span", nest(asNamedOptions(options)));
     },
@@ -288,6 +339,18 @@ function attachedSpanOps(
     recordTool(options: string | ToolOptions) {
       writeRecord("tool", nest(asNamedOptions(options)));
     },
+    recordRetrieval(options: string | RetrievalOptions) {
+      writeRecord("retrieval", nest(asNamedOptions(options)));
+    },
+    recordEmbedding(options: string | EmbeddingOptions) {
+      writeRecord("embedding", nest(asNamedOptions(options)));
+    },
+    recordReranker(options: string | RerankerOptions) {
+      writeRecord("reranker", nest(asNamedOptions(options)));
+    },
+    recordGuardrail(options: string | GuardrailOptions) {
+      writeRecord("guardrail", nest(asNamedOptions(options)));
+    },
   };
 }
 
@@ -296,9 +359,17 @@ export class AttachedSpanHandle {
   readonly startSpan: ReturnType<typeof attachedSpanOps>["startSpan"];
   readonly startGeneration: ReturnType<typeof attachedSpanOps>["startGeneration"];
   readonly startTool: ReturnType<typeof attachedSpanOps>["startTool"];
+  readonly startRetrieval: ReturnType<typeof attachedSpanOps>["startRetrieval"];
+  readonly startEmbedding: ReturnType<typeof attachedSpanOps>["startEmbedding"];
+  readonly startReranker: ReturnType<typeof attachedSpanOps>["startReranker"];
+  readonly startGuardrail: ReturnType<typeof attachedSpanOps>["startGuardrail"];
   readonly recordSpan: ReturnType<typeof attachedSpanOps>["recordSpan"];
   readonly recordGeneration: ReturnType<typeof attachedSpanOps>["recordGeneration"];
   readonly recordTool: ReturnType<typeof attachedSpanOps>["recordTool"];
+  readonly recordRetrieval: ReturnType<typeof attachedSpanOps>["recordRetrieval"];
+  readonly recordEmbedding: ReturnType<typeof attachedSpanOps>["recordEmbedding"];
+  readonly recordReranker: ReturnType<typeof attachedSpanOps>["recordReranker"];
+  readonly recordGuardrail: ReturnType<typeof attachedSpanOps>["recordGuardrail"];
 
   constructor(
     private readonly recorder: AttachedTurn,
@@ -314,9 +385,17 @@ export class AttachedSpanHandle {
     this.startSpan = ops.startSpan;
     this.startGeneration = ops.startGeneration;
     this.startTool = ops.startTool;
+    this.startRetrieval = ops.startRetrieval;
+    this.startEmbedding = ops.startEmbedding;
+    this.startReranker = ops.startReranker;
+    this.startGuardrail = ops.startGuardrail;
     this.recordSpan = ops.recordSpan;
     this.recordGeneration = ops.recordGeneration;
     this.recordTool = ops.recordTool;
+    this.recordRetrieval = ops.recordRetrieval;
+    this.recordEmbedding = ops.recordEmbedding;
+    this.recordReranker = ops.recordReranker;
+    this.recordGuardrail = ops.recordGuardrail;
   }
 
   end(
@@ -348,9 +427,17 @@ export class AttachedTurn {
   readonly startSpan: ReturnType<typeof attachedSpanOps>["startSpan"];
   readonly startGeneration: ReturnType<typeof attachedSpanOps>["startGeneration"];
   readonly startTool: ReturnType<typeof attachedSpanOps>["startTool"];
+  readonly startRetrieval: ReturnType<typeof attachedSpanOps>["startRetrieval"];
+  readonly startEmbedding: ReturnType<typeof attachedSpanOps>["startEmbedding"];
+  readonly startReranker: ReturnType<typeof attachedSpanOps>["startReranker"];
+  readonly startGuardrail: ReturnType<typeof attachedSpanOps>["startGuardrail"];
   readonly recordSpan: ReturnType<typeof attachedSpanOps>["recordSpan"];
   readonly recordGeneration: ReturnType<typeof attachedSpanOps>["recordGeneration"];
   readonly recordTool: ReturnType<typeof attachedSpanOps>["recordTool"];
+  readonly recordRetrieval: ReturnType<typeof attachedSpanOps>["recordRetrieval"];
+  readonly recordEmbedding: ReturnType<typeof attachedSpanOps>["recordEmbedding"];
+  readonly recordReranker: ReturnType<typeof attachedSpanOps>["recordReranker"];
+  readonly recordGuardrail: ReturnType<typeof attachedSpanOps>["recordGuardrail"];
 
   constructor(token: string | TurnContextToken) {
     this.token = parseTurnContextToken(token);
@@ -362,9 +449,17 @@ export class AttachedTurn {
     this.startSpan = ops.startSpan;
     this.startGeneration = ops.startGeneration;
     this.startTool = ops.startTool;
+    this.startRetrieval = ops.startRetrieval;
+    this.startEmbedding = ops.startEmbedding;
+    this.startReranker = ops.startReranker;
+    this.startGuardrail = ops.startGuardrail;
     this.recordSpan = ops.recordSpan;
     this.recordGeneration = ops.recordGeneration;
     this.recordTool = ops.recordTool;
+    this.recordRetrieval = ops.recordRetrieval;
+    this.recordEmbedding = ops.recordEmbedding;
+    this.recordReranker = ops.recordReranker;
+    this.recordGuardrail = ops.recordGuardrail;
   }
 
   get id() {

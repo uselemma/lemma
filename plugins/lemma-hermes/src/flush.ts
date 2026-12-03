@@ -96,11 +96,17 @@ export function mapHermesTurn(turn: HermesTurn): CompletedCodingAgentTurn {
       });
     }
   }
+  const turnError =
+    turn.error ??
+    (turn.metadata?.["hermes.failed"] === true
+      ? "Hermes turn failed"
+      : undefined);
   return completeCodingAgentTurn(mapped, {
     response: turn.response,
     endedAt: turn.endedAt,
     model: turn.model,
     provider: turn.provider,
+    ...(turnError !== undefined ? { error: turnError } : {}),
     ...(turn.generationStartedAt && turn.generationEndedAt
       ? {
           generationStartedAt: turn.generationStartedAt,

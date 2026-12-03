@@ -51,6 +51,7 @@ export type CompletedCodingAgentTurn = CodingAgentTurnBase & {
   endedAt: string;
   generationStartedAt?: string;
   generationEndedAt?: string;
+  error?: string;
 };
 
 export type CodingAgentTurn = OpenCodingAgentTurn | CompletedCodingAgentTurn;
@@ -100,13 +101,15 @@ export type CodingAgentToolResult = {
 };
 
 export type CompleteCodingAgentTurnOptions = {
-  response: string;
+  response?: string;
   endedAt: string;
   model?: string;
   provider?: string;
   /** Exact model-call bounds. Omit both when the harness does not expose them. */
   generationStartedAt?: string;
   generationEndedAt?: string;
+  /** Turn-level failure detail; sets trace and generation status to ERROR and omits output. */
+  error?: unknown;
 };
 
 export type CodingAgentTurnTrace = {
@@ -295,28 +298,39 @@ export function completeCodingAgentTurn(
       ? { ...tool, error }
       : { ...tool, error, resultMissing: true };
   });
+  const error = failureMessage(event.error) ?? undefined;
   return {
     ...turn,
     tools,
     status: "completed",
-    response: event.response,
+    response: event.response ?? "",
     endedAt: event.endedAt,
     model: event.model ?? turn.model,
     provider: event.provider ?? turn.provider,
     generationStartedAt: event.generationStartedAt,
     generationEndedAt: event.generationEndedAt,
+    ...(error !== undefined ? { error } : {}),
   };
+}
+
+function parseTimestampMs(value: string | undefined): number | undefined {
+  if (!value) return undefined;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : undefined;
 }
 
 export function codingAgentTurnTrace(
   turn: CompletedCodingAgentTurn,
 ): CodingAgentTurnTrace {
   const attributes = harnessAttributes(turn);
+  const turnError = failureMessage(turn.error) ?? undefined;
   const context = new TraceContext({
     id: turn.traceId,
     name: `${turn.harness} coding agent`,
     input: turn.prompt,
-    output: turn.response,
+    ...(turnError !== undefined
+      ? { status: "ERROR" as const, error: turnError }
+      : { output: turn.response }),
     threadId: turn.sessionId,
     startedAt: turn.startedAt,
     metadata: {
@@ -325,47 +339,92 @@ export function codingAgentTurnTrace(
     },
   });
 
+  type PlannedSpan = {
+    order: number;
+    sortMs: number;
+    emit: () => void;
+  };
+  const planned: PlannedSpan[] = [];
+
   for (const tool of turn.tools) {
     const missingStart =
       tool.startTimeMissing === true || tool.startedAt === undefined;
     const missingResult =
       tool.resultMissing === true || tool.endedAt === undefined;
     const error = tool.error;
-    context.recordTool({
-      id: tool.toolUseId,
-      name: tool.toolName,
-      toolName: tool.toolName,
-      input: tool.input,
-      output: tool.output,
-      error,
-      status: error == null ? (missingResult ? undefined : "OK") : "ERROR",
-      startedAt: tool.startedAt ?? null,
-      endedAt: tool.endedAt ?? null,
-      attributes,
-      metadata: {
-        tool_use_id: tool.toolUseId,
-        ...(missingStart ? { start_time_missing: true } : {}),
-        ...(missingResult ? { result_missing: true } : {}),
+    planned.push({
+      order: planned.length,
+      sortMs:
+        parseTimestampMs(tool.startedAt) ?? Number.POSITIVE_INFINITY,
+      emit: () => {
+        context.recordTool({
+          id: tool.toolUseId,
+          name: tool.toolName,
+          toolName: tool.toolName,
+          toolCallId: tool.toolUseId,
+          input: tool.input,
+          output: error == null ? tool.output : undefined,
+          error,
+          status: error == null ? (missingResult ? undefined : "OK") : "ERROR",
+          startedAt: tool.startedAt ?? null,
+          endedAt: tool.endedAt ?? null,
+          attributes,
+          metadata: {
+            tool_use_id: tool.toolUseId,
+            ...(missingStart ? { start_time_missing: true } : {}),
+            ...(missingResult ? { result_missing: true } : {}),
+          },
+        });
       },
     });
   }
 
-  for (const response of [...(turn.earlierResponses ?? []), turn]) {
+  const responses: Array<
+    (CodingAgentEarlierResponse | CompletedCodingAgentTurn) & {
+      isFinalTurn: boolean;
+    }
+  > = [
+    ...(turn.earlierResponses ?? []).map((entry) => ({
+      ...entry,
+      isFinalTurn: false,
+    })),
+    { ...turn, isFinalTurn: true },
+  ];
+
+  for (const response of responses) {
     const timingMissing = response.generationStartedAt === undefined;
-    context.recordGeneration({
-      id: response.generationId,
-      name: `${turn.harness} response`,
-      input: turn.prompt,
-      output: response.response,
-      model: response.model,
-      llmProvider: response.provider,
-      llmInputMessages: [{ role: "user", content: turn.prompt }],
-      llmOutputMessages: [{ role: "assistant", content: response.response }],
-      startedAt: response.generationStartedAt ?? null,
-      endedAt: response.generationEndedAt ?? null,
-      attributes,
-      metadata: timingMissing ? { timing_missing: true } : undefined,
+    const generationError = response.isFinalTurn ? turnError : undefined;
+    planned.push({
+      order: planned.length,
+      sortMs:
+        parseTimestampMs(response.generationStartedAt) ??
+        Number.POSITIVE_INFINITY,
+      emit: () => {
+        context.recordGeneration({
+          id: response.generationId,
+          name: `${turn.harness} response`,
+          model: response.model,
+          provider: response.provider,
+          llmInputMessages: [{ role: "user", content: turn.prompt }],
+          ...(generationError !== undefined
+            ? { status: "ERROR" as const, error: generationError }
+            : {
+                llmOutputMessages: [
+                  { role: "assistant", content: response.response },
+                ],
+              }),
+          startedAt: response.generationStartedAt ?? null,
+          endedAt: response.generationEndedAt ?? null,
+          attributes,
+          metadata: timingMissing ? { timing_missing: true } : undefined,
+        });
+      },
     });
+  }
+
+  planned.sort((a, b) => a.sortMs - b.sortMs || a.order - b.order);
+  for (const item of planned) {
+    item.emit();
   }
 
   return {

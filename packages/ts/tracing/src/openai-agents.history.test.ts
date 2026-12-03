@@ -64,24 +64,34 @@ describe("openAIAgents history roles", () => {
     });
     await processor.forceFlush();
 
-    const attributes = jsonBody(fetchMock.mock.calls[0]).trace.spans[0]
-      .attributes;
-    expect(attributes["llm.input_messages.0.message.role"]).toBe("user");
-    expect(attributes["llm.input_messages.1.message.role"]).toBe("assistant");
-    expect(attributes["llm.input_messages.1.message.type"]).toBe(
-      "function_call",
-    );
-    expect(attributes["llm.input_messages.2.message.role"]).toBe("tool");
-    expect(attributes["llm.input_messages.2.message.type"]).toBe(
-      "function_call_output",
-    );
-    expect(attributes["llm.input_messages.3.message.role"]).toBe("assistant");
-    expect(attributes["llm.input_messages.3.message.type"]).toBe("reasoning");
-    expect(attributes["llm.input_messages.4.message.role"]).toBe("tool");
-    expect(attributes["llm.input_messages.4.message.type"]).toBe(
-      "function_call_result",
-    );
-    expect(attributes["llm.input_messages.5.message.role"]).toBe("user");
+    const span = jsonBody(fetchMock.mock.calls[0]).trace.spans[0];
+    expect(span.llm_input_messages).toEqual([
+      { role: "user", content: "look up the order" },
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [{ id: "call_1", name: "lookup_order", arguments: "{}" }],
+      },
+      {
+        role: "tool",
+        tool_call_id: "call_1",
+        name: "lookup_order",
+        content: "Friday",
+        is_error: false,
+      },
+      {
+        role: "tool",
+        tool_call_id: "call_2",
+        name: "unknown_tool",
+        content: "kept",
+        is_error: false,
+      },
+      {
+        role: "assistant",
+        content: "",
+        tool_calls: [{ id: "call_4", name: "custom", arguments: "{}" }],
+      },
+    ]);
   });
 
   it("keeps a non-object response value as the span output", async () => {

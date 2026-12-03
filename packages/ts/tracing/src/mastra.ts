@@ -11,8 +11,20 @@ import {
   integrationClientGetter,
   type IntegrationClientOptions,
 } from "./integration-client";
-import { scheduleMacrotask } from "./schedule";
+import {
+  type CanonicalMessage,
+  type FinishReason,
+  normalizeFinishReason,
+  normalizeMessages,
+  type NormalizeMessagesOptions,
+  normalizeToolDefinitions,
+} from "./messages";
 import { pickModelIdentity } from "./model";
+import { scheduleMacrotask } from "./schedule";
+import {
+  resolveToolCallIdFromSources,
+  TOOL_CALL_ID_KEYS,
+} from "./tool-call-id";
 import { toolResultError } from "./tool-result";
 import { normalizeTokenUsage, type TokenUsage } from "./usage";
 
@@ -104,6 +116,13 @@ const TOOL_TYPES = new Set([
   "provider_tool_call",
 ]);
 
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  return value as Record<string, unknown>;
+}
+
 function toDate(value: Date | string | undefined): Date | undefined {
   if (value == null) return undefined;
   if (value instanceof Date) {
@@ -145,18 +164,93 @@ function attributeString(
   return typeof value === "string" && value ? value : undefined;
 }
 
-function asOutputMessages(output: unknown): unknown[] | undefined {
-  if (output == null) return undefined;
-  if (Array.isArray(output)) return output;
-  if (typeof output === "object") {
-    const record = output as Record<string, unknown>;
-    if (typeof record.role === "string") return [output];
-    // Mastra model_generation often ends with `{ text, ... }` (no role).
-    if (typeof record.text === "string") {
-      return [{ role: "assistant", content: record.text }];
+function attributeNumber(
+  attributes: Record<string, unknown> | undefined,
+  keys: string[],
+): number | undefined {
+  if (!attributes) return undefined;
+  for (const key of keys) {
+    const value = attributes[key];
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+      return value;
     }
   }
-  return [{ role: "assistant", content: output }];
+  return undefined;
+}
+
+function asOutputMessages(
+  output: unknown,
+  normalizerOptions?: NormalizeMessagesOptions,
+): CanonicalMessage[] | undefined {
+  if (output == null) return undefined;
+  let raw: unknown[];
+  if (Array.isArray(output)) {
+    raw = output;
+  } else if (typeof output === "object") {
+    const record = output as Record<string, unknown>;
+    if (typeof record.role === "string") {
+      raw = [output];
+    } else if (
+      typeof record.text === "string" ||
+      typeof record.reasoning === "string" ||
+      typeof record.reasoningText === "string" ||
+      Array.isArray(record.toolCalls) ||
+      Array.isArray(record.tool_calls) ||
+      Array.isArray(record.content)
+    ) {
+      const assistant: Record<string, unknown> = { role: "assistant" };
+      if (typeof record.reasoning === "string" && record.reasoning) {
+        assistant.reasoning = record.reasoning;
+      } else if (
+        typeof record.reasoningText === "string" &&
+        record.reasoningText
+      ) {
+        assistant.reasoningText = record.reasoningText;
+      }
+      let contentHasToolCalls = false;
+      if (Array.isArray(record.content)) {
+        const filtered = record.content.filter((part) => {
+          if (!part || typeof part !== "object" || Array.isArray(part)) {
+            return true;
+          }
+          const type = (part as { type?: unknown }).type;
+          if (
+            type === "tool-call" ||
+            type === "tool_use" ||
+            type === "function_call"
+          ) {
+            contentHasToolCalls = true;
+          }
+          return (
+            type !== "tool-result" &&
+            type !== "tool-error" &&
+            type !== "tool_result"
+          );
+        });
+        assistant.content = filtered;
+      } else if (typeof record.text === "string") {
+        assistant.content = record.text;
+      }
+      const calls = Array.isArray(record.tool_calls)
+        ? record.tool_calls
+        : Array.isArray(record.toolCalls)
+          ? record.toolCalls
+          : undefined;
+      if (!contentHasToolCalls && calls && calls.length > 0) {
+        assistant.tool_calls = calls;
+      }
+      raw = [assistant];
+    } else {
+      raw = [{ role: "assistant", content: output }];
+    }
+  } else {
+    raw = [{ role: "assistant", content: output }];
+  }
+  const canonical = normalizeMessages(raw, {
+    ...normalizerOptions,
+    defaultRole: "assistant",
+  });
+  return canonical.length > 0 ? canonical : undefined;
 }
 
 /** Extract chat messages from a bare array or `{ messages: [...] }` Mastra input. */
@@ -181,6 +275,13 @@ function resolveToolName(span: MastraExportedSpan): string {
     return span.entityName;
   }
   return toolNameFromSpanName(span.name) ?? span.name;
+}
+
+function resolveToolCallId(span: MastraExportedSpan): string | undefined {
+  return resolveToolCallIdFromSources(
+    [span.attributes, span.metadata, asRecord(span.input)],
+    TOOL_CALL_ID_KEYS,
+  );
 }
 
 /** Parse `agent run: 'id'` / `workflow run: "id"` style Mastra root span names. */
@@ -237,6 +338,78 @@ function resolveParentId(
   return parentSpanId;
 }
 
+function spanStartMs(span: MastraExportedSpan): number {
+  const parsed = toDate(span.startTime);
+  return parsed ? parsed.getTime() : Number.POSITIVE_INFINITY;
+}
+
+/**
+ * Order buffered Mastra spans so every parent precedes its children while
+ * preserving chronological `startTime` order (and original index tie-break)
+ * among spans whose parents have already been emitted.
+ */
+function sortMastraChildren(
+  children: MastraExportedSpan[],
+  rootSpanId: string | undefined,
+): MastraExportedSpan[] {
+  if (children.length <= 1) return children;
+  const recordedIds = new Set(children.map((child) => child.id));
+  const indexById = new Map<string, number>();
+  const startById = new Map<string, number>();
+  const childrenByParent = new Map<string, MastraExportedSpan[]>();
+  const inDegree = new Map<string, number>();
+
+  for (let i = 0; i < children.length; i += 1) {
+    const span = children[i]!;
+    indexById.set(span.id, i);
+    startById.set(span.id, spanStartMs(span));
+    const parentId = resolveParentId(span.parentSpanId, rootSpanId, recordedIds);
+    if (parentId && parentId !== span.id) {
+      inDegree.set(span.id, 1);
+      const list = childrenByParent.get(parentId);
+      if (list) list.push(span);
+      else childrenByParent.set(parentId, [span]);
+    } else {
+      inDegree.set(span.id, 0);
+    }
+  }
+
+  const compare = (a: MastraExportedSpan, b: MastraExportedSpan): number => {
+    const startDiff =
+      (startById.get(a.id) ?? Number.POSITIVE_INFINITY) -
+      (startById.get(b.id) ?? Number.POSITIVE_INFINITY);
+    if (startDiff !== 0) return startDiff;
+    return (indexById.get(a.id) ?? 0) - (indexById.get(b.id) ?? 0);
+  };
+
+  const ready = children.filter((span) => (inDegree.get(span.id) ?? 0) === 0);
+  ready.sort(compare);
+
+  const ordered: MastraExportedSpan[] = [];
+  const emitted = new Set<string>();
+  while (ready.length > 0) {
+    const next = ready.shift()!;
+    ordered.push(next);
+    emitted.add(next.id);
+    const unlocked = childrenByParent.get(next.id);
+    if (unlocked && unlocked.length > 0) {
+      for (const child of unlocked) {
+        if (!emitted.has(child.id)) ready.push(child);
+      }
+      ready.sort(compare);
+    }
+  }
+
+  if (ordered.length < children.length) {
+    const remaining = children
+      .filter((span) => !emitted.has(span.id))
+      .sort(compare);
+    ordered.push(...remaining);
+  }
+
+  return ordered;
+}
+
 /** Prefer a human message from soft-failure payloads when success is false. */
 function softFailureMessage(output: unknown): string | undefined {
   if (!output || typeof output !== "object" || Array.isArray(output)) {
@@ -287,6 +460,16 @@ function childErrorMessage(span: MastraExportedSpan): string | undefined {
   return undefined;
 }
 
+function mastraFinishReason(span: MastraExportedSpan): FinishReason | undefined {
+  const outputRecord = asRecord(span.output);
+  return normalizeFinishReason(
+    span.attributes?.finishReason ??
+      span.attributes?.finish_reason ??
+      outputRecord?.finishReason ??
+      outputRecord?.finish_reason,
+  );
+}
+
 /**
  * Extract usage when Mastra exposes distinguishable input/output tokens.
  * `{ totalTokens }` alone is not enough — normalizeTokenUsage omits it.
@@ -297,7 +480,10 @@ function mastraUsage(span: MastraExportedSpan): TokenUsage | undefined {
       ? normalizeTokenUsage((span.output as Record<string, unknown>).usage)
       : undefined;
   if (fromOutput) return fromOutput;
-  return normalizeTokenUsage(span.attributes?.usage) ?? normalizeTokenUsage(span.attributes);
+  return (
+    normalizeTokenUsage(span.attributes?.usage) ??
+    normalizeTokenUsage(span.attributes)
+  );
 }
 
 function nextMacrotask(): Promise<void> {
@@ -366,6 +552,7 @@ export class LemmaMastraExporter {
     trace: TraceHandle,
     span: MastraExportedSpan,
     parentId: string | undefined,
+    normalizerOptions: NormalizeMessagesOptions,
   ) {
     const startedAt = toDate(span.startTime) ?? new Date();
     const endedAt =
@@ -397,18 +584,34 @@ export class LemmaMastraExporter {
 
     if (GENERATION_TYPES.has(span.type)) {
       const attrs = span.attributes;
-      const llmInputMessages = asInputMessages(span.input);
+      const rawInputMessages = asInputMessages(span.input);
+      const llmInputMessages = rawInputMessages
+        ? normalizeMessages(rawInputMessages, normalizerOptions)
+        : undefined;
       const llmOutputMessages = errorMessage
         ? undefined
-        : asOutputMessages(span.output);
+        : asOutputMessages(span.output, normalizerOptions);
+      const finishReason = mastraFinishReason(span);
+      const timeToFirstTokenMs = attributeNumber(attrs, [
+        "timeToFirstTokenMs",
+        "time_to_first_token_ms",
+        "ttftMs",
+        "msToFirstChunk",
+      ]);
+      const tools = normalizeToolDefinitions(attrs?.tools);
       trace.recordGeneration({
         ...base,
+        ...(llmInputMessages?.length ? { input: undefined } : {}),
+        ...(llmOutputMessages?.length ? { output: undefined } : {}),
         name: this.options.generationName ?? span.name,
         model: pickModelIdentity(attrs) ?? pickModelIdentity(span.output),
-        llmProvider: attributeString(attrs, "provider"),
-        llmInvocationParameters: attrs?.parameters,
-        llmInputMessages,
-        llmOutputMessages,
+        provider: attributeString(attrs, "provider"),
+        invocationParameters: attrs?.parameters,
+        ...(tools ? { tools } : {}),
+        ...(llmInputMessages?.length ? { llmInputMessages } : {}),
+        ...(llmOutputMessages?.length ? { llmOutputMessages } : {}),
+        ...(finishReason ? { finishReason } : {}),
+        ...(timeToFirstTokenMs !== undefined ? { timeToFirstTokenMs } : {}),
         usage: mastraUsage(span),
       });
       return;
@@ -416,10 +619,12 @@ export class LemmaMastraExporter {
 
     if (TOOL_TYPES.has(span.type)) {
       const toolName = resolveToolName(span);
+      const toolCallId = resolveToolCallId(span);
       trace.recordTool({
         ...base,
         name: this.options.toolName ?? span.name,
         toolName,
+        toolCallId,
       });
       return;
     }
@@ -453,9 +658,38 @@ export class LemmaMastraExporter {
     root: MastraExportedSpan,
     children: MastraExportedSpan[],
   ): Promise<void> {
-    const startedAt = toDate(root.startTime) ?? new Date();
-    const endedAt = toDate(root.endTime) ?? new Date();
-    const recordedIds = new Set(children.map((child) => child.id));
+    const orderedChildren = sortMastraChildren(children, root.id);
+    let startedAt = toDate(root.startTime) ?? new Date();
+    let endedAt = toDate(root.endTime) ?? new Date();
+    for (const child of orderedChildren) {
+      const childStart = toDate(child.startTime);
+      const childEnd =
+        toDate(child.endTime) ?? (child.isEvent ? childStart : undefined);
+      if (childStart && childStart < startedAt) startedAt = childStart;
+      if (childEnd && childEnd > endedAt) endedAt = childEnd;
+    }
+    if (endedAt < startedAt) endedAt = startedAt;
+
+    const recordedIds = new Set(orderedChildren.map((child) => child.id));
+
+    // Pre-scan executed tool children so generation message normalization
+    // knows failed tool_call_ids and canonical tool names regardless of order.
+    const failedToolCallIds = new Set<string>();
+    const toolNamesByCallId = new Map<string, string>();
+    for (const child of orderedChildren) {
+      if (!TOOL_TYPES.has(child.type)) continue;
+      const callId = resolveToolCallId(child);
+      if (!callId) continue;
+      const name = resolveToolName(child);
+      if (name) toolNamesByCallId.set(callId, name);
+      if (childErrorMessage(child)) {
+        failedToolCallIds.add(callId);
+      }
+    }
+    const normalizerOptions: NormalizeMessagesOptions = {
+      failedToolCallIds,
+      toolNamesByCallId,
+    };
 
     const trace = startBackgroundTrace(lemma, {
       id: root.traceId,
@@ -470,15 +704,17 @@ export class LemmaMastraExporter {
       },
       threadId: this.resolveThreadId(root),
       userId: this.resolveUserId(root),
+      tags: root.tags,
       durationMs: durationMs(startedAt, endedAt),
       startedAt,
     });
 
-    for (const child of children) {
+    for (const child of orderedChildren) {
       this.recordChild(
         trace,
         child,
         resolveParentId(child.parentSpanId, root.id, recordedIds),
+        normalizerOptions,
       );
     }
     if (this.pendingUsage !== undefined) {

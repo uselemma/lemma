@@ -7,7 +7,7 @@ export function jsonBody(call: unknown[]) {
 }
 
 export function ingestFetchMock() {
-  return vi.fn(async () => new Response("{}", { status: 201 }));
+  return vi.fn<typeof fetch>(async () => new Response("{}", { status: 201 }));
 }
 
 /**

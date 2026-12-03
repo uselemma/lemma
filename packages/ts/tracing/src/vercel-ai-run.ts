@@ -7,7 +7,9 @@ import {
   type TraceHandle,
 } from "./client";
 import { describeError } from "./error-message";
+import { normalizeMessages, type NormalizeMessagesOptions } from "./messages";
 import { scheduleMacrotask } from "./schedule";
+import { normalizeToolCallId } from "./tool-call-id";
 import {
   addMs,
   eventIdentity,
@@ -64,6 +66,7 @@ type StoredModelCall = {
   event: VercelAIModelCallStartEvent;
   startedAt: Date;
   handle?: SpanHandle;
+  stepNumber?: number;
 };
 
 type StoredV6Step = {
@@ -76,6 +79,8 @@ type StoredV7Step = {
   event: VercelAIStepStartEvent;
   startedAt: Date;
   handle: SpanHandle;
+  modelCallEnd?: VercelAIModelCallEndEvent;
+  maxChildEndedAt?: Date;
 };
 
 type StoredToolExecution = {
@@ -178,9 +183,14 @@ export class VercelAIRun {
   private readonly v6Steps = new Map<number, StoredV6Step>();
   private readonly generationSpanIdsByToolCallId = new Map<string, string>();
   private readonly generationHandlesById = new Map<string, SpanHandle>();
+  private readonly generationStartedAtById = new Map<string, Date>();
   private readonly toolExecutions = new Map<string, StoredToolExecution>();
+  private readonly failedToolCallIds = new Set<string>();
+  private readonly toolNamesByCallId = new Map<string, string>();
   /** The generation a tool without a known parent nests under. */
   private latestGenerationId: string | undefined;
+  private latestV7StepNumber: number | undefined;
+  private latestSpanEndedAt: Date | undefined;
   private managedTrace: TraceHandle | undefined;
   private recordedV6Step = false;
   /** The managed trace's metadata object; the cancelled marker goes here. */
@@ -206,6 +216,13 @@ export class VercelAIRun {
 
   private get options() {
     return this.ctx.options;
+  }
+
+  private get messageNormalizerOptions(): NormalizeMessagesOptions {
+    return {
+      failedToolCallIds: this.failedToolCallIds,
+      toolNamesByCallId: this.toolNamesByCallId,
+    };
   }
 
   /** The caller's trace, or the one this run started. */
@@ -248,11 +265,18 @@ export class VercelAIRun {
     if (!trace) return;
     // A step generation, or an earlier model call, already covers this call.
     if (this.latestGenerationId) {
-      this.openModelCall = { event, startedAt: new Date() };
+      this.openModelCall = {
+        event,
+        startedAt: new Date(),
+        stepNumber: this.latestV7StepNumber,
+      };
       return;
     }
 
     const startedAt = new Date();
+    const llmInputMessages = Array.isArray(event.messages)
+      ? normalizeMessages(event.messages, this.messageNormalizerOptions)
+      : undefined;
     const handle = trace.startGeneration({
       name: this.generationName({
         callId: event.callId,
@@ -261,25 +285,63 @@ export class VercelAIRun {
         content: [],
         performance: {},
       }),
-      input: event.messages,
       metadata: this.options.metadata,
       attributes: withIntegrationAttrs(),
       model: event.modelId,
       startedAt,
-      llmProvider: event.provider,
-      llmInputMessages: event.messages,
-      llmTools: event.tools,
+      provider: event.provider,
+      llmInputMessages,
+      tools: event.tools,
     });
 
     this.openModelCall = { event, startedAt, handle };
     this.latestGenerationId = handle.id;
-    this.trackGeneration(handle);
+    this.trackGeneration(handle, startedAt);
   }
 
   modelCallEnd(event: VercelAIModelCallEndEvent) {
     const stored = this.openModelCall;
     this.openModelCall = undefined;
-    if (!stored?.handle) return;
+    if (!stored?.handle) {
+      const stepNumber = stored?.stepNumber ?? this.latestV7StepNumber;
+      const activeStep =
+        stepNumber !== undefined ? this.v7Steps.get(stepNumber) : undefined;
+      if (activeStep) {
+        activeStep.modelCallEnd = event;
+        if (Array.isArray(event.content)) {
+          for (const part of event.content) {
+            if (!part || typeof part !== "object" || Array.isArray(part)) {
+              continue;
+            }
+            const record = part as Record<string, unknown>;
+            if (
+              record.type !== "tool-call" &&
+              record.type !== "tool_use" &&
+              record.type !== "function_call"
+            ) {
+              continue;
+            }
+            const callId = normalizeToolCallId(
+              record.toolCallId ?? record.tool_call_id ?? record.call_id ?? record.id,
+            );
+            if (callId) {
+              this.generationSpanIdsByToolCallId.set(
+                callId,
+                activeStep.handle.id,
+              );
+              const name =
+                typeof record.toolName === "string"
+                  ? record.toolName
+                  : typeof record.name === "string"
+                    ? record.name
+                    : undefined;
+              if (name) this.toolNamesByCallId.set(callId, name);
+            }
+          }
+        }
+      }
+      return;
+    }
 
     const endedAt = new Date();
     const durationMs = resolveDurationMs(
@@ -287,13 +349,15 @@ export class VercelAIRun {
       endedAt,
       event.performance.responseTimeMs,
     );
+    const spanEndedAt = addMs(stored.startedAt, durationMs);
+    this.noteSpanEndedAt(spanEndedAt);
     stored.handle.end({
       model: event.modelId,
       durationMs,
-      endedAt: addMs(stored.startedAt, durationMs),
-      llmProvider: event.provider,
+      endedAt: spanEndedAt,
+      provider: event.provider,
       usage: eventUsage(event),
-      ...generationOutcome(event),
+      ...generationOutcome(event, this.messageNormalizerOptions),
     });
   }
 
@@ -301,7 +365,12 @@ export class VercelAIRun {
     const trace = this.resolveTrace();
     if (!trace) return;
 
-    const parentId = this.resolveToolParentId(event.toolCall.toolCallId);
+    const toolCallId = normalizeToolCallId(event.toolCall.toolCallId);
+    if (toolCallId && event.toolCall.toolName) {
+      this.toolNamesByCallId.set(toolCallId, event.toolCall.toolName);
+    }
+
+    const parentId = this.resolveToolParentId(toolCallId);
     const startedAt = new Date();
     const handle = trace.startTool({
       name: this.toolSpanName({
@@ -315,10 +384,11 @@ export class VercelAIRun {
       attributes: withIntegrationAttrs(),
       startedAt,
       toolName: event.toolCall.toolName,
+      toolCallId,
     });
 
-    if (event.toolCall.toolCallId) {
-      this.toolExecutions.set(event.toolCall.toolCallId, {
+    if (toolCallId) {
+      this.toolExecutions.set(toolCallId, {
         handle,
         startedAt,
         parentId,
@@ -437,7 +507,11 @@ export class VercelAIRun {
     const ownedTrace: EndableTrace | undefined = this.options.trace
       ? endable
       : (this.managedTrace ?? this.startManagedTrace(terminalEvent));
-    const endedAt = new Date();
+    const now = new Date();
+    const endedAt =
+      this.latestSpanEndedAt && this.latestSpanEndedAt > now
+        ? this.latestSpanEndedAt
+        : now;
     // A trace this run ends closes its open spans at delivery, by the final
     // outcome; a callback-form context can be sent as soon as its callback
     // returns, so its spans close now.
@@ -478,7 +552,10 @@ export class VercelAIRun {
       case "completed": {
         const { event } = outcome;
         const failure = finishReasonError(event);
-        if (failure) root.fail(failure);
+        if (failure) {
+          root.fail(failure);
+          return;
+        }
         const output = eventOutput(event);
         if (owned && output !== undefined) root.output(output);
         return;
@@ -565,13 +642,29 @@ export class VercelAIRun {
     }
   }
 
-  private trackGeneration(handle: SpanHandle) {
+  private noteSpanEndedAt(endedAt: Date) {
+    if (!this.latestSpanEndedAt || endedAt > this.latestSpanEndedAt) {
+      this.latestSpanEndedAt = endedAt;
+    }
+  }
+
+  private trackGeneration(handle: SpanHandle, startedAt?: Date) {
     this.generationHandlesById.set(handle.id, handle);
+    if (startedAt) this.generationStartedAtById.set(handle.id, startedAt);
   }
 
   private coverParent(parentId: string | undefined, endedAt: Date) {
+    this.noteSpanEndedAt(endedAt);
     if (!parentId) return;
     this.generationHandlesById.get(parentId)?.ensureEndedAt(endedAt);
+    for (const step of this.v7Steps.values()) {
+      if (step.handle.id === parentId) {
+        if (!step.maxChildEndedAt || endedAt > step.maxChildEndedAt) {
+          step.maxChildEndedAt = endedAt;
+        }
+        break;
+      }
+    }
   }
 
   private noteIdentity(event: RunEvent | undefined) {
@@ -664,34 +757,45 @@ export class VercelAIRun {
     const startedAt = stored?.startedAt ?? new Date();
     const endedAt = new Date();
     const fallbackSystem = this.fallbackSystem();
+    const rawMessages = stored?.event
+      ? v6NormalizedMessages(stored.event, fallbackSystem)
+      : undefined;
+    const llmInputMessages = rawMessages
+      ? normalizeMessages(rawMessages, this.messageNormalizerOptions)
+      : undefined;
+    const fallbackInput =
+      !llmInputMessages && stored?.event
+        ? v6Input(stored.event, fallbackSystem)
+        : undefined;
     const generation = {
       name: this.generationName(event),
-      input: stored?.event && v6Input(stored.event, fallbackSystem),
+      ...(fallbackInput !== undefined ? { input: fallbackInput } : {}),
       metadata: this.options.metadata,
       attributes: withIntegrationAttrs(),
       model: event.model.modelId,
       startedAt,
       endedAt,
       durationMs: resolveDurationMs(startedAt, endedAt, undefined),
-      llmProvider: event.model.provider,
-      llmInputMessages: stored?.event
-        ? v6NormalizedMessages(stored.event, fallbackSystem)
-        : undefined,
-      llmTools: stored?.event.tools,
+      provider: event.model.provider,
+      ...(llmInputMessages ? { llmInputMessages } : {}),
+      tools: stored?.event.tools,
       usage: eventUsage(event),
-      ...generationOutcome(event),
+      ...generationOutcome(event, this.messageNormalizerOptions),
     };
 
     if (stored?.handle) {
+      this.noteSpanEndedAt(endedAt);
       stored.handle.end(generation);
       this.latestGenerationId = stored.handle.id;
-      this.trackGeneration(stored.handle);
+      this.trackGeneration(stored.handle, startedAt);
       return;
     }
 
     const id = crypto.randomUUID();
+    this.noteSpanEndedAt(endedAt);
     trace.recordGeneration({ id, ...generation });
     this.latestGenerationId = id;
+    this.generationStartedAtById.set(id, startedAt);
   }
 
   private startV7Generation(event: VercelAIStepStartEvent) {
@@ -699,10 +803,13 @@ export class VercelAIRun {
     if (!trace) return;
 
     const startedAt = new Date();
-    const messages = withSystemMessage(
+    const rawMessages = withSystemMessage(
       resolveSystemForMessages(event, event.messages, this.fallbackSystem()),
       event.messages,
     );
+    const llmInputMessages = rawMessages
+      ? normalizeMessages(rawMessages, this.messageNormalizerOptions)
+      : undefined;
     const handle = trace.startGeneration({
       name: this.generationName({
         callId: event.callId,
@@ -711,19 +818,19 @@ export class VercelAIRun {
         content: [],
         performance: {},
       }),
-      input: messages,
       metadata: this.options.metadata,
       attributes: withIntegrationAttrs(),
       model: event.modelId,
       startedAt,
-      llmProvider: event.provider,
-      llmInputMessages: messages,
-      llmTools: event.tools,
+      provider: event.provider,
+      ...(llmInputMessages ? { llmInputMessages } : {}),
+      tools: event.tools,
     });
 
     this.v7Steps.set(event.stepNumber, { event, startedAt, handle });
+    this.latestV7StepNumber = event.stepNumber;
     this.latestGenerationId = handle.id;
-    this.trackGeneration(handle);
+    this.trackGeneration(handle, startedAt);
   }
 
   private startV6Generation(
@@ -733,54 +840,103 @@ export class VercelAIRun {
     if (!trace) return undefined;
     const startedAt = new Date();
     const fallbackSystem = this.fallbackSystem();
+    const rawMessages = v6NormalizedMessages(event, fallbackSystem);
+    const llmInputMessages = rawMessages
+      ? normalizeMessages(rawMessages, this.messageNormalizerOptions)
+      : undefined;
+    const fallbackInput = !llmInputMessages
+      ? v6Input(event, fallbackSystem)
+      : undefined;
     const handle = trace.startGeneration({
       name: this.generationName({
         stepNumber: event.stepNumber,
         model: event.model,
       }),
-      input: v6Input(event, fallbackSystem),
+      ...(fallbackInput !== undefined ? { input: fallbackInput } : {}),
       metadata: this.options.metadata,
       attributes: withIntegrationAttrs(),
       model: event.model.modelId,
       startedAt,
-      llmProvider: event.model.provider,
-      llmInputMessages: v6NormalizedMessages(event, fallbackSystem),
-      llmTools: event.tools,
+      provider: event.model.provider,
+      ...(llmInputMessages ? { llmInputMessages } : {}),
+      tools: event.tools,
     });
 
     this.latestGenerationId = handle.id;
-    this.trackGeneration(handle);
+    this.trackGeneration(handle, startedAt);
     return { event, startedAt, handle };
   }
 
   private endV7Generation(event: VercelAIStepEndEvent) {
     const stored = this.v7Steps.get(event.stepNumber);
     this.v7Steps.delete(event.stepNumber);
+    if (this.latestV7StepNumber === event.stepNumber) {
+      this.latestV7StepNumber = undefined;
+    }
     // The second delivery of a step (onStepEnd, then onStepFinish) ends here.
     if (!stored) return;
 
+    const modelCallEnd = stored.modelCallEnd;
     const endedAt = new Date();
-    const durationMs = resolveDurationMs(
+    const rawDurationMs = resolveDurationMs(
       stored.startedAt,
       endedAt,
-      event.performance?.stepTimeMs ?? event.performance?.responseTimeMs,
+      event.performance?.stepTimeMs ??
+        event.performance?.responseTimeMs ??
+        modelCallEnd?.performance?.responseTimeMs,
     );
+    const rawEndedAt = addMs(stored.startedAt, rawDurationMs);
+    const effectiveEndedAt =
+      stored.maxChildEndedAt && stored.maxChildEndedAt > rawEndedAt
+        ? stored.maxChildEndedAt
+        : rawEndedAt;
+    const durationMs = Math.max(
+      rawDurationMs,
+      effectiveEndedAt.getTime() - stored.startedAt.getTime(),
+    );
+    this.noteSpanEndedAt(effectiveEndedAt);
+
     for (const toolCall of event.toolCalls ?? []) {
-      if (toolCall.toolCallId) {
+      const normalizedCallId = normalizeToolCallId(toolCall.toolCallId);
+      if (normalizedCallId) {
         this.generationSpanIdsByToolCallId.set(
-          toolCall.toolCallId,
+          normalizedCallId,
           stored.handle.id,
         );
+        if (toolCall.toolName) {
+          this.toolNamesByCallId.set(normalizedCallId, toolCall.toolName);
+        }
       }
     }
 
+    const mergedPerformance =
+      modelCallEnd?.performance || event.performance
+        ? {
+            ...(modelCallEnd?.performance ?? {}),
+            ...(event.performance ?? {}),
+          }
+        : undefined;
+    const mergedOutcomeEvent = {
+      ...event,
+      content:
+        Array.isArray(event.content) && event.content.length > 0
+          ? event.content
+          : modelCallEnd?.content,
+      finishReason: event.finishReason ?? modelCallEnd?.finishReason,
+      performance: mergedPerformance,
+      timeToFirstTokenMs:
+        event.timeToFirstTokenMs ?? modelCallEnd?.timeToFirstTokenMs,
+      msToFirstChunk: event.msToFirstChunk ?? modelCallEnd?.msToFirstChunk,
+    };
+
     stored.handle.end({
-      model: event.model.modelId,
+      model: event.model.modelId || modelCallEnd?.modelId,
       durationMs,
-      endedAt: addMs(stored.startedAt, durationMs),
-      llmProvider: event.model.provider,
-      usage: eventUsage(event),
-      ...generationOutcome(event),
+      endedAt: effectiveEndedAt,
+      provider: event.model.provider || modelCallEnd?.provider,
+      usage:
+        eventUsage(event) ?? (modelCallEnd ? eventUsage(modelCallEnd) : undefined),
+      ...generationOutcome(mergedOutcomeEvent, this.messageNormalizerOptions),
     });
   }
 
@@ -808,7 +964,14 @@ export class VercelAIRun {
     const trace = this.resolveTrace();
     if (!trace) return;
 
-    const { toolCallId, toolName } = event.toolCall;
+    const toolCallId = normalizeToolCallId(event.toolCall.toolCallId);
+    const { toolName } = event.toolCall;
+    if (toolCallId) {
+      if (toolName) this.toolNamesByCallId.set(toolCallId, toolName);
+      if ("error" in outcome) {
+        this.failedToolCallIds.add(toolCallId);
+      }
+    }
     const storedTool = toolCallId
       ? this.toolExecutions.get(toolCallId)
       : undefined;
@@ -826,6 +989,7 @@ export class VercelAIRun {
         durationMs,
         endedAt: toolEndedAt,
         toolName,
+        toolCallId,
         ...outcome,
       });
       this.coverParent(storedTool.parentId, toolEndedAt);
@@ -839,18 +1003,27 @@ export class VercelAIRun {
       reportedMs,
     );
     const parentId = this.resolveToolParentId(toolCallId);
+    const minStartedAt =
+      (parentId ? this.generationStartedAtById.get(parentId) : undefined) ??
+      this.startedAt;
+    const rawStartedAt = subtractMs(endedAt, durationMs);
+    const toolStartedAt =
+      rawStartedAt < minStartedAt ? minStartedAt : rawStartedAt;
+    const toolEndedAt =
+      rawStartedAt < minStartedAt ? addMs(toolStartedAt, durationMs) : endedAt;
     trace.recordTool({
       name,
       parentId,
       toolName,
+      toolCallId,
       input: event.toolCall.input,
       metadata: this.options.metadata,
       attributes: withIntegrationAttrs(),
       durationMs,
-      startedAt: subtractMs(endedAt, durationMs),
-      endedAt,
+      startedAt: toolStartedAt,
+      endedAt: toolEndedAt,
       ...outcome,
     });
-    this.coverParent(parentId, endedAt);
+    this.coverParent(parentId, toolEndedAt);
   }
 }

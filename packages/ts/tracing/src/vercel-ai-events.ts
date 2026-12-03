@@ -4,6 +4,13 @@
  */
 import type { TraceContext } from "./client";
 import type { IntegrationClientOptions } from "./integration-client";
+import {
+  type CanonicalMessage,
+  type FinishReason,
+  normalizeFinishReason,
+  normalizeMessages,
+  type NormalizeMessagesOptions,
+} from "./messages";
 import { toolResultError } from "./tool-result";
 import { normalizeTokenUsage, type TokenUsage } from "./usage";
 
@@ -29,12 +36,17 @@ export type VercelAIModelCallEndEvent = {
   finishReason?: string;
   performance: {
     responseTimeMs?: number;
+    timeToFirstTokenMs?: number;
+    msToFirstChunk?: number;
+    firstChunkTimeMs?: number;
   };
   /**
    * Token usage when the AI SDK / provider exposes it on the finish event.
    * Not reliably present on all AI SDK versions today — extract when set.
    */
   usage?: unknown;
+  timeToFirstTokenMs?: number;
+  msToFirstChunk?: number;
 };
 
 export type VercelAIEndEvent = {
@@ -103,6 +115,9 @@ export type VercelAIStepEndEvent = {
   performance?: {
     stepTimeMs?: number;
     responseTimeMs?: number;
+    timeToFirstTokenMs?: number;
+    msToFirstChunk?: number;
+    firstChunkTimeMs?: number;
     toolExecutionMs?: Readonly<Record<string, number>>;
   };
   toolCalls?: ReadonlyArray<{
@@ -115,6 +130,8 @@ export type VercelAIStepEndEvent = {
   /** Optional usage when present on step end. */
   usage?: unknown;
   totalUsage?: unknown;
+  timeToFirstTokenMs?: number;
+  msToFirstChunk?: number;
 };
 
 type VercelAIV6ModelInfo = {
@@ -138,6 +155,11 @@ export type VercelAIV6StepFinishEvent = {
   model: VercelAIV6ModelInfo;
   text?: string;
   content?: ReadonlyArray<unknown>;
+  toolCalls?: ReadonlyArray<{
+    toolCallId?: string;
+    toolName?: string;
+    input?: unknown;
+  }>;
   functionId?: string;
   metadata?: Record<string, unknown>;
   error?: unknown;
@@ -145,6 +167,8 @@ export type VercelAIV6StepFinishEvent = {
   /** Optional usage when present on step finish. */
   usage?: unknown;
   totalUsage?: unknown;
+  timeToFirstTokenMs?: number;
+  msToFirstChunk?: number;
 };
 
 export type VercelAIStartEvent = {
@@ -172,6 +196,11 @@ export type VercelAIV6FinishEvent = {
   model: VercelAIV6ModelInfo;
   text?: string;
   content?: ReadonlyArray<unknown>;
+  toolCalls?: ReadonlyArray<{
+    toolCallId?: string;
+    toolName?: string;
+    input?: unknown;
+  }>;
   functionId?: string;
   metadata?: Record<string, unknown>;
   error?: unknown;
@@ -182,6 +211,8 @@ export type VercelAIV6FinishEvent = {
    */
   usage?: unknown;
   totalUsage?: unknown;
+  timeToFirstTokenMs?: number;
+  msToFirstChunk?: number;
 };
 
 export type VercelAIV6ToolCallFinishEvent = {
@@ -223,26 +254,131 @@ export function finishReasonError(event: {
 type OutcomeEvent = {
   text?: string;
   content?: ReadonlyArray<unknown>;
+  toolCalls?: ReadonlyArray<{
+    toolCallId?: string;
+    toolName?: string;
+    input?: unknown;
+  }>;
   error?: unknown;
   finishReason?: string;
+  performance?: {
+    timeToFirstTokenMs?: number;
+    msToFirstChunk?: number;
+    firstChunkTimeMs?: number;
+  };
+  timeToFirstTokenMs?: number;
+  msToFirstChunk?: number;
 };
+
+export function eventTimeToFirstTokenMs(
+  event: OutcomeEvent,
+): number | undefined {
+  const candidates = [
+    event.performance?.timeToFirstTokenMs,
+    event.performance?.msToFirstChunk,
+    event.performance?.firstChunkTimeMs,
+    event.timeToFirstTokenMs,
+    event.msToFirstChunk,
+  ];
+  for (const value of candidates) {
+    if (typeof value === "number" && Number.isFinite(value) && value >= 0) {
+      return value;
+    }
+  }
+  return undefined;
+}
 
 /** The assistant output a step, model call or run ended with. */
 export function eventOutput(event: OutcomeEvent) {
   return structuredAssistantOutput(event.text, event.content);
 }
 
+function canonicalAssistantOutputMessages(
+  event: OutcomeEvent,
+  options?: NormalizeMessagesOptions,
+): CanonicalMessage[] | undefined {
+  const hasContentArray = Array.isArray(event.content) && event.content.length > 0;
+  const contentParts = hasContentArray
+    ? event.content!.filter((part) => {
+        if (!part || typeof part !== "object" || Array.isArray(part)) return true;
+        const type = (part as { type?: unknown }).type;
+        return (
+          type !== "tool-result" &&
+          type !== "tool-error" &&
+          type !== "tool_result"
+        );
+      })
+    : [];
+  const contentHasToolCalls = contentParts.some(
+    (part) =>
+      part &&
+      typeof part === "object" &&
+      !Array.isArray(part) &&
+      ((part as { type?: unknown }).type === "tool-call" ||
+        (part as { type?: unknown }).type === "tool_use" ||
+        (part as { type?: unknown }).type === "function_call"),
+  );
+
+  const rawAssistant: Record<string, unknown> = { role: "assistant" };
+  let hasData = false;
+  if (contentParts.length > 0) {
+    rawAssistant.content = contentParts;
+    hasData = true;
+  } else if (typeof event.text === "string" && event.text.length > 0) {
+    rawAssistant.content = event.text;
+    hasData = true;
+  }
+  if (
+    !contentHasToolCalls &&
+    Array.isArray(event.toolCalls) &&
+    event.toolCalls.length > 0
+  ) {
+    rawAssistant.tool_calls = event.toolCalls.map((call) => ({
+      id: call.toolCallId,
+      name: call.toolName,
+      arguments: call.input,
+    }));
+    hasData = true;
+  }
+  if (!hasData && typeof event.text === "string") {
+    rawAssistant.content = event.text;
+    hasData = true;
+  }
+  if (!hasData) return undefined;
+
+  const normalized = normalizeMessages([rawAssistant], {
+    ...options,
+    defaultRole: "assistant",
+  });
+  return normalized.length > 0 ? normalized : undefined;
+}
+
 /**
- * Output and error fields for an ended generation. A thrown error replaces
- * the output; an "error" finish reason keeps the partial output.
+ * Output and error fields for an ended generation. A thrown error omits
+ * `llmOutputMessages`; `finish_reason` and `time_to_first_token_ms` are
+ * forwarded directly.
  */
-export function generationOutcome(event: OutcomeEvent) {
-  const kept = event.error == null ? eventOutput(event) : undefined;
+export function generationOutcome(
+  event: OutcomeEvent,
+  options?: NormalizeMessagesOptions,
+): {
+  llmOutputMessages?: CanonicalMessage[];
+  finishReason?: FinishReason;
+  timeToFirstTokenMs?: number;
+  error?: unknown;
+} {
+  const finishReason = normalizeFinishReason(event.finishReason);
+  const timeToFirstTokenMs = eventTimeToFirstTokenMs(event);
+  const error = event.error ?? finishReasonError(event);
+  const llmOutputMessages =
+    event.error == null
+      ? canonicalAssistantOutputMessages(event, options)
+      : undefined;
   return {
-    output: kept,
-    llmOutputMessages:
-      kept === undefined ? undefined : [{ role: "assistant", content: kept }],
-    error: event.error ?? finishReasonError(event),
+    ...(llmOutputMessages ? { llmOutputMessages } : {}),
+    ...(finishReason ? { finishReason } : {}),
+    ...(timeToFirstTokenMs !== undefined ? { timeToFirstTokenMs } : {}),
+    ...(error !== undefined ? { error } : {}),
   };
 }
 

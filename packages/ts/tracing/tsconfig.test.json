@@ -1,0 +1,17 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "noEmit": true,
+    "rootDir": "../../..",
+    "declaration": false,
+    "declarationMap": false,
+    "sourceMap": false,
+    "paths": {
+      "vitest": ["./node_modules/vitest"]
+    }
+  },
+  "include": ["src/**/*.ts", "test-helpers.ts", "mastra-test-helpers.ts"],
+  "exclude": ["node_modules", "dist"]
+}

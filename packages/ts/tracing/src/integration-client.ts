@@ -6,7 +6,17 @@ export type FrameworkIntegration = "vercelAI()" | "LemmaMastraExporter";
 /** Client options every framework integration accepts. */
 export type IntegrationClientOptions = Pick<
   LemmaClientOptions,
-  "apiKey" | "projectId" | "baseUrl" | "fetch" | "release"
+  | "apiKey"
+  | "projectId"
+  | "baseUrl"
+  | "fetch"
+  | "release"
+  | "environment"
+  | "tags"
+  | "gzip"
+  | "beforeSend"
+  | "maxPayloadBytes"
+  | "deduplicateSpanInputs"
 > & { lemma?: Lemma };
 
 // Process-wide, so a misconfigured deployment logs one line per integration

@@ -102,7 +102,7 @@ describe("vercelAI through real AI SDK", () => {
         output: "next answer",
       });
       expect(next.metadata).not.toHaveProperty(CANCELLED_METADATA_KEY);
-      expect(lemma.traces.size).toBe(0);
+      expect((lemma as unknown as { traces: Map<string, unknown> }).traces.size).toBe(0);
     });
 
     it("sends an AI SDK 6 stream the caller stops as cancelled", async () => {
@@ -135,7 +135,7 @@ describe("vercelAI through real AI SDK", () => {
       const traces = sentTraces(fetchMock);
       expect(traces).toHaveLength(1);
       expectCancelled(traces[0]);
-      expect(lemma.traces.size).toBe(0);
+      expect((lemma as unknown as { traces: Map<string, unknown> }).traces.size).toBe(0);
     });
 
     it("sends an aborted AI SDK 7 generateText as cancelled", async () => {
@@ -247,7 +247,7 @@ describe("vercelAI through real AI SDK", () => {
         "generation",
       ]);
       expect(sentTraces(fetchMock)).toHaveLength(2);
-      expect(lemma.traces.size).toBe(0);
+      expect((lemma as unknown as { traces: Map<string, unknown> }).traces.size).toBe(0);
     });
 
     it("sends an AI SDK 6 run that starts already stopped as cancelled", async () => {
@@ -283,7 +283,7 @@ describe("vercelAI through real AI SDK", () => {
       expect(traces).toHaveLength(1);
       expect(traces[0].input).toBe("already stopped");
       expect(traces[0].metadata).toEqual({ [CANCELLED_METADATA_KEY]: true });
-      expect(lemma.traces.size).toBe(0);
+      expect((lemma as unknown as { traces: Map<string, unknown> }).traces.size).toBe(0);
     });
 
     it("sends an AI SDK 7 stream stopped with a custom reason before its first chunk as cancelled", async () => {
@@ -404,7 +404,7 @@ describe("vercelAI through real AI SDK", () => {
         status: "ERROR",
         error: "provider down",
       });
-      expect(lemma.traces.size).toBe(0);
+      expect((lemma as unknown as { traces: Map<string, unknown> }).traces.size).toBe(0);
     });
 
     describe("next to an application's own cancelled metadata", () => {

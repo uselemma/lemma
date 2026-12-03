@@ -110,4 +110,49 @@ describe("OpenClaw adapter", () => {
     });
     expect(pending.turn.tools[0].input).not.toHaveProperty("token");
   });
+
+  it("records sanitized error and empty response when event.success is false", async () => {
+    const dataDir = await mkdtemp(join(tmpdir(), "lemma-openclaw-err-"));
+    directories.push(dataDir);
+    await writeCredentials(
+      {
+        version: 1,
+        apiUrl: "https://dev.api.uselemma.ai",
+        projectId: "project-1",
+        credentialId: "credential-1",
+        accessToken: "scoped-secret",
+      },
+      { dataDir },
+    );
+    const adapter = createOpenClawAdapter({
+      dataDir,
+      now: vi
+        .fn<() => string>()
+        .mockReturnValueOnce("2026-08-21T01:00:00.000Z")
+        .mockReturnValueOnce("2026-08-21T01:00:02.000Z"),
+      spawnFlush: vi.fn(),
+    });
+
+    adapter.beforeAgentRun(
+      { prompt: "Deploy", messages: [] },
+      { runId: "run-err", sessionId: "session-1" },
+    );
+    await adapter.agentEnd(
+      {
+        runId: "run-err",
+        success: false,
+        error: "Provider rejected Bearer secret-token",
+        messages: [],
+      },
+      { runId: "run-err", sessionId: "session-1" },
+    );
+
+    const pendingFiles = await readdir(join(dataDir, "pending"));
+    expect(pendingFiles).toHaveLength(1);
+    const pending = JSON.parse(
+      await readFile(join(dataDir, "pending", pendingFiles[0]), "utf8"),
+    ) as { turn: { response: string; error?: string } };
+    expect(pending.turn.response).toBe("");
+    expect(pending.turn.error).toBe("Provider rejected Bearer [REDACTED]");
+  });
 });

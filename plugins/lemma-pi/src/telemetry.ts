@@ -10,8 +10,10 @@ import type {
 
 import {
   Lemma,
+  normalizeMessages,
   TraceContext,
   type LemmaClientOptions,
+  type NormalizeMessagesOptions,
   type SpanOptions as LemmaSpanOptions,
 } from "@uselemma/tracing";
 
@@ -122,6 +124,40 @@ function usage(attributes: Record<string, unknown>) {
   };
 }
 
+function spanDurationMs(node: TelemetryNode): number | undefined {
+  if (!node.endedAt) return undefined;
+  return Math.max(0, node.endedAt.getTime() - node.startedAt.getTime());
+}
+
+const PROMOTED_TELEMETRY_KEYS = new Set([
+  "pi.ai.input_messages",
+  "pi.ai.messages",
+  "pi.ai.output_messages",
+  "pi.ai.prompt",
+  "pi.ai.input",
+  "pi.ai.output",
+  "pi.ai.response.text",
+  "pi.tool.input",
+  "pi.tool.arguments",
+  "pi.tool.args",
+  "pi.tool.output",
+  "pi.tool.result",
+  "pi.input",
+  "pi.output",
+]);
+
+function filteredSpanAttributes(
+  attributes: Record<string, unknown>,
+): Record<string, unknown> {
+  const result: Record<string, unknown> = { ...HARNESS_ATTRIBUTES };
+  for (const [key, value] of Object.entries(attributes)) {
+    if (!PROMOTED_TELEMETRY_KEYS.has(key)) {
+      result[key] = value;
+    }
+  }
+  return result;
+}
+
 function commonSpanOptions(
   node: TelemetryNode,
   parentId: string | undefined,
@@ -130,49 +166,178 @@ function commonSpanOptions(
     id: node.id,
     parentId,
     name: node.name,
-    input: node.attributes,
-    output: node.status.status === "ok" ? node.attributes : undefined,
     error: errorMessage(node.status),
     status: node.status.status === "error" ? "ERROR" : "OK",
     startedAt: node.startedAt,
     endedAt: node.endedAt ?? null,
-    attributes: { ...HARNESS_ATTRIBUTES, ...node.attributes },
+    durationMs: spanDurationMs(node),
+    attributes: filteredSpanAttributes(node.attributes),
     metadata: metadata(node),
   };
+}
+
+function parseJsonArray(value: unknown): unknown[] | undefined {
+  if (Array.isArray(value)) return value.length > 0 ? value : undefined;
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (!trimmed.startsWith("[")) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return Array.isArray(parsed) && parsed.length > 0 ? parsed : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function generationInputMessages(
+  attributes: Record<string, unknown>,
+): unknown[] | undefined {
+  const messages = parseJsonArray(
+    attributes["pi.ai.input_messages"] ?? attributes["pi.ai.messages"],
+  );
+  if (messages) return messages;
+  const prompt = optionalString(attributes, "pi.ai.prompt");
+  if (prompt) return [{ role: "user", content: prompt }];
+  return undefined;
+}
+
+function generationOutputMessages(
+  attributes: Record<string, unknown>,
+): unknown[] | undefined {
+  const messages = parseJsonArray(attributes["pi.ai.output_messages"]);
+  if (messages) return messages;
+  const text =
+    optionalString(attributes, "pi.ai.response.text") ??
+    optionalString(attributes, "pi.ai.output");
+  if (text) return [{ role: "assistant", content: text }];
+  return undefined;
+}
+
+function collectToolContext(root: TelemetryNode): NormalizeMessagesOptions {
+  const failedToolCallIds = new Set<string>();
+  const toolNamesByCallId = new Map<string, string>();
+  const visit = (node: TelemetryNode) => {
+    if (node.name === "pi.harness.tool") {
+      const toolCallId =
+        optionalString(node.attributes, "pi.tool.call_id") ??
+        optionalString(node.attributes, "pi.tool.callId");
+      if (toolCallId) {
+        const toolName = optionalString(node.attributes, "pi.tool.name");
+        if (toolName) toolNamesByCallId.set(toolCallId, toolName);
+        if (node.status.status === "error") {
+          failedToolCallIds.add(toolCallId);
+        }
+      }
+    }
+    for (const child of node.children) visit(child);
+  };
+  visit(root);
+  return { failedToolCallIds, toolNamesByCallId };
 }
 
 function recordNode(
   trace: TraceContext,
   node: TelemetryNode,
   parentId: string | undefined,
+  messageOptions: NormalizeMessagesOptions,
 ): void {
   const options = commonSpanOptions(node, parentId);
+  const isError = node.status.status === "error";
   if (node.name === "pi.ai.request") {
+    const rawInputMessages = generationInputMessages(node.attributes);
+    const rawOutputMessages = isError
+      ? undefined
+      : generationOutputMessages(node.attributes);
+    const llmInputMessages = rawInputMessages
+      ? normalizeMessages(rawInputMessages, messageOptions)
+      : undefined;
+    const llmOutputMessages = rawOutputMessages
+      ? normalizeMessages(rawOutputMessages, {
+          ...messageOptions,
+          defaultRole: "assistant",
+        })
+      : undefined;
+    const finishReason =
+      optionalString(node.attributes, "pi.ai.response.finish_reason") ??
+      optionalString(node.attributes, "pi.ai.finish_reason") ??
+      optionalString(node.attributes, "pi.ai.stop_reason");
+    const timeToFirstTokenMs =
+      optionalNumber(node.attributes, "pi.ai.time_to_first_token_ms") ??
+      optionalNumber(node.attributes, "pi.ai.ttft_ms");
     trace.recordGeneration({
       ...options,
       name: "pi model request",
       model:
         optionalString(node.attributes, "pi.ai.response.model") ??
         optionalString(node.attributes, "pi.ai.model"),
-      llmProvider: optionalString(node.attributes, "pi.ai.provider"),
+      provider: optionalString(node.attributes, "pi.ai.provider"),
       usage: usage(node.attributes),
+      ...(finishReason ? { finishReason } : {}),
+      ...(timeToFirstTokenMs !== undefined ? { timeToFirstTokenMs } : {}),
+      ...(llmInputMessages && llmInputMessages.length > 0
+        ? { llmInputMessages }
+        : node.attributes["pi.ai.input"] !== undefined
+          ? { input: node.attributes["pi.ai.input"] }
+          : {}),
+      ...(llmOutputMessages && llmOutputMessages.length > 0
+        ? { llmOutputMessages }
+        : !isError && node.attributes["pi.ai.output"] !== undefined
+          ? { output: node.attributes["pi.ai.output"] }
+          : {}),
     });
   } else if (node.name === "pi.harness.tool") {
     const toolName = optionalString(node.attributes, "pi.tool.name") ?? "tool";
-    trace.recordTool({ ...options, name: toolName, toolName });
+    const toolCallId =
+      optionalString(node.attributes, "pi.tool.call_id") ??
+      optionalString(node.attributes, "pi.tool.callId");
+    const input =
+      node.attributes["pi.tool.input"] ??
+      node.attributes["pi.tool.arguments"] ??
+      node.attributes["pi.tool.args"];
+    const output = isError
+      ? undefined
+      : (node.attributes["pi.tool.output"] ??
+        node.attributes["pi.tool.result"]);
+    trace.recordTool({
+      ...options,
+      name: toolName,
+      toolName,
+      toolCallId,
+      ...(input !== undefined ? { input } : {}),
+      ...(output !== undefined ? { output } : {}),
+    });
   } else {
-    trace.recordSpan(options);
+    const input = node.attributes["pi.input"];
+    const output = isError ? undefined : node.attributes["pi.output"];
+    trace.recordSpan({
+      ...options,
+      ...(input !== undefined ? { input } : {}),
+      ...(output !== undefined ? { output } : {}),
+    });
   }
-  for (const child of node.children) recordNode(trace, child, node.id);
+  for (const child of node.children) {
+    recordNode(trace, child, node.id, messageOptions);
+  }
 }
 
 function traceForRoot(root: TelemetryNode): TraceContext {
   const sessionId = optionalString(root.attributes, "pi.session.id");
   const operationId = optionalString(root.attributes, "pi.operation.id");
+  const isError = root.status.status === "error";
+  const rootInput =
+    root.attributes["pi.prompt"] ??
+    root.attributes["pi.input"] ??
+    (operationId ? { operationId } : undefined);
+  const rootOutput = isError
+    ? undefined
+    : (root.attributes["pi.response"] ?? root.attributes["pi.output"]);
+  const messageOptions = collectToolContext(root);
   const trace = new TraceContext({
     name: "pi coding agent",
-    input: operationId ? { operationId } : root.attributes,
-    output: root.attributes,
+    ...(rootInput !== undefined ? { input: rootInput } : {}),
+    ...(rootOutput !== undefined ? { output: rootOutput } : {}),
+    status: isError ? "ERROR" : "OK",
+    error: errorMessage(root.status),
     threadId: sessionId,
     metadata: {
       ...HARNESS_ATTRIBUTES,
@@ -182,11 +347,12 @@ function traceForRoot(root: TelemetryNode): TraceContext {
     },
   });
   if (root.name === "pi.harness.run") {
-    for (const child of root.children) recordNode(trace, child, undefined);
+    for (const child of root.children) {
+      recordNode(trace, child, undefined, messageOptions);
+    }
   } else {
-    recordNode(trace, root, undefined);
+    recordNode(trace, root, undefined, messageOptions);
   }
-  if (root.status.status === "error") trace.fail(errorMessage(root.status));
   return trace;
 }
 

@@ -47,6 +47,32 @@ def _now() -> str:
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
 
+def _parse_iso(value: Any) -> Optional[datetime]:
+    if not isinstance(value, str) or not value:
+        return None
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed
+    except Exception:
+        return None
+
+
+def _note_generation_start(turn: Dict[str, Any], timestamp: str) -> None:
+    existing = _parse_iso(turn.get("generationStartedAt"))
+    candidate = _parse_iso(timestamp)
+    if existing is None or (candidate is not None and candidate < existing):
+        turn["generationStartedAt"] = timestamp
+
+
+def _note_generation_end(turn: Dict[str, Any], timestamp: str) -> None:
+    existing = _parse_iso(turn.get("generationEndedAt"))
+    candidate = _parse_iso(timestamp)
+    if existing is None or (candidate is not None and candidate > existing):
+        turn["generationEndedAt"] = timestamp
+
+
 def _text(value: Any) -> str:
     if isinstance(value, str):
         return value
@@ -308,13 +334,14 @@ def on_pre_api_request(
             return
         turn["model"] = model or turn.get("model")
         turn["provider"] = provider or turn.get("provider")
-        turn["generationStartedAt"] = (
+        call_started = (
             datetime.fromtimestamp(float(started_at), timezone.utc)
             .isoformat()
             .replace("+00:00", "Z")
             if isinstance(started_at, (int, float))
             else _now()
         )
+        _note_generation_start(turn, call_started)
 
 
 def on_post_api_request(
@@ -342,7 +369,7 @@ def on_post_api_request(
         served_model = response_model if isinstance(response_model, str) else model
         turn["model"] = served_model or turn.get("model")
         turn["provider"] = provider or turn.get("provider")
-        turn["generationEndedAt"] = _now()
+        _note_generation_end(turn, _now())
 
 
 def on_api_request_error(
@@ -352,6 +379,8 @@ def on_api_request_error(
     turn_id: str = "",
     retryable: Any = None,
     error_type: str = "",
+    error_message: Any = None,
+    error: Any = None,
     **_: Any,
 ) -> None:
     if retryable is not False:
@@ -359,8 +388,16 @@ def on_api_request_error(
     key = _turn_key(session_id, turn_id, task_id)
     with _LOCK:
         turn = _TURNS.get(key)
-        if turn is not None and not turn.get("response"):
-            turn["response"] = f"Hermes model request failed: {error_type or 'api_request_error'}"
+        if turn is None:
+            return
+        if turn.get("generationStartedAt"):
+            _note_generation_end(turn, _now())
+        detail = str(error_message or error or "").strip()
+        if not turn.get("error"):
+            turn["error"] = (
+                detail
+                or f"Hermes model request failed: {error_type or 'api_request_error'}"
+            )
 
 
 def on_pre_tool_call(
@@ -461,11 +498,15 @@ def on_session_end(
             "hermes.platform": platform,
         }
     )
-    if not turn.get("response"):
-        if failed:
-            turn["response"] = "Hermes turn failed"
-        elif interrupted:
-            turn["response"] = "Hermes turn interrupted"
+    if failed:
+        if not turn.get("error"):
+            turn["error"] = (
+                f"Hermes turn failed: {turn_exit_reason}"
+                if turn_exit_reason
+                else "Hermes turn failed"
+            )
+    elif not turn.get("response") and interrupted:
+        turn["response"] = "Hermes turn interrupted"
     if _write_pending(turn) is not None:
         _spawn_flush()
 

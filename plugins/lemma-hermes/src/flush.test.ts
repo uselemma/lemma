@@ -3,6 +3,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  assertValidV1TraceBehavior,
+  assertValidV1TracePayload,
+} from "../../../test-support/trace-contract-validator.js";
 
 import {
   readSessionStartNotice,
@@ -91,27 +95,60 @@ describe("Hermes turn mapping", () => {
     });
 
     const trace = codingAgentTurnTrace(turn);
-    expect(
-      trace.context.toPayload(
-        "10000000-0000-0000-0000-000000000001",
-        new Date(trace.startedAt),
-        new Date(trace.endedAt),
-      ),
-    ).toMatchObject({
+    const payload = trace.context.toPayload(
+      "10000000-0000-0000-0000-000000000001",
+      new Date(trace.startedAt),
+      new Date(trace.endedAt),
+    );
+    assertValidV1TracePayload(payload, "lemma-hermes");
+    assertValidV1TraceBehavior(payload, "lemma-hermes");
+    expect(payload).toMatchObject({
       project_id: "10000000-0000-0000-0000-000000000001",
       trace: {
         input: "Fix the test",
         output: "The test now passes.",
         thread_id: "session-1",
         spans: [
-          expect.objectContaining({ type: "tool", tool_name: "terminal" }),
           expect.objectContaining({
             type: "generation",
             model: "claude-sonnet-4-6",
           }),
+          expect.objectContaining({
+            type: "tool",
+            tool_name: "terminal",
+            tool_call_id: "tool-1",
+          }),
         ],
       },
     });
+  });
+
+  it("maps a failed native turn with status ERROR and omitted output", () => {
+    const failed = pendingTurn().turn;
+    failed.response = "";
+    failed.error = "Upstream API 500";
+    failed.metadata = { "hermes.failed": true };
+
+    const turn = mapHermesTurn(failed);
+    const trace = codingAgentTurnTrace(turn);
+    const payload = trace.context.toPayload(
+      "10000000-0000-0000-0000-000000000001",
+      new Date(trace.startedAt),
+      new Date(trace.endedAt),
+    );
+    assertValidV1TracePayload(payload, "lemma-hermes failed");
+    assertValidV1TraceBehavior(payload, "lemma-hermes failed");
+    expect(payload.trace).toMatchObject({
+      status: "ERROR",
+      error: "Upstream API 500",
+    });
+    expect(payload.trace).not.toHaveProperty("output");
+    expect(payload.trace.spans[0]).toMatchObject({
+      type: "generation",
+      status: "ERROR",
+      error: "Upstream API 500",
+    });
+    expect(payload.trace.spans[0]).not.toHaveProperty("llm_output_messages");
   });
 
   it("serializes concurrent pending delivery flushes", async () => {

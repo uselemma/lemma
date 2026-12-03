@@ -58,13 +58,18 @@ describe("openAIAgents prompt snapshot", () => {
 
     const span = jsonBody(fetchMock.mock.calls[0]).trace.spans[0];
     const spanData = JSON.parse(span.attributes["openai.agents.span_data"]);
-    expect(span.input).toEqual([{ role: "user", content: prompt }]);
-    expect(span.output).toBe(reply);
-    expect(span.attributes["llm.model_name"]).toBe("gpt-4.1");
-    expect(span.attributes["llm.input_messages.1.message.content"]).toBe(
-      prompt,
-    );
-    expect(JSON.parse(span.attributes["llm.tools"])).toEqual(tools);
+    expect(span.input).toBeUndefined();
+    expect(span.output).toBeUndefined();
+    expect(span.model).toBe("gpt-4.1");
+    expect(span.provider).toBe("openai");
+    expect(span.llm_input_messages).toEqual([
+      { role: "system", content: instructions },
+      { role: "user", content: prompt },
+    ]);
+    expect(span.llm_output_messages).toEqual([
+      { role: "assistant", content: reply },
+    ]);
+    expect(span.tools).toEqual([{ name: "lookup_order" }]);
     expect(span.usage).toMatchObject({
       input_tokens: 12,
       output_tokens: 4,
@@ -116,8 +121,12 @@ describe("openAIAgents prompt snapshot", () => {
 
     const span = jsonBody(fetchMock.mock.calls[0]).trace.spans[0];
     const spanData = JSON.parse(span.attributes["openai.agents.span_data"]);
-    expect(span.input).toEqual([{ role: "user", content: prompt }]);
-    expect(span.output).toBe(reply);
+    expect(span.input).toBeUndefined();
+    expect(span.output).toBeUndefined();
+    expect(span.llm_input_messages).toEqual([{ role: "user", content: prompt }]);
+    expect(span.llm_output_messages).toEqual([
+      { role: "assistant", content: reply },
+    ]);
     expect(spanData.input).toBeUndefined();
     expect(spanData.output).toBeUndefined();
     expect(spanData.response.model).toBe("gpt-4.1");

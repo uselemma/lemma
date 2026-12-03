@@ -434,7 +434,7 @@ describe("langGraph through real LangGraph", () => {
     expect(generation).toMatchObject({
       status: "ERROR",
       error: "lookup failed",
-      input: [{ role: "user", content: "hi" }],
+      llm_input_messages: [{ role: "user", content: "hi" }],
     });
     expect(generation.ended_at).toEqual(expect.any(String));
     expect(generation).not.toHaveProperty("output");

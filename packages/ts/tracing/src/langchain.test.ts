@@ -86,18 +86,18 @@ describe("langChain", () => {
       {
         name: "ChatOpenAI",
         type: "generation",
-        input: ["where is my order?"],
-        output: "I should search docs.",
         model: "gpt-4o",
-        attributes: {
-          "llm.provider": "openai",
-        },
+        provider: "openai",
+        llm_input_messages: [{ role: "user", content: "where is my order?" }],
+        llm_output_messages: [
+          { role: "assistant", content: "I should search docs." },
+        ],
       },
       {
         name: "VectorStoreRetriever",
-        type: "span",
+        type: "retrieval",
         input: "order",
-        output: [{ pageContent: "Shipping docs" }],
+        retrieval_documents: [{ content: "Shipping docs" }],
       },
       {
         name: "search_docs",
@@ -167,16 +167,18 @@ describe("langChain", () => {
     expect(body.trace.spans[0]).toMatchObject({
       type: "generation",
       model: "gpt-4o-mini",
-      attributes: { "llm.provider": "openai" },
-      input: [
+      provider: "openai",
+      llm_input_messages: [
         { role: "system", content: "Be brief." },
         { role: "user", content: "hello" },
       ],
-      output: {
-        role: "assistant",
-        content: "hi there",
-        tool_calls: [{ id: "call_1", name: "noop", args: {} }],
-      },
+      llm_output_messages: [
+        {
+          role: "assistant",
+          content: "hi there",
+          tool_calls: [{ id: "call_1", name: "noop", arguments: "{}" }],
+        },
+      ],
     });
   });
 
@@ -211,14 +213,9 @@ describe("langChain", () => {
     expect(body.trace.spans[0]).toMatchObject({
       type: "generation",
       model: "gpt-4o",
+      provider: "openai",
       usage: { input_tokens: 12, output_tokens: 3 },
       attributes: {
-        "llm.provider": "openai",
-        "gen_ai.system": "openai",
-        "gen_ai.usage.input_tokens": 12,
-        "gen_ai.usage.output_tokens": 3,
-        "llm.token_count.prompt": 12,
-        "llm.token_count.completion": 3,
         "lemma.sdk.language": "typescript",
         "lemma.sdk.integration": "langchain",
       },
@@ -261,15 +258,11 @@ describe("langChain", () => {
     await h.flush();
     const body = jsonBody(fetchMock.mock.calls[0]);
     expect(body.trace.spans[0]).toMatchObject({
+      provider: "anthropic",
       usage: {
         input_tokens: 0,
         output_tokens: 0,
         cache_read_input_tokens: 0,
-      },
-      attributes: {
-        "llm.provider": "anthropic",
-        "gen_ai.usage.input_tokens": 0,
-        "gen_ai.usage.output_tokens": 0,
       },
     });
   });
@@ -336,11 +329,6 @@ describe("langChain", () => {
     expect(body.trace.spans[0]).toMatchObject({
       type: "generation",
       model: "gpt-4o-mini",
-      attributes: {
-        "llm.model_name": "gpt-4o-mini",
-        "gen_ai.request.model": "gpt-4o-mini",
-        "ai.model.id": "gpt-4o-mini",
-      },
     });
   });
 
@@ -380,10 +368,7 @@ describe("langChain", () => {
     );
     expect(span).toMatchObject({
       model: "sonar-pro",
-      attributes: {
-        "llm.model_name": "sonar-pro",
-        "llm.provider": "perplexity",
-      },
+      provider: "perplexity",
     });
   });
 
@@ -405,7 +390,7 @@ describe("langChain", () => {
     await h.flush();
     expect(jsonBody(fetchMock.mock.calls[0]).trace.spans[0]).toMatchObject({
       model: "custom-7b",
-      attributes: { "llm.provider": "acme" },
+      provider: "acme",
     });
   });
 
@@ -430,7 +415,7 @@ describe("langChain", () => {
     await h.flush();
     expect(jsonBody(fetchMock.mock.calls[0]).trace.spans[0]).toMatchObject({
       model: "gpt-4o",
-      attributes: { "llm.provider": "openai" },
+      provider: "openai",
     });
   });
 
@@ -502,7 +487,9 @@ describe("langChain", () => {
     await h.flush();
     expect(fetchMock).toHaveBeenCalledTimes(3);
     const traces = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
-    const byName = Object.fromEntries(traces.map((t: { name: string }) => [t.name, t]));
+    const byName = Object.fromEntries(
+      traces.map((t: { name: string; spans?: unknown[] }) => [t.name, t]),
+    );
     expect(byName.a).toMatchObject({ input: "one", output: "out-a" });
     expect(byName.b).toMatchObject({ input: "two", output: "out-b" });
     expect(byName.a.spans ?? []).toHaveLength(0);
@@ -679,8 +666,8 @@ describe("langChain", () => {
     expect(body.trace.spans[0]).toMatchObject({
       type: "generation",
       model: "gpt-4o",
-      input: ["secret"],
-      output: "secret-out",
+      llm_input_messages: [{ role: "user", content: "secret" }],
+      llm_output_messages: [{ role: "assistant", content: "secret-out" }],
     });
     expect(body.trace.spans[1]).toMatchObject({
       type: "tool",
@@ -756,23 +743,31 @@ describe("langChain", () => {
 
     const body = jsonBody(fetchMock.mock.calls[0]);
     expect(body.trace.spans[0]).toMatchObject({
-      attributes: { "llm.provider": "anthropic" },
+      provider: "anthropic",
       model: "claude-3",
-      input: [
+      llm_input_messages: [
         { role: "system", content: "sys" },
         { role: "user", content: "ask" },
         {
           role: "assistant",
           content: "prior",
-          tool_calls: [{ id: "c0", name: "x", args: {} }],
+          tool_calls: [{ id: "c0", name: "x", arguments: "{}" }],
         },
-        { role: "tool", content: "tool-result", tool_call_id: "c0" },
+        {
+          role: "tool",
+          tool_call_id: "c0",
+          name: "x",
+          content: "tool-result",
+          is_error: false,
+        },
       ],
-      output: {
-        role: "assistant",
-        content: "done",
-        tool_calls: [{ id: "c1", name: "search", args: { q: "1" } }],
-      },
+      llm_output_messages: [
+        {
+          role: "assistant",
+          content: "done",
+          tool_calls: [{ id: "c1", name: "search", arguments: '{"q":"1"}' }],
+        },
+      ],
     });
   });
 
@@ -1197,7 +1192,7 @@ describe("langGraph", () => {
     expect(body.trace.spans[2]).toMatchObject({
       type: "generation",
       parent_id: body.trace.spans[1].id,
-      attributes: { "llm.provider": "openai" },
+      provider: "openai",
     });
   });
 

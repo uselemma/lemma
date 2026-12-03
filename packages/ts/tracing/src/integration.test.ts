@@ -264,7 +264,7 @@ describe("HTTP tracing integration", () => {
       name: "ChatOpenAI",
       type: "generation",
       model: "gpt-4o",
-      output: "hello",
+      llm_output_messages: [{ role: "assistant", content: "hello" }],
     });
   });
 });

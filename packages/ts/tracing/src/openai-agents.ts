@@ -1,5 +1,6 @@
 import {
   Lemma,
+  type LemmaClientOptions,
   type SpanHandle,
   startBackgroundTrace,
   type TraceHandle,
@@ -17,6 +18,12 @@ import {
   propagateGenerationIo,
   type SpanRecord,
 } from "./openai-agents-containers";
+import {
+  consumeMatchingToolCallId,
+  directToolCallId,
+  extractPendingToolCalls,
+  type PendingToolCall,
+} from "./openai-agents-tool-calls";
 import { pickModelIdentity } from "./model";
 import { textFromGenerationOutput } from "./reply-text";
 import { stringifyTraceJson } from "./serialize";
@@ -74,13 +81,21 @@ export type OpenAIAgentsTracingProcessor = {
   forceFlush: () => Promise<void>;
 };
 
-export type OpenAIAgentsIntegrationOptions = {
+export type OpenAIAgentsIntegrationOptions = Pick<
+  LemmaClientOptions,
+  | "apiKey"
+  | "projectId"
+  | "baseUrl"
+  | "fetch"
+  | "release"
+  | "environment"
+  | "tags"
+  | "gzip"
+  | "beforeSend"
+  | "maxPayloadBytes"
+  | "deduplicateSpanInputs"
+> & {
   lemma?: Lemma;
-  apiKey?: string;
-  projectId?: string;
-  baseUrl?: string;
-  fetch?: typeof fetch;
-  release?: string;
   metadata?: Record<string, unknown>;
   /** Key looked up on trace/span metadata for threadId. Default: `threadId`. */
   threadIdKey?: string;
@@ -97,6 +112,10 @@ type StoredTrace = {
   rootError?: string;
   earliestStart?: Date;
   latestEnd?: Date;
+  pendingToolCalls: PendingToolCall[];
+  generationSeq: number;
+  failedToolCallIds: Set<string>;
+  toolNamesByCallId: Map<string, string>;
 };
 
 function parseMaybeJson(value: unknown): unknown {
@@ -212,6 +231,128 @@ function isGenerationType(type: string) {
   return type === "generation" || type === "response";
 }
 
+function asPlainRecord(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  return value as Record<string, unknown>;
+}
+
+const PROVIDER_ALIASES: Record<string, string> = {
+  azure_openai: "azure",
+  "azure-openai": "azure",
+  google_genai: "google",
+  "google-genai": "google",
+  google_vertexai: "google",
+  vertex_ai: "google",
+  "vertex-ai": "google",
+  vertexai: "google",
+  gemini: "google",
+  amazon_bedrock: "bedrock",
+  "amazon-bedrock": "bedrock",
+  mistralai: "mistral",
+  together_ai: "together",
+  "together-ai": "together",
+  fireworks_ai: "fireworks",
+  "fireworks-ai": "fireworks",
+  huggingface_hub: "huggingface",
+};
+
+const KNOWN_PREFIX_PROVIDERS = new Set([
+  "openai",
+  "anthropic",
+  "google",
+  "azure",
+  "bedrock",
+  "cohere",
+  "mistral",
+  "groq",
+  "fireworks",
+  "together",
+  "ollama",
+  "huggingface",
+  "deepseek",
+  "xai",
+  "perplexity",
+  "openrouter",
+  ...Object.keys(PROVIDER_ALIASES),
+]);
+
+const MODEL_PROVIDER_PATTERNS: Array<[RegExp, string]> = [
+  [/^claude(?:[-_.]|$)/i, "anthropic"],
+  [/^gemini(?:[-_.]|$)/i, "google"],
+  [/^(?:mistral|mixtral|codestral|pixtral|ministral)(?:[-_.]|$)/i, "mistral"],
+  [/^(?:command-r|embed-english|embed-multilingual|rerank-)/i, "cohere"],
+  [/^deepseek(?:[-_.]|$)/i, "deepseek"],
+  [/^grok(?:[-_.]|$)/i, "xai"],
+  [/^(?:gpt-|o[134](?:[-_.]|$)|chatgpt-|text-embedding-|dall-e|whisper|tts-)/i, "openai"],
+];
+
+function canonicalProviderName(raw: string): string | undefined {
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized) return undefined;
+  return PROVIDER_ALIASES[normalized] ?? normalized;
+}
+
+function providerFromModelName(model: string | undefined): string | undefined {
+  if (!model) return undefined;
+  const trimmed = model.trim();
+  if (!trimmed) return undefined;
+
+  // Handle litellm/<provider>/<model> or <provider>/<model> prefixes.
+  const segments = trimmed.split("/").filter(Boolean);
+  if (segments.length >= 2) {
+    let first = segments[0]!.toLowerCase();
+    if (first === "litellm" && segments.length >= 3) {
+      first = segments[1]!.toLowerCase();
+    }
+    if (KNOWN_PREFIX_PROVIDERS.has(first)) {
+      return canonicalProviderName(first);
+    }
+    // Check the trailing model name inside e.g. litellm/claude-3-7-sonnet.
+    const leaf = segments[segments.length - 1]!;
+    for (const [pattern, provider] of MODEL_PROVIDER_PATTERNS) {
+      if (pattern.test(leaf)) return provider;
+    }
+  }
+
+  // Handle Bedrock-style dot prefixes like anthropic.claude-3-5-sonnet-...
+  const dotIdx = trimmed.indexOf(".");
+  if (dotIdx > 0) {
+    const prefix = trimmed.slice(0, dotIdx).toLowerCase();
+    if (prefix === "anthropic" || prefix === "amazon" || prefix === "cohere" || prefix === "mistral" || prefix === "meta") {
+      return prefix === "amazon" ? "bedrock" : prefix;
+    }
+  }
+
+  for (const [pattern, provider] of MODEL_PROVIDER_PATTERNS) {
+    if (pattern.test(trimmed)) return provider;
+  }
+  return undefined;
+}
+
+function inferOpenAIAgentsProvider(
+  data: OpenAIAgentsSpanData,
+  response?: Record<string, unknown>,
+  model?: string,
+): string {
+  const explicit = lookupString(
+    [
+      data,
+      asPlainRecord(data["model_config"]),
+      response,
+      asPlainRecord(response?.metadata),
+    ],
+    ["provider", "llm_provider", "llmProvider", "provider_name", "providerName"],
+  );
+  if (explicit) {
+    const canonical = canonicalProviderName(explicit);
+    if (canonical) return canonical;
+  }
+  const resolvedModel = model ?? pickModelIdentity(data) ?? pickModelIdentity(response);
+  return providerFromModelName(resolvedModel) ?? "openai";
+}
+
 function isTerminalFailureType(type: string) {
   return (
     type === "agent" ||
@@ -232,6 +373,12 @@ export function openAIAgents(
       baseUrl: options.baseUrl,
       fetch: options.fetch,
       release: options.release,
+      environment: options.environment,
+      tags: options.tags,
+      gzip: options.gzip,
+      beforeSend: options.beforeSend,
+      maxPayloadBytes: options.maxPayloadBytes,
+      deduplicateSpanInputs: options.deduplicateSpanInputs,
     });
   const traces = new Map<string, StoredTrace>();
   const spans = new Map<string, SpanRecord>();
@@ -311,6 +458,51 @@ export function openAIAgents(
     stored.rootError = error;
   }
 
+  /**
+   * Walk ancestors above `parentId` within the same agent/function scope so a
+   * custom wrapper span around a tool call still finds its enclosing generation,
+   * without crossing agent or function boundaries into another branch.
+   */
+  function ancestorSpanIds(parentId: string | null | undefined): string[] {
+    const ancestors: string[] = [];
+    const seen = new Set<string>();
+    const parentRecord = parentId
+      ? (endedSpans.get(parentId) ?? spans.get(parentId))
+      : undefined;
+    if (!parentRecord) return ancestors;
+    if (parentRecord.type === "agent" || parentRecord.type === "function") {
+      return ancestors;
+    }
+    if (parentId) seen.add(parentId);
+    let current = parentRecord.parentId ?? null;
+    while (current && !seen.has(current)) {
+      seen.add(current);
+      ancestors.push(current);
+      const record = endedSpans.get(current) ?? spans.get(current);
+      if (!record || record.type === "agent" || record.type === "function") {
+        break;
+      }
+      current = record.parentId ?? null;
+    }
+    return ancestors;
+  }
+
+  function resolveFunctionToolCallId(
+    storedTrace: StoredTrace,
+    span: OpenAIAgentsSpan,
+    rawInput: unknown,
+    startToolCallId?: string,
+  ): string | undefined {
+    const data = span.spanData;
+    return consumeMatchingToolCallId(storedTrace.pendingToolCalls, {
+      toolName: typeof data["name"] === "string" ? data["name"] : undefined,
+      rawInput,
+      parentId: span.parentId,
+      ancestorIds: ancestorSpanIds(span.parentId),
+      directCallId: directToolCallId(data) ?? startToolCallId,
+    });
+  }
+
   function ensureTrace(trace: OpenAIAgentsTrace): StoredTrace {
     const existing = traces.get(trace.traceId);
     if (existing) {
@@ -333,22 +525,33 @@ export function openAIAgents(
       handle,
       ended: false,
       openedAt: new Date(),
+      pendingToolCalls: [],
+      generationSeq: 0,
+      failedToolCallIds: new Set(),
+      toolNamesByCallId: new Map(),
     };
     traces.set(trace.traceId, stored);
     return stored;
   }
 
-  function blankRecord(span: OpenAIAgentsSpan, handle: SpanHandle): SpanRecord {
+  function blankRecord(
+    span: OpenAIAgentsSpan,
+    handle: SpanHandle,
+    toolCallId?: string,
+  ): SpanRecord {
     return {
       handle,
       traceId: span.traceId,
       type: span.spanData.type,
       parentId: span.parentId,
+      toolCallId,
       ownOutput: false,
     };
   }
 
-  function startSpan(span: OpenAIAgentsSpan): SpanHandle | undefined {
+  function startSpan(
+    span: OpenAIAgentsSpan,
+  ): { handle: SpanHandle; toolCallId?: string } | undefined {
     const trace = traces.get(span.traceId);
     if (!trace) return undefined;
 
@@ -362,9 +565,16 @@ export function openAIAgents(
     const spanStartedAt = startedAt(span);
     noteBounds(trace, spanStartedAt, undefined);
 
+    const parentId =
+      span.parentId &&
+      span.parentId !== span.spanId &&
+      (spans.has(span.parentId) || endedSpans.has(span.parentId))
+        ? span.parentId
+        : null;
+
     const base = {
       id: span.spanId,
-      parentId: span.parentId ?? null,
+      parentId,
       name: spanName(data),
       input,
       metadata: options.metadata,
@@ -373,29 +583,53 @@ export function openAIAgents(
     };
 
     if (isGenerationType(data.type)) {
-      return trace.handle.startGeneration({
+      const model = pickModelIdentity(data);
+      const handle = trace.handle.startGeneration({
         ...base,
-        model: pickModelIdentity(data),
-        llmProvider: "openai",
+        model,
+        provider: inferOpenAIAgentsProvider(data, undefined, model),
       });
+      return { handle };
     }
 
     if (data.type === "function") {
-      return trace.handle.startTool({
+      const toolName =
+        typeof data["name"] === "string" ? data["name"] : undefined;
+      // Only record a direct tool_call_id at start time; pending response slots
+      // are consumed once on span end after Agents SDK populates spanData.input.
+      const toolCallId = directToolCallId(data);
+      if (toolCallId && toolName) {
+        trace.toolNamesByCallId.set(toolCallId, toolName);
+      }
+      const handle = trace.handle.startTool({
         ...base,
-        toolName: typeof data["name"] === "string" ? data["name"] : undefined,
+        toolName,
+        toolCallId,
       });
+      return { handle, toolCallId };
     }
 
-    return trace.handle.startSpan(base);
+    if (data.type === "guardrail") {
+      const handle = trace.handle.startGuardrail({
+        ...base,
+        ...(typeof data["triggered"] === "boolean"
+          ? { guardrailTriggered: data["triggered"] }
+          : {}),
+      });
+      return { handle };
+    }
+
+    return { handle: trace.handle.startSpan(base) };
   }
 
   function endSpan(span: OpenAIAgentsSpan) {
     const storedTrace = traces.get(span.traceId);
     const existing = spans.get(span.spanId);
-    const handle = existing?.handle ?? startSpan(span);
+    const started = existing ? undefined : startSpan(span);
+    const handle = existing?.handle ?? started?.handle;
     if (!handle || !storedTrace) return;
-    const record = existing ?? blankRecord(span, handle);
+    const record =
+      existing ?? blankRecord(span, handle, started?.toolCallId);
     spans.delete(span.spanId);
 
     applyIdentity(storedTrace, undefined, span.traceMetadata);
@@ -406,8 +640,30 @@ export function openAIAgents(
     }
 
     const snapshot = isGenerationType(data.type)
-      ? generationSnapshot(data, input)
+      ? generationSnapshot(data, input, {
+          failedToolCallIds: storedTrace.failedToolCallIds,
+          toolNamesByCallId: storedTrace.toolNamesByCallId,
+        })
       : undefined;
+
+    if (isGenerationType(data.type) && snapshot?.rawOutputItems) {
+      storedTrace.generationSeq += 1;
+      const extracted = extractPendingToolCalls(
+        snapshot.rawOutputItems,
+        span.spanId,
+        span.parentId,
+        storedTrace.generationSeq,
+      );
+      for (const call of extracted) {
+        if (call.callId && call.name) {
+          storedTrace.toolNamesByCallId.set(call.callId, call.name);
+        }
+      }
+      if (extracted.length > 0) {
+        storedTrace.pendingToolCalls.push(...extracted);
+      }
+    }
+
     // Parse outputs for soft-error detection even when payloads are not recorded.
     let rawOutput: unknown;
     if (data.type === "generation") {
@@ -456,22 +712,71 @@ export function openAIAgents(
       }
     }
 
+    let resolvedToolCallId: string | undefined;
+    if (data.type === "function") {
+      resolvedToolCallId = resolveFunctionToolCallId(
+        storedTrace,
+        span,
+        data["input"] ?? data["_input"],
+        record.toolCallId,
+      );
+      record.toolCallId = resolvedToolCallId;
+      const toolName =
+        typeof data["name"] === "string" ? data["name"] : undefined;
+      if (resolvedToolCallId) {
+        if (toolName) {
+          storedTrace.toolNamesByCallId.set(resolvedToolCallId, toolName);
+        }
+        if (errorMessage) {
+          storedTrace.failedToolCallIds.add(resolvedToolCallId);
+        }
+      }
+    }
+
     const messages = snapshot?.outputMessages;
+    const hasCanonicalInput =
+      isGenerationType(data.type) &&
+      Boolean(snapshot?.fields.llmInputMessages?.length);
+    const hasCanonicalOutput =
+      isGenerationType(data.type) && Boolean(messages?.length);
+
+    const resolvedModel =
+      pickModelIdentity(data) ?? pickModelIdentity(snapshot?.response);
     handle.end({
       // The Agents SDK fills spanData.input after onSpanStart (tool arguments,
-      // generation messages), so re-read it here. Skip an absent input so it
-      // can't erase one captured at start.
-      ...(endedInput != null ? { input: endedInput } : {}),
+      // generation messages), so re-read it here. Omit redundant generation
+      // input when canonical llmInputMessages is emitted.
+      ...(endedInput != null && !hasCanonicalInput
+        ? { input: endedInput }
+        : hasCanonicalInput
+          ? { input: undefined }
+          : {}),
       ...(snapshot ? snapshot.fields : {}),
       attributes: openAIAttributes(span),
-      // Failures must not invent an output — record error instead.
-      output: endedOutput,
+      // Failures must not invent an output; omit redundant generation output
+      // when canonical llmOutputMessages is emitted.
+      output: hasCanonicalOutput ? undefined : endedOutput,
       error: errorMessage,
       status: errorMessage ? "ERROR" : undefined,
-      model: pickModelIdentity(data),
+      model: resolvedModel,
+      ...(isGenerationType(data.type)
+        ? {
+            provider: inferOpenAIAgentsProvider(
+              data,
+              snapshot?.response,
+              resolvedModel,
+            ),
+          }
+        : {}),
       endedAt: spanEndedAt,
       durationMs: durationMs(spanStartedAt, spanEndedAt),
       ...(errorMessage || !messages ? {} : { llmOutputMessages: messages }),
+      ...(data.type === "function" && resolvedToolCallId
+        ? { toolCallId: resolvedToolCallId }
+        : {}),
+      ...(data.type === "guardrail" && typeof data["triggered"] === "boolean"
+        ? { guardrailTriggered: data["triggered"] }
+        : {}),
       usage: snapshot?.usage,
     });
     endedSpans.set(span.spanId, record);
@@ -564,8 +869,10 @@ export function openAIAgents(
     onSpanStart: async (span) => {
       // Repair missing parents only when the owning trace is already known.
       if (!traces.has(span.traceId)) return;
-      const handle = startSpan(span);
-      if (handle) spans.set(span.spanId, blankRecord(span, handle));
+      const started = startSpan(span);
+      if (started) {
+        spans.set(span.spanId, blankRecord(span, started.handle, started.toolCallId));
+      }
     },
     onSpanEnd: async (span) => {
       if (!traces.has(span.traceId)) return;
