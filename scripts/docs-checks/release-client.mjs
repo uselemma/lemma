@@ -123,12 +123,6 @@ export function makeClient({ token, repo, fetchImpl = fetch, timeoutMs = 20_000 
       return hit ? { number: hit.number, mergeCommit: hit.merge_commit_sha ?? null, baseRef: hit.base?.ref } : null;
     },
 
-    async contains(commit, release) {
-      const { data } = await github(`${base}/compare/${commit}...${release}`);
-      if (typeof data?.behind_by !== "number") throw new Unavailable("GitHub's compare answer has no behind_by.");
-      return data.behind_by === 0;
-    },
-
     async labelAddedByHuman(n, label) {
       const events = await githubList(`${base}/issues/${n}/events?per_page=100`);
       const latest = events.filter((e) => e.event === "labeled" && e.label?.name === label).at(-1);

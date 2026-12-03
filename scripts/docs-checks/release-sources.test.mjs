@@ -72,7 +72,7 @@ const pyPull = (n, mergeCommit, extra = {}) => ({
   files: [{ filename: SERIALIZE }, { filename: `${PY}uv.lock` }], ...extra,
 });
 
-/** A fake client; `contains` asks the temp repo. Calls are recorded in `calls`. */
+/** A fake client with no `contains`: containment is asked of the temp repo's git. Calls are recorded in `calls`. */
 function fakeClient(dir, { body = "", author = { login: "dev", type: "User" }, pulls = {}, published = {}, heads = {}, waived = false, labels = waived ? ["release-check: skip"] : [], fail } = {}) {
   const calls = [];
   const rec = (name, ...args) => { calls.push([name, ...args]); if (fail?.[name]) throw fail[name]; };
@@ -84,10 +84,6 @@ function fakeClient(dir, { body = "", author = { login: "dev", type: "User" }, p
       return pulls[n] ?? null;
     },
     async mergedPullForHead(ref) { rec("mergedPullForHead", ref); return heads[ref] ?? null; },
-    async contains(commit, release) {
-      rec("contains", commit, release);
-      try { execFileSync("git", ["merge-base", "--is-ancestor", commit, release], { cwd: dir }); return true; } catch { return false; }
-    },
     async labelAddedByHuman(n, label) { rec("labelAddedByHuman", n, label); return waived; },
     async published(sdk) { rec("published", sdk.id); return published[sdk.id] ?? { version: "7.16.0" }; },
   };
@@ -153,7 +149,7 @@ test("12: no cited PR changed SDK source is skipped", async () => {
   const client = fakeClient(dir, { body: "Based on #200 and #77", pulls });
   const r = await run(dir, pr, client);
   assert.equal(r.skipped, "no cited PR changed SDK source");
-  assert.ok(!client.calls.some(([n]) => n === "published" || n === "contains"));
+  assert.ok(!client.calls.some(([n]) => n === "published"));
 });
 
 test("5: a cited, unmerged SDK PR fails", async () => {
@@ -177,7 +173,7 @@ test("6: a stacked PR follows its base to the PR that reached main", async () =>
   const client = fakeClient(dir, { body: "Based on #195", pulls, heads });
   const r = await run(dir, pr, client);
   assert.equal(r.status, "passed", JSON.stringify(r));
-  assert.ok(client.calls.some(([n, commit]) => n === "contains" && commit === c.m191));
+  assert.deepEqual(client.calls.filter(([n]) => n === "mergedPullForHead"), [["mergedPullForHead", "feat-188"]]);
   assert.equal(r.details.warnings.length, 1); // changed later, measured from #188's merge
 });
 
@@ -419,4 +415,14 @@ test("1: a changed-files list passed in is used instead of git diff", async () =
   const r = await runReleaseSources({ pr: 999, base: pr.base, head: pr.head, repoRoot: dir, client, changed: ["README.md"] });
   assert.deepEqual(r, { skipped: "no docs change", warnings: [] });
   assert.deepEqual(client.calls, []);
+});
+
+test("6: a release commit the local history doesn't have is not run, not a failure", async () => {
+  const { dir, c } = makeRepo();
+  const m221 = commit(dir, { [GO_SRC]: "g2\n" }, "#221 go, no bump");
+  const pr = docsPr(dir, m221);
+  const pulls = { 221: pyPull(221, m221, { files: [{ filename: GO_SRC }] }) };
+  const r = await run(dir, pr, fakeClient(dir, { body: "Based on #221", pulls, published: { go: { version: "0.1.1", commit: "f".repeat(40) } } }));
+  assert.equal(r.status, "not_run", JSON.stringify(r));
+  assert.match(r.reasons[0], /git merge-base --is-ancestor failed/);
 });

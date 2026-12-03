@@ -15,6 +15,20 @@ export async function mergeBase({ base, head, repoRoot, run = exec }) {
   }
 }
 
+/**
+ * Whether `commit` is in `of`'s history (`git merge-base --is-ancestor`). A `commit` this history doesn't have, such as
+ * a stacked PR's merge commit that never reached main, isn't in it. Any other failure, an unknown `of` included, throws.
+ */
+export async function isAncestor({ commit, of, repoRoot, run = exec }) {
+  const git = (args) => run("git", args, { cwd: repoRoot, timeoutMs: GIT_TIMEOUT_MS });
+  const r = await git(["merge-base", "--is-ancestor", "--end-of-options", commit, of]);
+  if (r.code === 0) return true;
+  if (r.code === 1) return false;
+  if (r.code !== null && (await git(["cat-file", "-e", "--end-of-options", `${commit}^{commit}`])).code !== 0
+    && (await git(["cat-file", "-e", "--end-of-options", `${of}^{commit}`])).code === 0) return false;
+  throw new Error(`git merge-base --is-ancestor failed: ${(r.error || r.stderr || "timed out").trim()}`);
+}
+
 const gitFailed = (what, r) => ({ notRun: `git ${what} failed: ${(r.error || r.stderr || "timed out").trim()}` });
 
 /** Reads `<commit>:<path>` objects in one `git cat-file --batch`: { blobs } (null where the file is absent) or { notRun }. */

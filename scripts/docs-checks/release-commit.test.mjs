@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { execFileSync } from "node:child_process";
 import { SDKS } from "./release-sdks.mjs";
-import { releaseCommit } from "./release-commit.mjs";
+import { releaseCommit, isAncestor } from "./release-commit.mjs";
 import { exec } from "./exec.mjs";
 
 const ts = SDKS.find((s) => s.id === "ts");
@@ -160,4 +160,22 @@ test("a run of commits at the published version resolves to its oldest", async (
   commit(dir, { [ts.versionFile]: JSON.stringify({ name: "@uselemma/tracing", version: "7.16.0", private: false }) }, "same version", "2026-01-05T00:00:00Z");
   const r = await releaseCommit({ sdk: ts, published: { version: "7.16.0" }, base: "main", repoRoot: dir });
   assert.deepEqual(r, { commit: c2 });
+});
+
+test("isAncestor asks the local history: true, false, and false for a commit it doesn't have", async () => {
+  const { dir, c1, c2 } = makeRepo();
+  assert.equal(await isAncestor({ commit: c1, of: c2, repoRoot: dir }), true);
+  assert.equal(await isAncestor({ commit: c2, of: c2, repoRoot: dir }), true);
+  assert.equal(await isAncestor({ commit: c2, of: c1, repoRoot: dir }), false);
+  // A stacked PR's merge commit that never reached this history.
+  assert.equal(await isAncestor({ commit: "1111111", of: c2, repoRoot: dir }), false);
+  assert.equal(await isAncestor({ commit: "f".repeat(40), of: c2, repoRoot: dir }), false);
+});
+
+test("isAncestor throws on any other git failure, an unknown `of` included", async () => {
+  const { dir, c1 } = makeRepo();
+  await assert.rejects(isAncestor({ commit: c1, of: "f".repeat(40), repoRoot: dir }), /git merge-base --is-ancestor failed/);
+  await assert.rejects(isAncestor({ commit: c1, of: c1, repoRoot: join(dir, "nope") }), /git merge-base --is-ancestor failed/);
+  const timedOut = async () => ({ code: null, stdout: "", stderr: "", timedOut: true });
+  await assert.rejects(isAncestor({ commit: c1, of: c1, repoRoot: dir, run: timedOut }), /timed out/);
 });

@@ -3,7 +3,7 @@ import { result } from "./result.mjs";
 import { SDKS, SDK_PAGE_MARKERS, sdkForSource, isDocs, readVersion } from "./release-sdks.mjs";
 import { parseCitations } from "./release-citations.mjs";
 import { Unavailable } from "./release-client.mjs";
-import { releaseCommit, mergeBase } from "./release-commit.mjs";
+import { releaseCommit, mergeBase, isAncestor } from "./release-commit.mjs";
 
 const CHECK = "release-sources";
 const SKIP_LABEL = "release-check: skip";
@@ -48,12 +48,12 @@ export async function runReleaseSources({ pr, base, head, main = base, mergeBase
     // 2. No citations: warn a person, fail Autopilot, when a changed page documents an SDK.
     if (cited.length === 0) return policy.noCitation(ignored);
 
-    const pulls = await resolveCitedPulls({ cited, ignored, client, main });
+    const pulls = await resolveCitedPulls({ cited, ignored, client, git, main });
     // Citing only non-SDK PRs doesn't meet Autopilot's duty to cite.
     if (pulls.checked === 0) return policy.noSdkCitation(ignored, pulls.skipped);
 
     const releases = await resolveReleases({ sources: pulls.sources, head, from, main, repoRoot, client, git, now });
-    const evaluation = await evaluateSources({ sources: pulls.sources, releases, client, git, now });
+    const evaluation = await evaluateSources({ sources: pulls.sources, releases, git, now });
     return policy.finish({
       checked: pulls.checked, ignored, skipped: pulls.skipped,
       problems: [...pulls.problems, ...evaluation.problems],
@@ -70,7 +70,10 @@ export async function runReleaseSources({ pr, base, head, main = base, mergeBase
 
 const notRun = (reasons, details = {}) => result({ check: CHECK, status: "not_run", checked: null, skipped: null, reasons, details });
 
-/** git in the repo: `orNotRun` returns stdout or throws NotRun; `show` returns a file's text at a commit, or null when it doesn't exist there. */
+/**
+ * git in the repo: `orNotRun` returns stdout or throws NotRun; `show` returns a file's text at a commit, or null when it
+ * doesn't exist there; `isAncestor` answers containment from the checkout's full history.
+ */
 function gitHelpers(repoRoot) {
   const git = (args) => exec("git", args, { cwd: repoRoot, timeoutMs: GIT_TIMEOUT_MS });
   return {
@@ -83,6 +86,14 @@ function gitHelpers(repoRoot) {
       const r = await git(["show", `${commit}:${path}`]);
       return r.code === 0 ? r.stdout : null;
     },
+    /** Whether `commit` is in `of`'s history; a commit this history doesn't have isn't. Other git failures are not run. */
+    async isAncestor(commit, of) {
+      try {
+        return await isAncestor({ commit, of, repoRoot });
+      } catch (error) {
+        throw new NotRun(error.message);
+      }
+    },
   };
 }
 
@@ -91,7 +102,7 @@ function gitHelpers(repoRoot) {
  * per PR and SDK it touched), how many cited PRs changed SDK source (`checked`), and the problems and not-run reasons
  * found on the way. Adds non-PRs to `ignored`.
  */
-async function resolveCitedPulls({ cited, ignored, client, main }) {
+async function resolveCitedPulls({ cited, ignored, client, git, main }) {
   const out = { sources: [], checked: 0, problems: [], notRuns: [], skipped: [] };
   for (const n of cited) {
     // 3. Not a PR.
@@ -103,7 +114,7 @@ async function resolveCitedPulls({ cited, ignored, client, main }) {
     out.checked += 1;
     // 5. Unmerged.
     if (!pull.merged) { out.problems.push({ message: `#${n} isn't merged; merge it, or remove it from the Based on line.` }); continue; }
-    const merge = await mergeOnMain(n, pull, client, main);
+    const merge = await mergeOnMain(n, pull, client, git, main);
     if (merge.notRun) { out.notRuns.push(merge.notRun); continue; }
     for (const sdk of touched) {
       const files = pull.files.flatMap((f) => [f.filename, f.previous_filename]).filter((p) => p && p.startsWith(sdk.root));
@@ -114,8 +125,8 @@ async function resolveCitedPulls({ cited, ignored, client, main }) {
 }
 
 /** 6. The commit on main that brought cited PR #n in, following stacked PRs: { commit } or { notRun }. */
-async function mergeOnMain(n, pull, client, main) {
-  if (pull.mergeCommit && (await client.contains(pull.mergeCommit, main))) return { commit: pull.mergeCommit };
+async function mergeOnMain(n, pull, client, git, main) {
+  if (pull.mergeCommit && (await git.isAncestor(pull.mergeCommit, main))) return { commit: pull.mergeCommit };
   if (pull.baseRef === "main") return { notRun: `#${n}'s merge commit isn't on main yet; rerun after it lands` };
   const chain = [`#${n}`];
   let at = pull;
@@ -123,7 +134,7 @@ async function mergeOnMain(n, pull, client, main) {
     const next = await client.mergedPullForHead(at.baseRef);
     if (!next) break;
     chain.push(`#${next.number}`);
-    if (next.mergeCommit && (await client.contains(next.mergeCommit, main))) return { commit: next.mergeCommit };
+    if (next.mergeCommit && (await git.isAncestor(next.mergeCommit, main))) return { commit: next.mergeCommit };
     at = next;
   }
   return { notRun: `#${n}'s merge commit isn't on main, following ${chain.join(" → ")}; merge the stack into main first.` };
@@ -156,14 +167,14 @@ async function resolveReleases({ sources, head, from, main, repoRoot, client, gi
 }
 
 /** Phase 3: checks each cited SDK change against its release; returns the problems, warnings and not-run reasons. */
-async function evaluateSources({ sources, releases, client, git, now }) {
+async function evaluateSources({ sources, releases, git, now }) {
   const out = { problems: [], warnings: [], notRuns: [] };
   for (const { n, merge, sdk, files } of sources) {
     const release = releases.get(sdk.id);
     if (release.notRun) { if (!out.notRuns.includes(release.notRun)) out.notRuns.push(release.notRun); continue; }
-    if (!release.bumped && !(await client.contains(merge, release.commit))) {
+    if (!release.bumped && !(await git.isAncestor(merge, release.commit))) {
       const { newer } = release;
-      if (newer && (await client.contains(merge, newer.commit))) {
+      if (newer && (await git.isAncestor(merge, newer.commit))) {
         out.notRuns.push(now - newer.time > STUCK_MS
           ? `${sdk.name} ${newer.version} hasn't reached the registry after 2 hours; check the publish workflow`
           : `publish in progress for ${sdk.name} ${newer.version}; rerun`);

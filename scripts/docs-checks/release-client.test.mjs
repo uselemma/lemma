@@ -18,16 +18,8 @@ function fake(routes, seen = []) {
 }
 const gh = (routes, seen) => makeClient({ token: "t", repo: "uselemma/lemma", fetchImpl: fake(routes, seen) });
 
-test("contains is true only when behind_by is 0", async () => {
-  const cases = [[{ status: "ahead", behind_by: 0 }, true], [{ status: "identical", behind_by: 0 }, true], [{ status: "behind", behind_by: 2 }, false], [{ status: "diverged", behind_by: 1 }, false]];
-  for (const [body, want] of cases) {
-    const c = gh({ [`${API}/compare/abc...rel`]: json(body) });
-    assert.equal(await c.contains("abc", "rel"), want);
-  }
-});
-
-test("contains rejects Unavailable on 404", async () => {
-  await assert.rejects(gh({}).contains("abc", "rel"), Unavailable);
+test("the client has no contains: containment is a local git question", () => {
+  assert.equal("contains" in gh({}), false);
 });
 
 test("pull returns null for 404 and for an issue payload", async () => {
@@ -112,7 +104,7 @@ test("no token rejects GitHub calls", async () => {
 
 test("GitHub calls send auth and version headers", async () => {
   const seen = [];
-  await gh({ [`${API}/compare/a...b`]: json({ behind_by: 0 }) }, seen).contains("a", "b");
+  await gh({ [`${API}/pulls?state=open&per_page=100`]: json([]) }, seen).listOpenPulls();
   assert.equal(seen[0].opts.headers.Authorization, "Bearer t");
   assert.equal(seen[0].opts.headers["X-GitHub-Api-Version"], "2022-11-28");
   assert.ok(seen[0].opts.signal);
