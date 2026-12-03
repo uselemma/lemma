@@ -10,12 +10,18 @@ import {
   createTraceContractValidator,
   FIXTURES_DIR,
   formatType,
+  GENERATED_SNIPPET_FILES,
   loadFixtures,
   loadSchema,
+  loadStructuralPayloadKeys,
+  NATIVE_PROPS_MANIFEST,
+  pickInlineSections,
   renderContractDocSections,
+  REPO_ROOT,
   runCheck,
   runDocs,
   SCHEMA_PATH,
+  SNIPPETS_DIR,
   TRACE_CONTRACT_DOC_PATH,
 } from "./trace-contract.mjs";
 
@@ -553,11 +559,13 @@ describe("Canonical SDK Trace Contract (v1)", () => {
       Promise.all(tempDirs.map((dir) => rm(dir, { recursive: true, force: true }))),
     );
 
-    it("detects drift in trace-contract.mdx and restores parity with runDocs", async () => {
+    it("detects drift in trace-contract.mdx and generated snippets and restores parity with runDocs", async () => {
       const dir = await mkdtemp(join(tmpdir(), "lemma-contract-test-"));
       tempDirs.push(dir);
       const docCopy = join(dir, "trace-contract.mdx");
+      const snippetsCopy = join(dir, "snippets");
       await cp(TRACE_CONTRACT_DOC_PATH, docCopy);
+      await cp(SNIPPETS_DIR, snippetsCopy, { recursive: true });
 
       const original = await readFile(docCopy, "utf8");
       const drifted = original.replace(
@@ -570,24 +578,93 @@ describe("Canonical SDK Trace Contract (v1)", () => {
       const logs = [];
       const failedCode = await runCheck({
         docPath: docCopy,
+        snippetsDir: snippetsCopy,
         log: (line) => logs.push(line),
       });
       assert.equal(failedCode, 1);
       assert.ok(logs.some((line) => /out of date/.test(line)));
 
-      const docsCode = await runDocs({ docPath: docCopy, log: () => {} });
+      const docsCode = await runDocs({
+        docPath: docCopy,
+        snippetsDir: snippetsCopy,
+        log: () => {},
+      });
       assert.equal(docsCode, 0);
 
-      const passCode = await runCheck({ docPath: docCopy, log: () => {} });
+      const passCode = await runCheck({
+        docPath: docCopy,
+        snippetsDir: snippetsCopy,
+        log: () => {},
+      });
       assert.equal(passCode, 0);
+
+      const snippetName = Object.keys(GENERATED_SNIPPET_FILES)[0];
+      const snippetPath = join(snippetsCopy, snippetName);
+      await writeFile(snippetPath, "stale snippet\n", "utf8");
+
+      const snippetLogs = [];
+      const snippetFailed = await runCheck({
+        docPath: docCopy,
+        snippetsDir: snippetsCopy,
+        log: (line) => snippetLogs.push(line),
+      });
+      assert.equal(snippetFailed, 1);
+      assert.ok(snippetLogs.some((line) => line.includes(snippetName)));
+
+      await runDocs({ docPath: docCopy, snippetsDir: snippetsCopy, log: () => {} });
+      assert.equal(
+        await runCheck({ docPath: docCopy, snippetsDir: snippetsCopy, log: () => {} }),
+        0,
+      );
     });
 
     it("throws a clear error when a required marker is missing", () => {
-      const sections = renderContractDocSections(schema, fixtures);
+      const sections = pickInlineSections(renderContractDocSections(schema, fixtures));
       assert.throws(
         () => applyGeneratedSections("# Empty doc\n", sections),
         /Missing or malformed generated section markers/,
       );
+    });
+
+    it("keeps STRUCTURAL_PAYLOAD_KEYS in parity across TypeScript, Python, and Go SDKs", async () => {
+      const tsKeys = (await loadStructuralPayloadKeys()).sort();
+      const pySource = await readFile(
+        join(REPO_ROOT, "packages", "py", "tracing", "src", "uselemma_tracing", "payload.py"),
+        "utf8",
+      );
+      const pyMatch = /STRUCTURAL_PAYLOAD_KEYS[^=]*=\s*frozenset\(\s*\{([\s\S]*?)\}\s*\)/.exec(
+        pySource,
+      );
+      assert.ok(pyMatch, "expected STRUCTURAL_PAYLOAD_KEYS in Python payload.py");
+      const pyKeys = [...pyMatch[1].matchAll(/"([^"]+)"/g)].map((m) => m[1]).sort();
+
+      const goSource = await readFile(
+        join(REPO_ROOT, "packages", "go", "tracing", "payload.go"),
+        "utf8",
+      );
+      const goMatch = /var structuralPayloadKeys = map\[string\]struct\{\}\{([\s\S]*?)\n\}/.exec(
+        goSource,
+      );
+      assert.ok(goMatch, "expected structuralPayloadKeys in Go payload.go");
+      const goKeys = [...goMatch[1].matchAll(/"([^"]+)":/g)].map((m) => m[1]).sort();
+
+      assert.deepEqual(pyKeys, tsKeys);
+      assert.deepEqual(goKeys, tsKeys);
+    });
+
+    it("covers every kind-specific wire field in NATIVE_PROPS_MANIFEST", () => {
+      for (const group of NATIVE_PROPS_MANIFEST) {
+        if (group.schemaDef === "Span") continue;
+        const schemaKeys = Object.keys(
+          schema.$defs[group.schemaDef].properties,
+        ).sort();
+        const manifestKeys = group.rows.map((row) => row.wire).sort();
+        assert.deepEqual(
+          manifestKeys,
+          schemaKeys,
+          `NATIVE_PROPS_MANIFEST (${group.tab}) drifted from $defs.${group.schemaDef}`,
+        );
+      }
     });
 
     it("formats newly added $defs generically and throws on unrecognized schema nodes", () => {
