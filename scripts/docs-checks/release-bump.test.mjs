@@ -52,3 +52,14 @@ test("a failing version read is not_run", async () => {
   assert.equal(r.status, "not_run");
   assert.match(r.reasons[0], /git broke/);
 });
+
+test("go with version.go unchanged tells the author to bump it, not to push an existing tag", async () => {
+  const r = await runReleaseBump({
+    changedFiles: ["packages/go/tracing/x.go", "docs/a.mdx"],
+    versionAt: versions({ "go:base": "0.2.0", "go:head": "0.2.0" }),
+  });
+  const msg = r.details.warnings[0].message;
+  assert.match(msg, /version\.go/);
+  assert.ok(!msg.includes("v0.2.0"));
+  assert.match(msg, /github\.com\/uselemma\/lemma\/packages\/go\/tracing/);
+});

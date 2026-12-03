@@ -15,7 +15,10 @@ export async function runReleaseBump({ changedFiles, versionAt }) {
     for (const sdk of sdks) {
       const [base, head] = [await versionAt(sdk, "base"), await versionAt(sdk, "head")];
       if (sdk.registry === "go-tag") {
-        warnings.push({ file: docs[0], message: `Go publishes only when a maintainer pushes the tag; push ${sdk.tagPrefix}${head} right after merging.` });
+        const message = base === head
+          ? `${sdk.name} source and docs changed but Version is still ${head}. Go publishes only when a maintainer pushes the tag: bump Version in ${sdk.versionFile}, then push ${sdk.tagPrefix}<new version> before or right after merging.`
+          : `${sdk.name} publishes only when a maintainer pushes the tag: push ${sdk.tagPrefix}${head} before or right after merging.`;
+        warnings.push({ file: docs[0], message });
       } else if (base === head) {
         warnings.push({
           file: docs[0],
