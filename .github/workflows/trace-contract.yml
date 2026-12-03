@@ -7,6 +7,10 @@ on:
       - "contract/**"
       - "scripts/trace-contract*.mjs"
       - "docs/reference/trace-contract.mdx"
+      - "docs/snippets/trace-contract/**"
+      - "packages/ts/tracing/src/payload.ts"
+      - "packages/py/tracing/src/uselemma_tracing/payload.py"
+      - "packages/go/tracing/payload.go"
       - "package.json"
       - "pnpm-lock.yaml"
   push:
@@ -17,6 +21,10 @@ on:
       - "contract/**"
       - "scripts/trace-contract*.mjs"
       - "docs/reference/trace-contract.mdx"
+      - "docs/snippets/trace-contract/**"
+      - "packages/ts/tracing/src/payload.ts"
+      - "packages/py/tracing/src/uselemma_tracing/payload.py"
+      - "packages/go/tracing/payload.go"
       - "package.json"
       - "pnpm-lock.yaml"
 

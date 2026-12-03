@@ -1,74 +1,90 @@
 ---
 title: "Analytics telemetry"
-description: "Required SDK attributes for Analytics widgets, coverage semantics, and upgrade behavior"
+description: "Canonical v1 trace fields Analytics widgets consume, omit-vs-zero coverage semantics, and SDK upgrade behavior"
 meta:
   contentType: "Reference"
-  goal: "List the SDK attributes Analytics widgets consume"
-  audience: "Engineers shipping usage, model, and latency telemetry"
+  goal: "List the canonical v1 trace fields Analytics widgets consume and how missing versus zero values affect coverage"
+  audience: "Engineers shipping usage, model, tool, and latency telemetry"
 ---
 
-Lemma Analytics widgets consume source telemetry from ingested traces. The SDK emits that telemetry; the backend computes windowed aggregates. The SDK must **not** derive user-facing totals or estimated cost.
+Lemma Analytics widgets consume source telemetry from canonical `v1` traces (`schema_version: 1`) sent to `POST /traces/ingest`. SDKs emit typed top-level wire fields rather than pre-flattened attributes, while ingest projects those fields and computes windowed aggregates and estimated cost on the backend. Never compute user-facing totals or estimated cost in the SDK.
 
-For the full ingest contract, see [Trace contract](/reference/trace-contract). This page lists the attributes Analytics depends on and how missing vs zero values are interpreted.
+For the full wire schema, transport headers, and size caps, see [Trace contract](/reference/trace-contract). This page lists the `v1` fields Analytics depends on and explains how missing values differ from explicit zeros.
 
 ## Required signals
 
-| Analytics need | Source fields |
+Each Analytics widget reads a specific set of top-level `v1` trace and span fields after ingest projection.
+
+| Analytics need | Canonical `v1` wire fields |
 | --- | --- |
-| Model identity | Generation `model`, attributes `llm.model_name` / `gen_ai.request.model` |
-| Provider identity | `llm.provider`, `gen_ai.system` (from `llmProvider` / `llmSystem`) |
-| Input / output tokens | Top-level `usage.input_tokens` / `usage.output_tokens`, plus `gen_ai.usage.input_tokens` / `gen_ai.usage.output_tokens` and `llm.token_count.prompt` / `llm.token_count.completion` |
-| Cached tokens | `usage.cache_read_input_tokens`, `usage.cache_creation_input_tokens` → `gen_ai.usage.cache_read.input_tokens`, `gen_ai.usage.cache_creation.input_tokens` |
-| Reasoning tokens | `usage.reasoning_output_tokens` → `gen_ai.usage.reasoning.output_tokens` |
-| Root latency | Trace `started_at` / `ended_at` / `duration_ms` |
-| Generation speed | Generation span `duration_ms` (kept distinct from root latency) |
-| Run / tool errors | Normalized `status: "ERROR"` and `error` on the root or tool span |
-| Tool identity | Tool span `name` / `tool_name`, nested under the same `trace.id` |
-| Coverage provenance | `lemma.sdk.language`, `lemma.sdk.integration` |
+| Model identity | Top-level `model` on `generation`, `embedding`, and `reranker` spans (projected to `gen_ai.request.model` and `model_name`) |
+| Provider identity | Top-level `provider` on `generation`, `embedding`, and `reranker` spans (replaces `llmProvider` / `llmSystem`; projected to `gen_ai.system`) |
+| Input and output tokens | Top-level `usage.input_tokens` and `usage.output_tokens` on `generation` and `embedding` spans |
+| Cached tokens | Top-level `usage.cache_read_input_tokens` and `usage.cache_creation_input_tokens` |
+| Reasoning tokens | Top-level `usage.reasoning_output_tokens` |
+| Audio tokens | Top-level `usage.audio_input_tokens` and `usage.audio_output_tokens` |
+| Root latency | Trace `started_at`, `ended_at`, and `duration_ms` |
+| Generation speed | Generation span `duration_ms`, kept distinct from root latency |
+| Streaming latency | Generation span `time_to_first_token_ms`, measuring time to first token (TTFT) separately from `duration_ms` and tokens per second |
+| Stop reasons | Generation span `finish_reason` (`"stop"`, `"length"`, `"tool_calls"`, `"content_filter"`, `"error"`, `"other"`) |
+| Run and tool errors | Normalized `status: "ERROR"` and non-empty `error` with `output` omitted on root or span, plus `is_error: true` on replayed `role: "tool"` messages |
+| Tool identity and deduplication | Executed `tool` span `tool_name` (or `name`) and `tool_call_id`, paired with replayed `role: "tool"` messages by `tool_call_id` so executed spans win and repeated replays count once |
+| User-facing tool messages | Tool span `user_facing_message` |
+| Deployment slicing | Trace `environment`, `release`, and `tags` |
+| Coverage provenance | `lemma.sdk.language` and `lemma.sdk.integration` in span `attributes`, plus the `User-Agent` request header |
 
 ## Coverage semantics (omit vs zero)
 
+Analytics distinguishes missing instrumentation from an explicit zero count so coverage charts report upgrade gaps accurately.
+
 | Situation | Emit |
 | --- | --- |
-| Provider did not return usage | **Omit** `usage` and usage attributes entirely |
-| Provider returned zeros | **Emit** `0` |
+| Provider did not return usage | **Omit** `usage` completely |
+| Provider returned zeros | **Emit** explicit `0` for those token fields |
 
-Analytics treats a missing field as “not instrumented / unknown” and an explicit `0` as a healthy zero. Inventing zeros in the SDK would under-report coverage and hide upgrade gaps.
+Analytics treats an omitted field as “not instrumented” and an explicit `0` as a healthy zero. Inventing zeros in the SDK hides missing instrumentation and skews coverage metrics.
 
-Estimated cost is a **backend** derivation from model/provider + token telemetry. Do not emit billed cost from the SDK.
+Never split `total_tokens` across input and output buckets, and never emit SDK-calculated cost. Lemma derives estimated cost on the backend from `model`, `provider`, and token `usage`.
 
 ## Provenance attributes
 
-Lemma extensions on every child span:
+Every SDK writes two provenance keys into each child span’s `attributes` so Analytics can attribute sparse coverage to a language or integration without provider-specific UI rules.
 
 | Attribute | Values |
 | --- | --- |
 | `lemma.sdk.language` | `typescript` \| `python` \| `go` |
 | `lemma.sdk.integration` | `manual` \| `vercel-ai` \| `langchain` \| `openai-agents` \| `mastra` \| `coding-agent` |
 
-Use these to attribute sparse coverage to an integration or SDK language without hard-coding provider logic in the Analytics frontend.
+Every Lemma SDK and plugin also sends `User-Agent: package_name/semver` (for example `@uselemma/tracing/7.16.0`, `uselemma-tracing/7.16.0`, or `uselemma-tracing-go/0.2.0`) so ingest can track SDK version adoption across deployments.
 
 ## Framework integrations
 
-| Integration | Usage extraction |
-| --- | --- |
-| LangChain / LangGraph | `llmOutput.tokenUsage` / `token_usage`, message `usage_metadata` |
-| OpenAI Agents | `spanData.usage` or `response.usage` when present |
-| Mastra | `output.usage` / `attributes.usage` when input/output tokens are distinguishable (`totalTokens` alone is omitted) |
-| Vercel AI SDK | Extracts `usage` when present on finish/step-end events; AI SDK telemetry callbacks do not always include usage |
+First-party integrations normalize provider responses into canonical `v1` generation and tool wire fields (`provider`, `usage`, `finish_reason`, `time_to_first_token_ms`, canonical messages, and `tool_call_id`).
 
-Manual `recordGeneration` / `record_generation` always accepts usage when you have it from the provider response.
+| Integration | Usage and signal extraction |
+| --- | --- |
+| LangChain / LangGraph | Extracts `tokenUsage` / `token_usage` and `usage_metadata`, normalizes `tool_calls` and `ToolMessage` `is_error`, and emits `type: "retrieval"` spans with `retrieval_documents` |
+| OpenAI Agents | Extracts `spanData.usage` or `response.usage`, normalizes Responses API items into canonical messages with `is_error`, and emits `type: "guardrail"` spans |
+| Mastra | Extracts `usage` when input and output token counts are separate (`totalTokens` alone is omitted) and normalizes messages, `finish_reason`, and `tool_call_id` |
+| Vercel AI SDK | Extracts `usage`, `finish_reason`, and `time_to_first_token_ms` when present on finish and streaming events, and normalizes multi-part tool results into 1-to-1 `role: "tool"` messages with `is_error` |
+
+Manual helpers (`recordGeneration` in TypeScript, `record_generation` in Python, `RecordGeneration` in Go, and their `start*` live handles) accept `provider`, `usage`, `finish_reason`, and `time_to_first_token_ms` directly whenever your provider returns them.
 
 ## Upgrade behavior (older SDK versions)
 
+Older SDK releases that emit pre-flattened attributes without `schema_version: 1` remain accepted through ingest’s transition compatibility bridge, with narrower Analytics coverage.
+
 | Older SDK behavior | Analytics impact |
 | --- | --- |
-| No `usage` object | Token / estimated-cost widgets show as not instrumented for those generations |
-| `llm.provider` missing | Provider breakdowns fall back to unknown / unsupported |
-| No `lemma.sdk.*` provenance | Coverage cannot be attributed to a specific integration |
-| Root or generation duration missing | Latency / generation-speed percentiles skip those points |
+| No `usage` object | Token and estimated-cost widgets show those generations as not instrumented |
+| Missing `provider` (and legacy `llm.provider`) | Provider breakdowns fall back to unknown or unsupported |
+| Missing `tool_call_id` or `is_error` | Replayed tool results can’t link to executed tool spans or report replayed failures accurately |
+| Missing `finish_reason` or `time_to_first_token_ms` | Stop-reason and streaming-latency (TTFT) metrics skip those generations |
+| Missing `environment` or `tags` | Environment and tag filters exclude those traces |
+| No `lemma.sdk.*` provenance | Coverage can’t be attributed to a specific language or integration |
+| Root or generation `duration_ms` missing | Latency and generation-speed percentiles skip those points |
 
-Upgrading to an SDK that emits usage, provider, duration, and provenance enables Analytics to move from “not instrumented” to populated charts without re-ingesting historical traces.
+Upgrading to `@uselemma/tracing` 7.16.0+, `uselemma-tracing` 7.16.0+, or `uselemma-tracing-go` 0.2.0+ emits canonical `schema_version: 1` payloads so Analytics populates every chart for new traces without re-ingesting historical runs.
 
 ## Related pages
 
@@ -77,12 +93,12 @@ Upgrading to an SDK that emits usage, provider, duration, and provenance enables
     Project-level volume, latency, errors, tools, models, and cost.
   </Card>
   <Card title="Trace contract" href="/reference/trace-contract">
-    Full ingest payload and native contract props.
+    Full canonical v1 ingest schema, transport limits, and SDK field mappings.
   </Card>
   <Card title="Generations" href="/tracing/instrumentation/generations">
-    How to record model calls with usage.
+    How to record model calls with canonical messages and usage.
   </Card>
   <Card title="Agent traces" href="/tracing/instrumentation/traces">
-    Root latency vs generation duration.
+    Root latency versus generation duration.
   </Card>
 </CardGroup>
