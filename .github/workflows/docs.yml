@@ -47,6 +47,10 @@ jobs:
     if: ${{ github.event_name != 'workflow_run' && !startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # The release job reuses this job's scope instead of working it out again.
+    outputs:
+      release: ${{ steps.scope.outputs.release }}
+      merge_base: ${{ steps.scope.outputs.merge_base }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -86,7 +90,7 @@ jobs:
       - name: Validate pages, links and skill citations
         if: ${{ !cancelled() && steps.scope.outputs.docs == 'true' }}
         env:
-          SCOPE: ${{ steps.scope.outputs.skills == 'true' && 'docs,skills' || 'docs' }}
+          SCOPE: ${{ steps.scope.outputs.checks_scope }}
         run: node scripts/docs-checks/run.mjs --schema "$RUNNER_TEMP/openapi.json" --out "$RUNNER_TEMP/docs-checks.json" --scope "$SCOPE"
 
       - uses: actions/upload-artifact@v4
@@ -100,8 +104,11 @@ jobs:
   # SDK release, and a warning when a PR changes SDK source and docs without a
   # release. Kept out of the checks job so it can stay advisory: it reads
   # GitHub's API and the registries, so an outage there doesn't block merges.
+  # It runs after checks, whether or not checks passed, when the PR changes
+  # docs pages or SDK source.
   release:
-    if: ${{ github.event_name == 'pull_request' }}
+    needs: checks
+    if: ${{ !cancelled() && github.event_name == 'pull_request' && needs.checks.outputs.release == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     # It reads the PR, its files and its label events.
@@ -118,30 +125,22 @@ jobs:
         with:
           node-version: 24
 
-      - name: Decide what to check
-        id: scope
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: node scripts/docs-checks/scope.mjs
-
       # The PR's number and commits come in through env, never into the script
-      # text. run.mjs compares against origin/main's tip and reads the PR's
+      # text. The changed files are listed again from the merge-base, since a
+      # file under RUNNER_TEMP doesn't carry over between jobs. run.mjs compares against origin/main's tip and reads the PR's
       # description and labels from the API itself, so a "Re-run jobs" sees
       # the current ones.
       - name: Check docs cite released SDK code
-        if: ${{ steps.scope.outputs.release == 'true' }}
         env:
           GITHUB_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          MERGE_BASE: ${{ steps.scope.outputs.merge_base }}
-          CHANGED_FILES: ${{ steps.scope.outputs.changed_files }}
+          MERGE_BASE: ${{ needs.checks.outputs.merge_base }}
         run: node scripts/docs-checks/run.mjs --out "$RUNNER_TEMP/release-checks.json" --scope release
 
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && steps.scope.outputs.release == 'true' }}
+        if: ${{ always() }}
         with:
           name: release-checks
           path: ${{ runner.temp }}/release-checks.json
