@@ -41,6 +41,7 @@ type Serialized = {
   name?: string;
   kwargs?: Record<string, unknown>;
   lc?: number;
+  type?: string;
 };
 
 type LLMResult = {
@@ -80,12 +81,21 @@ type StoredRun = {
   handle?: SpanHandle;
   kind: RunKind;
   startedAt: Date;
+  startedMonoMs?: number;
+  firstTokenMonoMs?: number;
   parentRunId?: string;
   toolCallId?: string;
   toolName?: string;
   /** True when this run created and owns the managed trace. */
   ownsTrace: boolean;
 };
+
+function monotonicNow(): number {
+  return typeof performance !== "undefined" &&
+    typeof performance.now === "function"
+    ? performance.now()
+    : Date.now();
+}
 
 type StoredTrace = {
   handle: TraceHandle;
@@ -622,6 +632,31 @@ function extractLangChainTools(
   return normalizeToolDefinitions(rawTools);
 }
 
+function extractLangChainInvocationParameters(
+  extraParams: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!extraParams) return undefined;
+  const result: Record<string, unknown> = {};
+  const nested = asRecord(extraParams.invocation_params);
+  for (const [key, value] of Object.entries(extraParams)) {
+    if (
+      key === "tools" ||
+      key === "functions" ||
+      key === "invocation_params"
+    ) {
+      continue;
+    }
+    if (value !== undefined) result[key] = value;
+  }
+  if (nested) {
+    for (const [key, value] of Object.entries(nested)) {
+      if (key === "tools" || key === "functions") continue;
+      if (value !== undefined) result[key] = value;
+    }
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
 function toolMessageStatusError(output: unknown): string | undefined {
   const record = asRecord(output);
   if (!record) return undefined;
@@ -1079,17 +1114,33 @@ export class LemmaLangChainCallbackHandler {
     const ownsRuns = this.traces.get(owningTraceId) === stored;
     if (ownsRuns) this.traces.delete(owningTraceId);
     if (!stored.ended && ownsRuns) {
-      // LangChain can report a failed run on the chain while a model call
-      // still in flight has reported nothing.
-      failOpenGenerations(
-        [...this.runs.values()]
-          .filter(
-            (run) => run.owningTraceId === owningTraceId && run.kind === "llm",
-          )
-          .map((run) => run.handle),
-        stored.rootError,
-        stored.latestEnd ?? new Date(),
+      // LangChain can report a failed run on the chain (or finalize on
+      // shutdown/eviction) while child llm/tool/chain/retriever spans are
+      // still in flight and have reported nothing.
+      const closeAt = stored.latestEnd ?? new Date();
+      const openRuns = [...this.runs.values()].filter(
+        (run) => run.owningTraceId === owningTraceId && run.handle !== undefined,
       );
+      if (stored.rootError) {
+        failOpenGenerations(
+          openRuns.map((run) => run.handle),
+          stored.rootError,
+          closeAt,
+        );
+        for (const run of openRuns) {
+          const closedAt = run.startedAt > closeAt ? run.startedAt : closeAt;
+          this.noteBounds(stored, run.startedAt, closedAt);
+        }
+      } else {
+        for (const run of openRuns) {
+          const closedAt = run.startedAt > closeAt ? run.startedAt : closeAt;
+          run.handle?.end({
+            endedAt: closedAt,
+            durationMs: durationMs(run.startedAt, closedAt),
+          });
+          this.noteBounds(stored, run.startedAt, closedAt);
+        }
+      }
     }
     if (ownsRuns) this.forgetTraceRuns(owningTraceId);
     if (stored.ended) return;
@@ -1243,7 +1294,7 @@ export class LemmaLangChainCallbackHandler {
     });
   }
 
-  handleChainEnd(outputs: unknown, runId: RunId) {
+  handleChainEnd(outputs: unknown, runId: RunId, _parentRunId?: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1266,7 +1317,7 @@ export class LemmaLangChainCallbackHandler {
     this.maybeFinalizeOwner(run);
   }
 
-  handleChainError(error: unknown, runId: RunId) {
+  handleChainError(error: unknown, runId: RunId, _parentRunId?: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1303,6 +1354,7 @@ export class LemmaLangChainCallbackHandler {
   ) {
     this.evictIdleTraces();
     const startedAt = new Date();
+    const startedMonoMs = monotonicNow();
     const attachment = this.resolveAttachment(runId, parentRunId, () =>
       this.createOwnedTrace(
         runId,
@@ -1329,6 +1381,7 @@ export class LemmaLangChainCallbackHandler {
       prompts.map((content) => ({ role: "user", content })),
     );
     const tools = extractLangChainTools(serialized, extraParams);
+    const invocationParameters = extractLangChainInvocationParameters(extraParams);
     const handle = attachment.stored.handle.startGeneration({
       name: serializedName(serialized, "langchain-llm"),
       parentId: attachment.parentId,
@@ -1336,7 +1389,7 @@ export class LemmaLangChainCallbackHandler {
       model,
       provider,
       llmInputMessages,
-      invocationParameters: extraParams,
+      ...(invocationParameters ? { invocationParameters } : {}),
       ...(tools ? { tools } : {}),
       attributes: langchainAttributes(runId, parentRunId, "llm"),
       startedAt,
@@ -1348,6 +1401,7 @@ export class LemmaLangChainCallbackHandler {
       handle,
       kind: "llm",
       startedAt,
+      startedMonoMs,
       parentRunId,
       ownsTrace: attachment.ownsTrace,
     });
@@ -1365,6 +1419,7 @@ export class LemmaLangChainCallbackHandler {
   ) {
     this.evictIdleTraces();
     const startedAt = new Date();
+    const startedMonoMs = monotonicNow();
     const flatMessages = messages.flat();
 
     const attachment = this.resolveAttachment(runId, parentRunId, () =>
@@ -1397,6 +1452,7 @@ export class LemmaLangChainCallbackHandler {
       metadata,
     );
     const tools = extractLangChainTools(serialized, extraParams);
+    const invocationParameters = extractLangChainInvocationParameters(extraParams);
     const handle = attachment.stored.handle.startGeneration({
       name: serializedName(serialized, "langchain-chat-model"),
       parentId: attachment.parentId,
@@ -1404,7 +1460,7 @@ export class LemmaLangChainCallbackHandler {
       model,
       provider,
       llmInputMessages: canonicalInput,
-      invocationParameters: extraParams,
+      ...(invocationParameters ? { invocationParameters } : {}),
       ...(tools ? { tools } : {}),
       attributes: langchainAttributes(runId, parentRunId, "llm"),
       startedAt,
@@ -1416,12 +1472,29 @@ export class LemmaLangChainCallbackHandler {
       handle,
       kind: "llm",
       startedAt,
+      startedMonoMs,
       parentRunId,
       ownsTrace: attachment.ownsTrace,
     });
   }
 
-  handleLLMEnd(output: LLMResult, runId: RunId) {
+  handleLLMNewToken(
+    token: string,
+    _idx?: unknown,
+    runId?: RunId,
+    _parentRunId?: RunId,
+    _tags?: string[],
+    _fields?: unknown,
+  ) {
+    if (!runId || typeof token !== "string" || token.length === 0) return;
+    const run = this.runs.get(runId);
+    if (!run || run.kind !== "llm" || run.firstTokenMonoMs !== undefined) {
+      return;
+    }
+    run.firstTokenMonoMs = monotonicNow();
+  }
+
+  handleLLMEnd(output: LLMResult, runId: RunId, _parentRunId?: RunId) {
     const run = this.runs.get(runId);
     if (!run?.handle) return;
     const endedAt = new Date();
@@ -1439,18 +1512,24 @@ export class LemmaLangChainCallbackHandler {
     if (stored) {
       this.noteToolCallsFromCanonical(stored, outputMessages);
     }
-    const softError = toolResultError(structured);
     const finishReason = llmFinishReason(output);
     const model = pickGenerationModelIdentity(output);
+    const spanDurationMs = durationMs(run.startedAt, endedAt);
+    const timeToFirstTokenMs =
+      run.firstTokenMonoMs !== undefined && run.startedMonoMs !== undefined
+        ? Math.min(
+            Math.max(0, run.firstTokenMonoMs - run.startedMonoMs),
+            spanDurationMs,
+          )
+        : undefined;
 
     this.endStoredRun(run, {
-      output: softError || outputMessages ? undefined : structured,
-      error: softError ?? undefined,
-      status: softError ? "ERROR" : undefined,
+      output: outputMessages ? undefined : structured,
       endedAt,
-      durationMs: durationMs(run.startedAt, endedAt),
-      llmOutputMessages: softError ? undefined : outputMessages,
+      durationMs: spanDurationMs,
+      llmOutputMessages: outputMessages,
       ...(finishReason ? { finishReason } : {}),
+      ...(timeToFirstTokenMs !== undefined ? { timeToFirstTokenMs } : {}),
       usage: llmTokenUsage(output),
       ...(model ? { model } : {}),
     });
@@ -1458,9 +1537,8 @@ export class LemmaLangChainCallbackHandler {
     if (stored) {
       this.noteBounds(stored, run.startedAt, endedAt);
       if (run.ownsTrace) {
-        if (softError) this.noteRootError(stored, softError);
-        else this.noteRootOutput(stored, structured);
-      } else if (!softError) {
+        this.noteRootOutput(stored, structured);
+      } else {
         // Prefer chain-level root output; refresh from later generations.
         this.noteRootOutput(stored, structured);
       }
@@ -1470,7 +1548,7 @@ export class LemmaLangChainCallbackHandler {
     this.maybeFinalizeOwner(run);
   }
 
-  handleLLMError(error: unknown, runId: RunId) {
+  handleLLMError(error: unknown, runId: RunId, _parentRunId?: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1555,7 +1633,7 @@ export class LemmaLangChainCallbackHandler {
     });
   }
 
-  handleToolEnd(output: unknown, runId: RunId) {
+  handleToolEnd(output: unknown, runId: RunId, _parentRunId?: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1613,7 +1691,7 @@ export class LemmaLangChainCallbackHandler {
     this.maybeFinalizeOwner(run);
   }
 
-  handleToolError(error: unknown, runId: RunId) {
+  handleToolError(error: unknown, runId: RunId, _parentRunId?: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1688,7 +1766,7 @@ export class LemmaLangChainCallbackHandler {
     });
   }
 
-  handleRetrieverEnd(documents: unknown[], runId: RunId) {
+  handleRetrieverEnd(documents: unknown[], runId: RunId, _parentRunId?: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();
@@ -1711,7 +1789,7 @@ export class LemmaLangChainCallbackHandler {
     this.maybeFinalizeOwner(run);
   }
 
-  handleRetrieverError(error: unknown, runId: RunId) {
+  handleRetrieverError(error: unknown, runId: RunId, _parentRunId?: RunId) {
     const run = this.runs.get(runId);
     if (!run) return;
     const endedAt = new Date();

@@ -145,13 +145,19 @@ export function createOpenClawAdapter(dependencies: AdapterDependencies = {}) {
       const turn = turns.get(key);
       if (!turn) return;
       turns.delete(key);
-      const response = sanitizeText(
-        lastAssistantText(event.messages) ||
-          (event.success ? "OpenClaw turn completed" : "OpenClaw turn failed"),
-      );
+      const turnError =
+        event.success === false
+          ? sanitizeText(event.error?.trim() || "OpenClaw turn failed")
+          : undefined;
+      const response = turnError
+        ? ""
+        : sanitizeText(
+            lastAssistantText(event.messages) || "OpenClaw turn completed",
+          );
       const completed: OpenClawTurn = {
         ...turn,
         response,
+        ...(turnError ? { error: turnError } : {}),
         endedAt: now(),
         metadata: {
           ...(turn.metadata ?? {}),

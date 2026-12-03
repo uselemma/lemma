@@ -1,6 +1,9 @@
 import type { TelemetrySpan } from "@earendil-works/pi-telemetry";
 import { describe, expect, it, vi } from "vitest";
-import { assertValidV1TracePayload } from "../../../test-support/trace-contract-validator.js";
+import {
+  assertValidV1TraceBehavior,
+  assertValidV1TracePayload,
+} from "../../../test-support/trace-contract-validator.js";
 
 import { LEMMA_PI_CREDENTIALS_HELP } from "./credentials.js";
 import { createLemmaPiTelemetryContext } from "./telemetry.js";
@@ -89,6 +92,7 @@ describe("Pi telemetry exporter", () => {
       };
     };
     assertValidV1TracePayload(body, "lemma-pi telemetry");
+    assertValidV1TraceBehavior(body, "lemma-pi telemetry");
     expect(body.project_id).toBe(credentials.projectId);
     expect(body.trace).toMatchObject({
       name: "pi coding agent",
@@ -225,6 +229,7 @@ describe("Pi telemetry exporter", () => {
 
     const body = JSON.parse(String(fetchMock.mock.calls[0][1]?.body));
     assertValidV1TracePayload(body, "lemma-pi telemetry error");
+    assertValidV1TraceBehavior(body, "lemma-pi telemetry error");
     expect(body.trace.status).toBe("ERROR");
     expect(body.trace).not.toHaveProperty("output");
     expect(body.trace.spans[0]).toMatchObject({

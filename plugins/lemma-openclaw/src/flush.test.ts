@@ -11,7 +11,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assertValidV1TracePayload } from "../../../test-support/trace-contract-validator.js";
+import {
+  assertValidV1TraceBehavior,
+  assertValidV1TracePayload,
+} from "../../../test-support/trace-contract-validator.js";
 
 import { codingAgentTurnTrace } from "../../../packages/ts/tracing/src/index.js";
 
@@ -98,6 +101,7 @@ describe("OpenClaw turn mapping", () => {
       new Date(trace.endedAt),
     );
     assertValidV1TracePayload(payload, "lemma-openclaw");
+    assertValidV1TraceBehavior(payload, "lemma-openclaw");
     expect(payload).toMatchObject({
       trace: {
         input: "Fix the test",
@@ -116,6 +120,34 @@ describe("OpenClaw turn mapping", () => {
         ]),
       },
     });
+  });
+
+  it("maps a failed OpenClaw turn with status ERROR and omitted output", () => {
+    const failed = pendingTurn().turn;
+    failed.response = "";
+    failed.error = "OpenClaw provider timeout";
+    failed.metadata = { "openclaw.success": false };
+
+    const turn = mapOpenClawTurn(failed);
+    const trace = codingAgentTurnTrace(turn);
+    const payload = trace.context.toPayload(
+      "10000000-0000-0000-0000-000000000001",
+      new Date(trace.startedAt),
+      new Date(trace.endedAt),
+    );
+    assertValidV1TracePayload(payload, "lemma-openclaw failed");
+    assertValidV1TraceBehavior(payload, "lemma-openclaw failed");
+    expect(payload.trace).toMatchObject({
+      status: "ERROR",
+      error: "OpenClaw provider timeout",
+    });
+    expect(payload.trace).not.toHaveProperty("output");
+    const gen = payload.trace.spans.find((s) => s.type === "generation");
+    expect(gen).toMatchObject({
+      status: "ERROR",
+      error: "OpenClaw provider timeout",
+    });
+    expect(gen).not.toHaveProperty("llm_output_messages");
   });
 
   it("serializes concurrent pending delivery flushes", async () => {

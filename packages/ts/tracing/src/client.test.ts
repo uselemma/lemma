@@ -1324,7 +1324,7 @@ describe("Lemma", () => {
   });
 
   it("debugSmokeTest is ok after a 201 without requesting ingest-status", async () => {
-    const fetchMock = vi.fn(
+    const fetchMock = vi.fn<typeof fetch>(
       async () =>
         new Response("{}", { status: 201, headers: { "cf-ray": "ray-smoke" } }),
     );
@@ -1449,7 +1449,9 @@ describe("Lemma", () => {
     enableDebugMode();
     resetDebugVerifyNotice();
     process.env["LEMMA_DEBUG_VERIFY"] = "true";
-    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const fetchMock = vi.fn<typeof fetch>(
+      async () => new Response("{}", { status: 201 }),
+    );
     const lemma = new Lemma({
       apiKey: "key",
       projectId: "10000000-0000-0000-0000-000000000001",
@@ -1481,7 +1483,9 @@ describe("Lemma", () => {
     const spy = vi.spyOn(console, "log").mockImplementation(() => {});
     resetDebugVerifyNotice();
     process.env["LEMMA_DEBUG_VERIFY"] = "true";
-    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const fetchMock = vi.fn<typeof fetch>(
+      async () => new Response("{}", { status: 201 }),
+    );
     const lemma = new Lemma({
       apiKey: "key",
       projectId: "10000000-0000-0000-0000-000000000001",

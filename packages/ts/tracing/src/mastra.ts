@@ -338,6 +338,78 @@ function resolveParentId(
   return parentSpanId;
 }
 
+function spanStartMs(span: MastraExportedSpan): number {
+  const parsed = toDate(span.startTime);
+  return parsed ? parsed.getTime() : Number.POSITIVE_INFINITY;
+}
+
+/**
+ * Order buffered Mastra spans so every parent precedes its children while
+ * preserving chronological `startTime` order (and original index tie-break)
+ * among spans whose parents have already been emitted.
+ */
+function sortMastraChildren(
+  children: MastraExportedSpan[],
+  rootSpanId: string | undefined,
+): MastraExportedSpan[] {
+  if (children.length <= 1) return children;
+  const recordedIds = new Set(children.map((child) => child.id));
+  const indexById = new Map<string, number>();
+  const startById = new Map<string, number>();
+  const childrenByParent = new Map<string, MastraExportedSpan[]>();
+  const inDegree = new Map<string, number>();
+
+  for (let i = 0; i < children.length; i += 1) {
+    const span = children[i]!;
+    indexById.set(span.id, i);
+    startById.set(span.id, spanStartMs(span));
+    const parentId = resolveParentId(span.parentSpanId, rootSpanId, recordedIds);
+    if (parentId && parentId !== span.id) {
+      inDegree.set(span.id, 1);
+      const list = childrenByParent.get(parentId);
+      if (list) list.push(span);
+      else childrenByParent.set(parentId, [span]);
+    } else {
+      inDegree.set(span.id, 0);
+    }
+  }
+
+  const compare = (a: MastraExportedSpan, b: MastraExportedSpan): number => {
+    const startDiff =
+      (startById.get(a.id) ?? Number.POSITIVE_INFINITY) -
+      (startById.get(b.id) ?? Number.POSITIVE_INFINITY);
+    if (startDiff !== 0) return startDiff;
+    return (indexById.get(a.id) ?? 0) - (indexById.get(b.id) ?? 0);
+  };
+
+  const ready = children.filter((span) => (inDegree.get(span.id) ?? 0) === 0);
+  ready.sort(compare);
+
+  const ordered: MastraExportedSpan[] = [];
+  const emitted = new Set<string>();
+  while (ready.length > 0) {
+    const next = ready.shift()!;
+    ordered.push(next);
+    emitted.add(next.id);
+    const unlocked = childrenByParent.get(next.id);
+    if (unlocked && unlocked.length > 0) {
+      for (const child of unlocked) {
+        if (!emitted.has(child.id)) ready.push(child);
+      }
+      ready.sort(compare);
+    }
+  }
+
+  if (ordered.length < children.length) {
+    const remaining = children
+      .filter((span) => !emitted.has(span.id))
+      .sort(compare);
+    ordered.push(...remaining);
+  }
+
+  return ordered;
+}
+
 /** Prefer a human message from soft-failure payloads when success is false. */
 function softFailureMessage(output: unknown): string | undefined {
   if (!output || typeof output !== "object" || Array.isArray(output)) {
@@ -586,15 +658,25 @@ export class LemmaMastraExporter {
     root: MastraExportedSpan,
     children: MastraExportedSpan[],
   ): Promise<void> {
-    const startedAt = toDate(root.startTime) ?? new Date();
-    const endedAt = toDate(root.endTime) ?? new Date();
-    const recordedIds = new Set(children.map((child) => child.id));
+    const orderedChildren = sortMastraChildren(children, root.id);
+    let startedAt = toDate(root.startTime) ?? new Date();
+    let endedAt = toDate(root.endTime) ?? new Date();
+    for (const child of orderedChildren) {
+      const childStart = toDate(child.startTime);
+      const childEnd =
+        toDate(child.endTime) ?? (child.isEvent ? childStart : undefined);
+      if (childStart && childStart < startedAt) startedAt = childStart;
+      if (childEnd && childEnd > endedAt) endedAt = childEnd;
+    }
+    if (endedAt < startedAt) endedAt = startedAt;
+
+    const recordedIds = new Set(orderedChildren.map((child) => child.id));
 
     // Pre-scan executed tool children so generation message normalization
     // knows failed tool_call_ids and canonical tool names regardless of order.
     const failedToolCallIds = new Set<string>();
     const toolNamesByCallId = new Map<string, string>();
-    for (const child of children) {
+    for (const child of orderedChildren) {
       if (!TOOL_TYPES.has(child.type)) continue;
       const callId = resolveToolCallId(child);
       if (!callId) continue;
@@ -627,7 +709,7 @@ export class LemmaMastraExporter {
       startedAt,
     });
 
-    for (const child of children) {
+    for (const child of orderedChildren) {
       this.recordChild(
         trace,
         child,

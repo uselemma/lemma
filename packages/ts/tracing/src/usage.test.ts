@@ -175,8 +175,12 @@ describe("toWireTokenUsage", () => {
 });
 
 describe("attachResultUsage", () => {
-  function generation() {
-    return { type: "generation" as const, attributes: {} };
+  function generation(): {
+    type: "generation";
+    attributes: Record<string, unknown>;
+    usage?: Record<string, number>;
+  } {
+    return { type: "generation", attributes: {} };
   }
 
   it("stamps totalUsage onto a single generation", () => {

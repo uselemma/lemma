@@ -35,7 +35,7 @@
     "LICENSE"
   ],
   "scripts": {
-    "type-check": "tsc --noEmit",
+    "type-check": "tsc --noEmit && tsc -p tsconfig.test.json --noEmit",
     "type-check:examples": "tsc -p tsconfig.examples.json && tsc -p tsconfig.examples.v6.json",
     "build": "tsc",
     "clean": "rm -rf dist",

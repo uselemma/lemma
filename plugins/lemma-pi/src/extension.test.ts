@@ -8,7 +8,10 @@ import type {
   ExtensionContext,
 } from "@earendil-works/pi-coding-agent";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { assertValidV1TracePayload } from "../../../test-support/trace-contract-validator.js";
+import {
+  assertValidV1TraceBehavior,
+  assertValidV1TracePayload,
+} from "../../../test-support/trace-contract-validator.js";
 
 import {
   completeCodingAgentTurn,
@@ -105,10 +108,77 @@ describe("Pi extension compatibility adapter", () => {
     expect(
       new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("user-agent"),
     ).toMatch(/^@uselemma\/pi\/\d+\.\d+\.\d+$/);
-    assertValidV1TracePayload(
-      JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)),
-      "lemma-pi extension",
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    assertValidV1TracePayload(body, "lemma-pi extension");
+    assertValidV1TraceBehavior(body, "lemma-pi extension");
+  });
+
+  it("extracts sanitized error detail from event.result when tool_execution_end has isError", async () => {
+    const fixture = extensionFixture();
+    const fetchMock = vi.fn<typeof fetch>(
+      async () => new Response("{}", { status: 201 }),
     );
+    vi.stubGlobal("fetch", fetchMock);
+    let counter = 0;
+    createLemmaPiExtension({
+      now: () => new Date(Date.UTC(2026, 7, 21, 1, 0, counter++)),
+      createId: () => "turn-tool-err",
+      readCredentials: () => credentials,
+    })(fixture.pi);
+
+    await fixture.emit("before_agent_start", { prompt: "Run failing command" });
+    await fixture.emit("tool_execution_start", {
+      toolCallId: "tool-err-1",
+      toolName: "bash",
+      args: { command: "false" },
+    });
+    await fixture.emit("tool_execution_end", {
+      toolCallId: "tool-err-1",
+      toolName: "bash",
+      isError: true,
+      result: {
+        content: [
+          { type: "text", text: "ENOENT: missing config with Bearer super-secret" },
+        ],
+        apiKey: "must-not-leak",
+      },
+    });
+    await fixture.emit("tool_execution_start", {
+      toolCallId: "tool-err-2",
+      toolName: "bash",
+      args: { command: "empty-err" },
+    });
+    await fixture.emit("tool_execution_end", {
+      toolCallId: "tool-err-2",
+      toolName: "bash",
+      isError: true,
+      result: undefined,
+    });
+    await fixture.emit("agent_end", {
+      messages: [{ role: "assistant", content: "Both commands failed." }],
+    });
+    await fixture.emit("agent_settled");
+
+    expect(fetchMock).toHaveBeenCalledOnce();
+    const payload = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    assertValidV1TracePayload(payload, "lemma-pi tool error detail");
+    assertValidV1TraceBehavior(payload, "lemma-pi tool error detail");
+    const tools = payload.trace.spans.filter(
+      (s: { type: string }) => s.type === "tool",
+    );
+    expect(tools[0]).toMatchObject({
+      tool_call_id: "tool-err-1",
+      status: "ERROR",
+      error: "ENOENT: missing config with Bearer [REDACTED]",
+    });
+    expect(tools[0]).not.toHaveProperty("output");
+    expect(JSON.stringify(payload)).not.toContain("super-secret");
+    expect(JSON.stringify(payload)).not.toContain("must-not-leak");
+    expect(tools[1]).toMatchObject({
+      tool_call_id: "tool-err-2",
+      status: "ERROR",
+      error: "Pi tool execution failed",
+    });
   });
 
   it("maps native Pi lifecycle events with sensitive tool data redacted", async () => {

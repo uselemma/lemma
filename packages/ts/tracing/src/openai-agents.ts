@@ -231,6 +231,128 @@ function isGenerationType(type: string) {
   return type === "generation" || type === "response";
 }
 
+function asPlainRecord(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) {
+    return undefined;
+  }
+  return value as Record<string, unknown>;
+}
+
+const PROVIDER_ALIASES: Record<string, string> = {
+  azure_openai: "azure",
+  "azure-openai": "azure",
+  google_genai: "google",
+  "google-genai": "google",
+  google_vertexai: "google",
+  vertex_ai: "google",
+  "vertex-ai": "google",
+  vertexai: "google",
+  gemini: "google",
+  amazon_bedrock: "bedrock",
+  "amazon-bedrock": "bedrock",
+  mistralai: "mistral",
+  together_ai: "together",
+  "together-ai": "together",
+  fireworks_ai: "fireworks",
+  "fireworks-ai": "fireworks",
+  huggingface_hub: "huggingface",
+};
+
+const KNOWN_PREFIX_PROVIDERS = new Set([
+  "openai",
+  "anthropic",
+  "google",
+  "azure",
+  "bedrock",
+  "cohere",
+  "mistral",
+  "groq",
+  "fireworks",
+  "together",
+  "ollama",
+  "huggingface",
+  "deepseek",
+  "xai",
+  "perplexity",
+  "openrouter",
+  ...Object.keys(PROVIDER_ALIASES),
+]);
+
+const MODEL_PROVIDER_PATTERNS: Array<[RegExp, string]> = [
+  [/^claude(?:[-_.]|$)/i, "anthropic"],
+  [/^gemini(?:[-_.]|$)/i, "google"],
+  [/^(?:mistral|mixtral|codestral|pixtral|ministral)(?:[-_.]|$)/i, "mistral"],
+  [/^(?:command-r|embed-english|embed-multilingual|rerank-)/i, "cohere"],
+  [/^deepseek(?:[-_.]|$)/i, "deepseek"],
+  [/^grok(?:[-_.]|$)/i, "xai"],
+  [/^(?:gpt-|o[134](?:[-_.]|$)|chatgpt-|text-embedding-|dall-e|whisper|tts-)/i, "openai"],
+];
+
+function canonicalProviderName(raw: string): string | undefined {
+  const normalized = raw.trim().toLowerCase();
+  if (!normalized) return undefined;
+  return PROVIDER_ALIASES[normalized] ?? normalized;
+}
+
+function providerFromModelName(model: string | undefined): string | undefined {
+  if (!model) return undefined;
+  const trimmed = model.trim();
+  if (!trimmed) return undefined;
+
+  // Handle litellm/<provider>/<model> or <provider>/<model> prefixes.
+  const segments = trimmed.split("/").filter(Boolean);
+  if (segments.length >= 2) {
+    let first = segments[0]!.toLowerCase();
+    if (first === "litellm" && segments.length >= 3) {
+      first = segments[1]!.toLowerCase();
+    }
+    if (KNOWN_PREFIX_PROVIDERS.has(first)) {
+      return canonicalProviderName(first);
+    }
+    // Check the trailing model name inside e.g. litellm/claude-3-7-sonnet.
+    const leaf = segments[segments.length - 1]!;
+    for (const [pattern, provider] of MODEL_PROVIDER_PATTERNS) {
+      if (pattern.test(leaf)) return provider;
+    }
+  }
+
+  // Handle Bedrock-style dot prefixes like anthropic.claude-3-5-sonnet-...
+  const dotIdx = trimmed.indexOf(".");
+  if (dotIdx > 0) {
+    const prefix = trimmed.slice(0, dotIdx).toLowerCase();
+    if (prefix === "anthropic" || prefix === "amazon" || prefix === "cohere" || prefix === "mistral" || prefix === "meta") {
+      return prefix === "amazon" ? "bedrock" : prefix;
+    }
+  }
+
+  for (const [pattern, provider] of MODEL_PROVIDER_PATTERNS) {
+    if (pattern.test(trimmed)) return provider;
+  }
+  return undefined;
+}
+
+function inferOpenAIAgentsProvider(
+  data: OpenAIAgentsSpanData,
+  response?: Record<string, unknown>,
+  model?: string,
+): string {
+  const explicit = lookupString(
+    [
+      data,
+      asPlainRecord(data["model_config"]),
+      response,
+      asPlainRecord(response?.metadata),
+    ],
+    ["provider", "llm_provider", "llmProvider", "provider_name", "providerName"],
+  );
+  if (explicit) {
+    const canonical = canonicalProviderName(explicit);
+    if (canonical) return canonical;
+  }
+  const resolvedModel = model ?? pickModelIdentity(data) ?? pickModelIdentity(response);
+  return providerFromModelName(resolvedModel) ?? "openai";
+}
+
 function isTerminalFailureType(type: string) {
   return (
     type === "agent" ||
@@ -461,10 +583,11 @@ export function openAIAgents(
     };
 
     if (isGenerationType(data.type)) {
+      const model = pickModelIdentity(data);
       const handle = trace.handle.startGeneration({
         ...base,
-        model: pickModelIdentity(data),
-        provider: "openai",
+        model,
+        provider: inferOpenAIAgentsProvider(data, undefined, model),
       });
       return { handle };
     }
@@ -617,6 +740,8 @@ export function openAIAgents(
     const hasCanonicalOutput =
       isGenerationType(data.type) && Boolean(messages?.length);
 
+    const resolvedModel =
+      pickModelIdentity(data) ?? pickModelIdentity(snapshot?.response);
     handle.end({
       // The Agents SDK fills spanData.input after onSpanStart (tool arguments,
       // generation messages), so re-read it here. Omit redundant generation
@@ -633,7 +758,16 @@ export function openAIAgents(
       output: hasCanonicalOutput ? undefined : endedOutput,
       error: errorMessage,
       status: errorMessage ? "ERROR" : undefined,
-      model: pickModelIdentity(data),
+      model: resolvedModel,
+      ...(isGenerationType(data.type)
+        ? {
+            provider: inferOpenAIAgentsProvider(
+              data,
+              snapshot?.response,
+              resolvedModel,
+            ),
+          }
+        : {}),
       endedAt: spanEndedAt,
       durationMs: durationMs(spanStartedAt, spanEndedAt),
       ...(errorMessage || !messages ? {} : { llmOutputMessages: messages }),

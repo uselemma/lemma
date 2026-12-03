@@ -13,8 +13,11 @@ import { LemmaMastraExporter } from "./mastra";
 function mockModel(text: string) {
   return new MockLanguageModelV3({
     doGenerate: async () => ({
-      finishReason: "stop",
-      usage: { inputTokens: 8, outputTokens: 4, totalTokens: 12 },
+      finishReason: { unified: "stop", raw: "stop" },
+      usage: {
+        inputTokens: { total: 8, noCache: 8, cacheRead: 0, cacheWrite: 0 },
+        outputTokens: { total: 4, text: 4, reasoning: 0 },
+      },
       content: [{ type: "text", text }],
       warnings: [],
     }),

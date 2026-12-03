@@ -247,7 +247,7 @@ describe("coding-agent pending queue", () => {
       for (const second of [1, 2, 3]) {
         await writePendingTurn(directory, turn(`turn-${second}`, second), scope);
       }
-      const send = vi.fn(async () => {
+      const send = vi.fn<() => Promise<void>>(async () => {
         throw new TraceDeliveryError(401, new Error("unauthorized"));
       });
       const flush = (credentialId: string) =>
@@ -434,7 +434,8 @@ describe("coding-agent pending queue", () => {
         new TraceDeliveryError(401, new Error("unauthorized")),
       );
       const options = { harness: "Codex", setupCommand: "setup" };
-      const credentialId = async () => "credential-a";
+      const credentialId: () => Promise<string | undefined> = async () =>
+        "credential-a";
       const show = (event: string, id = credentialId) =>
         hookSessionStartNotice(event, ["SessionStart"], directory, id, options);
       expect(await show("SessionStart")).toMatch(

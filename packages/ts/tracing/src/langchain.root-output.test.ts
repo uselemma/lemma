@@ -43,7 +43,7 @@ describe("langChain root trace.output", () => {
         ],
         kwargs: { model: "claude-sonnet-4" },
       },
-      [[{ type: "human", content: "hi" }]],
+      [[{ type: "human", content: "hi" }]] as unknown as string[],
       "llm-1",
       "root",
     );

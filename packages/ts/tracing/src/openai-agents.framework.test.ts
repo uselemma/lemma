@@ -43,7 +43,6 @@ function scriptedModel(text: string, hold?: Promise<void>): Model {
     ],
   });
   return {
-    name: "scripted",
     async getResponse() {
       await hold;
       // Custom models do not emit generation spans unless they open one.
@@ -134,7 +133,6 @@ describe("openAIAgents through real Agents SDK", () => {
 
     let turn = 0;
     const toolModel: Model = {
-      name: "scripted-tools",
       async getResponse() {
         turn += 1;
         return withResponseSpan(async (span) => {

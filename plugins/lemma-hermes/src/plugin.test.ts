@@ -84,6 +84,84 @@ module.on_session_end(session_id="session-1", turn_id="turn-1", completed=True, 
     15_000,
   );
 
+  it(
+    "accumulates earliest generationStartedAt and latest generationEndedAt across multi-step API calls and records error on failed turns",
+    async () => {
+      const dataDir = await mkdtemp(join(tmpdir(), "lemma-hermes-multi-"));
+      directories.push(dataDir);
+      await writeFile(
+        join(dataDir, "credentials.json"),
+        JSON.stringify({
+          version: 1,
+          apiUrl: "https://dev.api.uselemma.ai",
+          projectId: "project-1",
+          credentialId: "credential-1",
+          accessToken: "secret-token",
+        }),
+      );
+      const script = String.raw`
+import importlib.util, json, pathlib, sys
+plugin_path = pathlib.Path(sys.argv[1]) / "__init__.py"
+spec = importlib.util.spec_from_file_location("lemma_plugin", plugin_path)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+module._spawn_flush = lambda: None
+timestamps = iter([
+    "2026-08-21T01:00:00.000Z",  # pre_llm_call startedAt (turn-ok)
+    "2026-08-21T01:00:00.000Z",  # pre_llm_call initial endedAt (turn-ok)
+    "2026-08-21T01:00:00.200Z",  # pre_api_request #1
+    "2026-08-21T01:00:01.000Z",  # post_api_request #1
+    "2026-08-21T01:00:02.000Z",  # pre_api_request #2
+    "2026-08-21T01:00:03.500Z",  # post_api_request #2
+    "2026-08-21T01:00:04.000Z",  # session_end (turn-ok)
+    "2026-08-21T01:01:00.000Z",  # pre_llm_call startedAt (turn-err)
+    "2026-08-21T01:01:00.000Z",  # pre_llm_call initial endedAt (turn-err)
+    "2026-08-21T01:01:00.100Z",  # pre_api_request
+    "2026-08-21T01:01:01.000Z",  # on_api_request_error
+    "2026-08-21T01:01:02.000Z",  # session_end (turn-err)
+])
+module._now = lambda: next(timestamps)
+
+module.on_pre_llm_call(session_id="s-1", turn_id="turn-ok", user_message="Step 1 & 2", model="model-1")
+module.on_pre_api_request(session_id="s-1", turn_id="turn-ok", provider="anthropic", model="model-1")
+module.on_post_api_request(session_id="s-1", turn_id="turn-ok", assistant_message={"content": "Calling tool"})
+module.on_pre_api_request(session_id="s-1", turn_id="turn-ok", provider="anthropic", model="model-1")
+module.on_post_api_request(session_id="s-1", turn_id="turn-ok", assistant_message={"content": "Final answer"})
+module.on_session_end(session_id="s-1", turn_id="turn-ok", completed=True)
+
+module.on_pre_llm_call(session_id="s-1", turn_id="turn-err", user_message="Fail this", model="model-1")
+module.on_pre_api_request(session_id="s-1", turn_id="turn-err", provider="anthropic", model="model-1")
+module.on_api_request_error(session_id="s-1", turn_id="turn-err", error="API rate limit 429", retryable=False)
+module.on_session_end(session_id="s-1", turn_id="turn-err", failed=True)
+`;
+      await run("python3", ["-c", script, pluginRoot], {
+        env: { ...process.env, LEMMA_HERMES_DATA_DIR: dataDir },
+      });
+      const pendingFiles = (await readdir(join(dataDir, "pending"))).sort();
+      expect(pendingFiles).toHaveLength(2);
+      const turns = await Promise.all(
+        pendingFiles.map(async (f) =>
+          JSON.parse(await readFile(join(dataDir, "pending", f), "utf8")).turn,
+        ),
+      );
+      const okTurn = turns.find((t) => t.turnId === "turn-ok");
+      const errTurn = turns.find((t) => t.turnId === "turn-err");
+
+      expect(okTurn).toMatchObject({
+        generationStartedAt: "2026-08-21T01:00:00.200Z",
+        generationEndedAt: "2026-08-21T01:00:03.500Z",
+        response: "Final answer",
+      });
+      expect(errTurn).toMatchObject({
+        error: "API rate limit 429",
+        response: "",
+        generationStartedAt: "2026-08-21T01:01:00.100Z",
+        generationEndedAt: "2026-08-21T01:01:01.000Z",
+      });
+    },
+    15_000,
+  );
+
   describe("delivery start", () => {
     const credentials = JSON.stringify({
       version: 1,

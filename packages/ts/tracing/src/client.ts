@@ -714,7 +714,15 @@ function normalizeSpan(
     if (finishReason !== undefined) span.finish_reason = finishReason;
 
     const ttft = nonNegativeNumber(options.timeToFirstTokenMs);
-    if (ttft !== undefined) span.time_to_first_token_ms = ttft;
+    if (ttft !== undefined) {
+      const bound =
+        durationMs ??
+        (span.started_at !== undefined && span.ended_at !== undefined
+          ? elapsedMs(span.started_at, span.ended_at)
+          : undefined);
+      span.time_to_first_token_ms =
+        bound !== undefined ? Math.min(ttft, bound) : ttft;
+    }
 
     const promptTemplate = options.promptTemplate ?? options.llmPromptTemplate;
     if (typeof promptTemplate === "string") {

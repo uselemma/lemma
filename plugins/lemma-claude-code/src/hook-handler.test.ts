@@ -8,7 +8,10 @@ import {
   type CompletedCodingAgentTurn,
 } from "../../../packages/ts/tracing/src/index.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { assertValidV1TracePayload } from "../../../test-support/trace-contract-validator.js";
+import {
+  assertValidV1TraceBehavior,
+  assertValidV1TracePayload,
+} from "../../../test-support/trace-contract-validator.js";
 
 import {
   MAX_PENDING_TRACES,
@@ -81,10 +84,9 @@ describe("Claude Code hook turn assembly", () => {
     expect(
       new Headers(fetchMock.mock.calls[0]?.[1]?.headers).get("user-agent"),
     ).toMatch(/^@uselemma\/claude-code-plugin\/\d+\.\d+\.\d+$/);
-    assertValidV1TracePayload(
-      JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body)),
-      "lemma-claude-code",
-    );
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    assertValidV1TracePayload(body, "lemma-claude-code");
+    assertValidV1TraceBehavior(body, "lemma-claude-code");
   });
 
   it("binds a staged prompt to prompt_id and sends one complete trace", async () => {

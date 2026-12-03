@@ -338,7 +338,7 @@ describe("vercelAI through real AI SDK", () => {
         ["question A", "answer A", ["answer A"]],
         ["question B", "answer B", ["answer B"]],
       ]);
-      expect(lemma.traces.size).toBe(0);
+      expect((lemma as unknown as { traces: Map<string, unknown> }).traces.size).toBe(0);
     });
 
     it("stops one run without touching the other", async () => {

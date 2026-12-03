@@ -18,6 +18,7 @@ export type OpenClawTurn = {
   endedAt: string;
   model?: string;
   provider?: string;
+  error?: string;
   metadata?: Record<string, unknown>;
   tools: OpenClawToolCall[];
 };

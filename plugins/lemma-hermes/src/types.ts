@@ -20,6 +20,7 @@ export type HermesTurn = {
   generationEndedAt?: string;
   model?: string;
   provider?: string;
+  error?: string;
   metadata?: Record<string, unknown>;
   tools: HermesToolEvent[];
 };

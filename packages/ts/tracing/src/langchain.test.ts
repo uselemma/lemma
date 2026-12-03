@@ -487,7 +487,9 @@ describe("langChain", () => {
     await h.flush();
     expect(fetchMock).toHaveBeenCalledTimes(3);
     const traces = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
-    const byName = Object.fromEntries(traces.map((t: { name: string }) => [t.name, t]));
+    const byName = Object.fromEntries(
+      traces.map((t: { name: string; spans?: unknown[] }) => [t.name, t]),
+    );
     expect(byName.a).toMatchObject({ input: "one", output: "out-a" });
     expect(byName.b).toMatchObject({ input: "two", output: "out-b" });
     expect(byName.a.spans ?? []).toHaveLength(0);

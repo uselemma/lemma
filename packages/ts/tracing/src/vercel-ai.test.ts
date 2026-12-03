@@ -2306,7 +2306,7 @@ describe("vercelAI", () => {
 
       expect(handle.isEnded).toBe(true);
       expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(lemma.traces.size).toBe(0);
+      expect((lemma as unknown as { traces: Map<string, unknown> }).traces.size).toBe(0);
     });
 
     it("sends each sequential run as its own trace without a flush in between", async () => {

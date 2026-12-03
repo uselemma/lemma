@@ -107,11 +107,17 @@ export function mapOpenClawTurn(turn: OpenClawTurn): CompletedCodingAgentTurn {
       });
     }
   }
+  const turnError =
+    turn.error ??
+    (turn.metadata?.["openclaw.success"] === false
+      ? "OpenClaw turn failed"
+      : undefined);
   return completeCodingAgentTurn(mapped, {
     response: turn.response,
     endedAt: turn.endedAt,
     model: turn.model,
     provider: turn.provider,
+    ...(turnError !== undefined ? { error: turnError } : {}),
   });
 }
 

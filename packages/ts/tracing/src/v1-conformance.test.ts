@@ -1,10 +1,14 @@
 import { gunzipSync } from "node:zlib";
 import { AIMessage, HumanMessage, ToolMessage } from "@langchain/core/messages";
-import { generateText, tool as aiTool } from "ai";
-import { MockLanguageModelV3 } from "ai/test";
+import { generateText, stepCountIs, streamText, tool as aiTool } from "ai";
+import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
 import { describe, expect, it, vi } from "vitest";
 import { z } from "zod";
-import { assertValidV1TracePayload } from "../../../test-support/trace-contract-validator";
+import {
+  assertValidV1TraceBehavior,
+  assertValidV1TracePayload,
+  checkBehavioralInvariants,
+} from "../../../../test-support/trace-contract-validator";
 import { ingestFetchMock, jsonBody, LEMMA_PROJECT_ID } from "../test-helpers";
 import { Lemma } from "./client";
 import {
@@ -50,9 +54,9 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
           trace.recordEmbedding({
             name: "embed-query",
             input: "Where is order #123?",
-            embeddingModel: "text-embedding-3-large",
-            embeddingDimensions: 3072,
+            model: "text-embedding-3-large",
             provider: "openai",
+            invocationParameters: { dimensions: 3072 },
             usage: { inputTokens: 8 },
           });
 
@@ -72,9 +76,13 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
           trace.recordReranker({
             name: "cohere-rerank",
             input: "Where is order #123?",
-            rerankerModel: "rerank-v3.5",
-            rerankerTopK: 1,
-            retrievalDocuments: [
+            model: "rerank-v3.5",
+            provider: "cohere",
+            rerankerInputDocuments: [
+              { id: "doc-1", content: "Order #123 ships Friday.", score: 0.94 },
+              { id: "doc-2", content: "Returns policy.", score: 0.42 },
+            ],
+            rerankerOutputDocuments: [
               { id: "doc-1", content: "Order #123 ships Friday.", score: 0.99 },
             ],
           });
@@ -128,6 +136,7 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
               },
             ],
             finishReason: "tool_calls",
+            durationMs: 120,
             timeToFirstTokenMs: 42.5,
             usage: {
               inputTokens: 120,
@@ -163,6 +172,7 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const payload = ingestBody(fetchMock);
       assertValidV1TracePayload(payload, "manual all-7-span-types");
+      assertValidV1TraceBehavior(payload, "manual all-7-span-types");
 
       expect(payload.schema_version).toBe(1);
       expect(payload.trace.release).toBe("2.4.0");
@@ -178,11 +188,32 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
         "span",
       ]);
 
+      expect(payload.trace.spans[0]).toMatchObject({
+        type: "embedding",
+        model: "text-embedding-3-large",
+        provider: "openai",
+        invocation_parameters: { dimensions: 3072 },
+        usage: { input_tokens: 8 },
+      });
+      expect(payload.trace.spans[2]).toMatchObject({
+        type: "reranker",
+        model: "rerank-v3.5",
+        provider: "cohere",
+        reranker_input_documents: [
+          { id: "doc-1", content: "Order #123 ships Friday.", score: 0.94 },
+          { id: "doc-2", content: "Returns policy.", score: 0.42 },
+        ],
+        reranker_output_documents: [
+          { id: "doc-1", content: "Order #123 ships Friday.", score: 0.99 },
+        ],
+      });
+
       const generation = payload.trace.spans[4];
       expect(generation).toMatchObject({
         provider: "openai",
         model: "gpt-4o",
         finish_reason: "tool_calls",
+        duration_ms: 120,
         time_to_first_token_ms: 42.5,
         prompt_template: "Answer concisely for {{customer}}",
         prompt_template_version: "v3",
@@ -201,6 +232,101 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
         "lemma.sdk.integration": "manual",
         "lemma.sdk.language": "typescript",
       });
+    });
+
+    it("clamps time_to_first_token_ms to duration_ms and enforces behavioral validator invariants", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemma = new Lemma({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+
+      await lemma.trace({ name: "ttft-clamp", input: "hi" }, (trace) => {
+        trace.recordGeneration({
+          name: "clamped-by-duration",
+          model: "gpt-4o",
+          provider: "openai",
+          durationMs: 100,
+          timeToFirstTokenMs: 500,
+          llmInputMessages: [{ role: "user", content: "hi" }],
+          llmOutputMessages: [{ role: "assistant", content: "hello" }],
+        });
+        trace.recordGeneration({
+          name: "clamped-by-timestamps",
+          model: "gpt-4o",
+          provider: "openai",
+          startedAt: "2026-04-10T10:00:00.000Z",
+          endedAt: "2026-04-10T10:00:00.080Z",
+          timeToFirstTokenMs: 250,
+          llmInputMessages: [{ role: "user", content: "hi" }],
+          llmOutputMessages: [{ role: "assistant", content: "hello" }],
+        });
+        return "hello";
+      });
+
+      const payload = ingestBody(fetchMock);
+      assertValidV1TracePayload(payload, "manual ttft clamp");
+      expect(payload.trace.spans[0].time_to_first_token_ms).toBe(100);
+      expect(payload.trace.spans[1].time_to_first_token_ms).toBe(80);
+
+      // Verify behavioral validator detects each class of violation
+      const badOrder = {
+        schema_version: 1,
+        trace: {
+          name: "bad",
+          started_at: "2026-04-10T10:00:00.000Z",
+          ended_at: "2026-04-10T10:00:01.000Z",
+          spans: [
+            {
+              id: "child",
+              parent_id: "parent",
+              name: "child",
+              type: "tool",
+              tool_call_id: "tc_1",
+              status: "ERROR",
+              error: "boom",
+              started_at: "2026-04-10T09:59:59.000Z",
+              ended_at: "2026-04-10T10:00:02.000Z",
+            },
+            {
+              id: "parent",
+              name: "parent",
+              type: "generation",
+              started_at: "2026-04-10T10:00:00.100Z",
+              ended_at: "2026-04-10T10:00:00.200Z",
+              duration_ms: 100,
+              time_to_first_token_ms: 250,
+              llm_input_messages: [
+                {
+                  role: "tool",
+                  tool_call_id: "tc_1",
+                  content: "boom",
+                  is_error: false,
+                },
+              ],
+              llm_output_messages: [
+                {
+                  role: "assistant",
+                  content: "",
+                  tool_calls: [{ id: "tc_other", name: "x", arguments: "{}" }],
+                },
+              ],
+            },
+          ],
+        },
+      };
+      const issues = checkBehavioralInvariants(badOrder);
+      expect(issues.some((i) => i.includes("before its parent"))).toBe(true);
+      expect(issues.some((i) => i.includes("child starts"))).toBe(true);
+      expect(issues.some((i) => i.includes("child ends"))).toBe(true);
+      expect(issues.some((i) => i.includes("exceeds span duration"))).toBe(true);
+      expect(
+        issues.some((i) => i.includes("must set is_error: true")),
+      ).toBe(true);
+      expect(
+        issues.some((i) => i.includes("does not match any assistant tool_calls")),
+      ).toBe(true);
     });
 
     it("supports gzip transport (Content-Encoding: gzip) producing a valid v1 payload", async () => {
@@ -228,6 +354,7 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
         gunzipSync(Buffer.from(init.body as Uint8Array)).toString("utf8"),
       );
       assertValidV1TracePayload(decompressed, "manual gzip");
+      assertValidV1TraceBehavior(decompressed, "manual gzip");
       expect(decompressed.schema_version).toBe(1);
       expect(decompressed.trace.output).toBe("world");
     });
@@ -257,6 +384,7 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
       expect(fetchMock).toHaveBeenCalledTimes(1);
       const payload = ingestBody(fetchMock);
       assertValidV1TracePayload(payload, "manual beforeSend mutated");
+      assertValidV1TraceBehavior(payload, "manual beforeSend mutated");
       expect(payload.trace.environment).toBe("mutated-env");
     });
 
@@ -288,6 +416,7 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
       );
       const payload = JSON.parse(rawBody);
       assertValidV1TracePayload(payload, "manual maxPayloadBytes");
+      assertValidV1TraceBehavior(payload, "manual maxPayloadBytes");
       expect(payload.schema_version).toBe(1);
       expect(payload.trace.spans[0].tool_call_id).toBe("call_big");
       expect(JSON.stringify(payload)).toContain(TRUNCATION_MARKER_KEY);
@@ -323,6 +452,7 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
 
       const payload = ingestBody(fetchMock);
       assertValidV1TracePayload(payload, "manual deduplicateSpanInputs");
+      assertValidV1TraceBehavior(payload, "manual deduplicateSpanInputs");
       expect(payload.trace.spans[0].input).toEqual(sharedInput);
       expect(payload.trace.spans[1].input).toEqual({
         [DEDUP_MARKER_KEY]: true,
@@ -354,6 +484,7 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
 
       const payload = ingestBody(fetchMock);
       assertValidV1TracePayload(payload, "manual error precedence");
+      assertValidV1TraceBehavior(payload, "manual error precedence");
       expect(payload.trace.status).toBe("ERROR");
       expect(payload.trace.error).toBe("root blew up");
       expect(payload.trace).not.toHaveProperty("output");
@@ -546,12 +677,14 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
           output: { isError: true, content: [{ type: "text", text: "Not found" }] },
         },
       } as never);
+      // Omit msToFirstChunk, usage, and content on onStepEnd so this also verifies
+      // onLanguageModelCallEnd fields are preserved when onStepEnd does not repeat them.
       integration.onStepEnd?.({
         callId: "call-v1",
         stepNumber: 0,
         model: { provider: "openai", modelId: "gpt-4o" },
         finishReason: "tool-calls",
-        performance: { responseTimeMs: 80, stepTimeMs: 110, msToFirstChunk: 22 },
+        performance: { responseTimeMs: 80, stepTimeMs: 110 },
       } as never);
 
       // Step 1: replays packed tool results and answers
@@ -616,6 +749,7 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
 
       const payload = ingestBody(fetchMock);
       assertValidV1TracePayload(payload, "vercel-ai multi-step");
+      assertValidV1TraceBehavior(payload, "vercel-ai multi-step");
       expect(payload.trace.environment).toBe("test");
       expect(payload.trace.tags).toEqual(["vercel-ai"]);
 
@@ -628,10 +762,12 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
       expect(generations).toHaveLength(2);
       expect(tools).toHaveLength(2);
       expect(tools[0]).toMatchObject({
+        parent_id: generations[0].id,
         tool_call_id: "tc_1",
       });
       expect(tools[0].status).not.toBe("ERROR");
       expect(tools[1]).toMatchObject({
+        parent_id: generations[0].id,
         tool_call_id: "tc_2",
         status: "ERROR",
       });
@@ -659,11 +795,25 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
       ]);
       expect(generations[0].finish_reason).toBe("tool_calls");
       expect(generations[0].time_to_first_token_ms).toBe(22);
+      expect(generations[0].usage).toEqual({
+        input_tokens: 30,
+        output_tokens: 15,
+      });
+      expect(generations[0].llm_output_messages).toEqual([
+        {
+          role: "assistant",
+          content: [{ type: "reasoning", text: "Need both orders." }],
+          tool_calls: [
+            { id: "tc_1", name: "lookup_order", arguments: '{"id":"1"}' },
+            { id: "tc_2", name: "lookup_order", arguments: '{"id":"2"}' },
+          ],
+        },
+      ]);
       expect(generations[1].finish_reason).toBe("stop");
       expect(generations[1].time_to_first_token_ms).toBe(14);
     });
 
-    it("emits a schema-valid v1 trace through real AI SDK generateText()", async () => {
+    it("emits a schema-valid, behavior-valid v1 trace through real AI SDK multi-step generateText() and streamText()", async () => {
       const fetchMock = ingestFetchMock();
       const lemmaTelemetry = vercelAI({
         apiKey: "key",
@@ -671,40 +821,143 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
         fetch: fetchMock as typeof fetch,
       });
 
-      await generateText({
+      let generateCall = 0;
+      const genResult = await generateText({
         model: new MockLanguageModelV3({
-          doGenerate: async () => ({
-            content: [{ type: "text", text: "Hello from AI SDK" }],
-            finishReason: { unified: "stop", raw: "stop" },
-            usage: {
-              inputTokens: {
-                total: 10,
-                noCache: 10,
-                cacheRead: 0,
-                cacheWrite: 0,
+          doGenerate: async () => {
+            generateCall += 1;
+            if (generateCall === 1) {
+              return {
+                content: [
+                  {
+                    type: "tool-call",
+                    toolCallId: "tc_real_1",
+                    toolName: "ping",
+                    input: '{"host":"api.lemma.ai"}',
+                  },
+                ],
+                finishReason: { unified: "tool-calls", raw: "tool_calls" },
+                usage: {
+                  inputTokens: {
+                    total: 12,
+                    noCache: 12,
+                    cacheRead: 0,
+                    cacheWrite: 0,
+                  },
+                  outputTokens: { total: 6, text: 6, reasoning: 0 },
+                },
+                warnings: [],
+              };
+            }
+            return {
+              content: [{ type: "text", text: "Ping returned pong:api.lemma.ai" }],
+              finishReason: { unified: "stop", raw: "stop" },
+              usage: {
+                inputTokens: {
+                  total: 24,
+                  noCache: 24,
+                  cacheRead: 0,
+                  cacheWrite: 0,
+                },
+                outputTokens: { total: 8, text: 8, reasoning: 0 },
               },
-              outputTokens: { total: 4, text: 4, reasoning: 0 },
-            },
-            warnings: [],
-          }),
+              warnings: [],
+            };
+          },
         }),
-        prompt: "Say hello",
+        prompt: "Ping api.lemma.ai",
         tools: {
           ping: aiTool({
-            description: "Ping",
+            description: "Ping a host",
             inputSchema: z.object({ host: z.string() }),
             execute: async ({ host }) => `pong:${host}`,
           }),
         },
+        stopWhen: stepCountIs(3),
         telemetry: {
-          functionId: "real-ai-sdk",
+          functionId: "real-ai-sdk-multi-step",
           integrations: [lemmaTelemetry],
         },
       });
       await lemmaTelemetry.flush();
 
-      const payload = ingestBody(fetchMock);
-      assertValidV1TracePayload(payload, "vercel-ai real generateText");
+      expect(genResult.text).toBe("Ping returned pong:api.lemma.ai");
+      const genPayload = ingestBody(fetchMock, 0);
+      assertValidV1TracePayload(genPayload, "vercel-ai real multi-step generateText");
+      assertValidV1TraceBehavior(genPayload, "vercel-ai real multi-step generateText");
+
+      const genSteps = genPayload.trace.spans.filter(
+        (s: { type: string }) => s.type === "generation",
+      );
+      const genTools = genPayload.trace.spans.filter(
+        (s: { type: string }) => s.type === "tool",
+      );
+      expect(genSteps).toHaveLength(2);
+      expect(genTools).toHaveLength(1);
+      expect(genTools[0]).toMatchObject({
+        parent_id: genSteps[0].id,
+        tool_call_id: "tc_real_1",
+        name: "ping",
+      });
+      expect(genSteps[0].llm_output_messages[0].tool_calls).toEqual([
+        {
+          id: "tc_real_1",
+          name: "ping",
+          arguments: '{"host":"api.lemma.ai"}',
+        },
+      ]);
+      expect(
+        genSteps[1].llm_input_messages.some(
+          (m: { role: string; tool_call_id?: string }) =>
+            m.role === "tool" && m.tool_call_id === "tc_real_1",
+        ),
+      ).toBe(true);
+
+      // Also verify real streamText() with streaming chunks
+      const streamResult = streamText({
+        model: new MockLanguageModelV3({
+          doStream: async () => ({
+            stream: simulateReadableStream({
+              chunkDelayInMs: 5,
+              chunks: [
+                { type: "text-start", id: "t1" },
+                { type: "text-delta", id: "t1", delta: "Hello " },
+                { type: "text-delta", id: "t1", delta: "stream" },
+                { type: "text-end", id: "t1" },
+                {
+                  type: "finish",
+                  finishReason: { unified: "stop", raw: "stop" },
+                  usage: {
+                    inputTokens: {
+                      total: 9,
+                      noCache: 9,
+                      cacheRead: 0,
+                      cacheWrite: 0,
+                    },
+                    outputTokens: { total: 2, text: 2, reasoning: 0 },
+                  },
+                },
+              ],
+            }),
+          }),
+        }),
+        prompt: "Stream a greeting",
+        telemetry: {
+          functionId: "real-ai-sdk-stream",
+          integrations: [lemmaTelemetry],
+        },
+      });
+      expect(await streamResult.text).toBe("Hello stream");
+      await lemmaTelemetry.flush();
+
+      const streamPayload = ingestBody(fetchMock, 1);
+      assertValidV1TracePayload(streamPayload, "vercel-ai real streamText");
+      assertValidV1TraceBehavior(streamPayload, "vercel-ai real streamText");
+      const streamGen = streamPayload.trace.spans.find(
+        (s: { type: string }) => s.type === "generation",
+      );
+      expect(streamGen).toBeDefined();
+      expect(streamGen.usage).toMatchObject({ input_tokens: 9, output_tokens: 2 });
     });
   });
 
@@ -832,6 +1085,7 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
 
       const payload = ingestBody(fetchMock);
       assertValidV1TracePayload(payload, "openai-agents conformance");
+      assertValidV1TraceBehavior(payload, "openai-agents conformance");
 
       const byId = Object.fromEntries(
         payload.trace.spans.map((s: { id: string }) => [s.id, s]),
@@ -877,6 +1131,84 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
           is_error: true,
         },
       ]);
+    });
+
+    it("infers non-OpenAI providers from model/metadata and falls back to openai", async () => {
+      const fetchMock = ingestFetchMock();
+      const processor = openAIAgents({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+
+      const traceId = "trace_oa_providers";
+      await processor.onTraceStart({ traceId, name: "multi-provider-agent" });
+
+      await processor.onSpanEnd({
+        traceId,
+        spanId: "gen_claude",
+        spanData: {
+          type: "generation",
+          model: "claude-sonnet-4-6",
+          input: [{ role: "user", content: "hi" }],
+          output: [{ role: "assistant", content: "hello" }],
+        },
+      });
+      await processor.onSpanEnd({
+        traceId,
+        spanId: "gen_gemini",
+        spanData: {
+          type: "generation",
+          model: "litellm/google/gemini-2.5-pro",
+          input: [{ role: "user", content: "hi" }],
+          output: [{ role: "assistant", content: "hello" }],
+        },
+      });
+      await processor.onSpanEnd({
+        traceId,
+        spanId: "gen_bedrock",
+        spanData: {
+          type: "response",
+          provider: "bedrock",
+          _input: [{ role: "user", content: "hi" }],
+          _response: {
+            model: "custom-model",
+            status: "completed",
+            output: [
+              {
+                type: "message",
+                role: "assistant",
+                content: [{ type: "output_text", text: "ok" }],
+              },
+            ],
+          },
+        },
+      });
+      await processor.onSpanEnd({
+        traceId,
+        spanId: "gen_unknown",
+        spanData: {
+          type: "generation",
+          model: "internal-ft-model",
+          input: [{ role: "user", content: "hi" }],
+          output: [{ role: "assistant", content: "hello" }],
+        },
+      });
+
+      await processor.onTraceEnd({ traceId, name: "multi-provider-agent" });
+      await processor.forceFlush();
+
+      const payload = ingestBody(fetchMock);
+      assertValidV1TracePayload(payload, "openai-agents provider inference");
+      assertValidV1TraceBehavior(payload, "openai-agents provider inference");
+
+      const byId = Object.fromEntries(
+        payload.trace.spans.map((s: { id: string }) => [s.id, s]),
+      );
+      expect(byId.gen_claude.provider).toBe("anthropic");
+      expect(byId.gen_gemini.provider).toBe("google");
+      expect(byId.gen_bedrock.provider).toBe("bedrock");
+      expect(byId.gen_unknown.provider).toBe("openai");
     });
   });
 
@@ -1034,6 +1366,7 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
 
       const payload = ingestBody(fetchMock);
       assertValidV1TracePayload(payload, "langchain conformance");
+      assertValidV1TraceBehavior(payload, "langchain conformance");
 
       const retrieval = payload.trace.spans.find(
         (s: { type: string }) => s.type === "retrieval",
@@ -1057,6 +1390,7 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
       expect(generations[0]).toMatchObject({
         type: "generation",
         finish_reason: "tool_calls",
+        invocation_parameters: { model: "gpt-4o", temperature: 0.1 },
         tools: [{ name: "issue_refund", description: "Refund an order" }],
         llm_output_messages: [
           {
@@ -1072,6 +1406,10 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
           },
         ],
       });
+      expect(generations[0].invocation_parameters).not.toHaveProperty("tools");
+      expect(generations[0].invocation_parameters).not.toHaveProperty(
+        "invocation_params",
+      );
       expect(tool).toMatchObject({
         type: "tool",
         tool_call_id: "call_ref_1",
@@ -1086,6 +1424,212 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
         is_error: true,
       });
       expect(generations[1].finish_reason).toBe("stop");
+    });
+
+    it("measures live streaming TTFT ignoring empty chunks, handles parallel same-name tools, closes unfinished spans, and does not misclassify LLM JSON output as error", async () => {
+      const fetchMock = ingestFetchMock();
+      const handler = langChain({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+
+      await handler.handleChainStart(
+        { id: ["agent"], lc: 1, type: "not_implemented" },
+        { input: "Check orders 1 and 2" },
+        "chain-stream",
+      );
+
+      // Streaming LLM emitting empty chunks first, then real tokens, then parallel same-name tool calls
+      await handler.handleChatModelStart(
+        { id: ["ChatOpenAI"], lc: 1, type: "not_implemented" },
+        [[new HumanMessage("Check orders 1 and 2")]],
+        "llm-stream-1",
+        "chain-stream",
+        { invocation_params: { model: "gpt-4o" } },
+      );
+      await handler.handleLLMNewToken("", undefined, "llm-stream-1");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      await handler.handleLLMNewToken("Checking", undefined, "llm-stream-1");
+      await handler.handleLLMNewToken(" orders", undefined, "llm-stream-1");
+      await new Promise((resolve) => setTimeout(resolve, 5));
+      await handler.handleLLMEnd(
+        {
+          generations: [
+            [
+              {
+                text: "Checking orders",
+                generationInfo: { finish_reason: "tool_calls" },
+                message: new AIMessage({
+                  content: "Checking orders",
+                  tool_calls: [
+                    { id: "call_p1", name: "lookup_order", args: { id: "1" } },
+                    { id: "call_p2", name: "lookup_order", args: { id: "2" } },
+                  ],
+                }),
+              },
+            ],
+          ],
+          llmOutput: { model_name: "gpt-4o" },
+        },
+        "llm-stream-1",
+        "chain-stream",
+      );
+
+      // Parallel same-name tool calls (one ok, one error)
+      await handler.handleToolStart(
+        { id: ["lookup_order"], lc: 1, type: "not_implemented" },
+        '{"id":"1"}',
+        "tool-p1",
+        "chain-stream",
+        undefined,
+        undefined,
+        "lookup_order",
+        "call_p1",
+      );
+      await handler.handleToolStart(
+        { id: ["lookup_order"], lc: 1, type: "not_implemented" },
+        '{"id":"2"}',
+        "tool-p2",
+        "chain-stream",
+        undefined,
+        undefined,
+        "lookup_order",
+        "call_p2",
+      );
+      await handler.handleToolEnd('{"status":"shipped"}', "tool-p1", "chain-stream");
+      await handler.handleToolError(new Error("Order 2 missing"), "tool-p2", "chain-stream");
+
+      // Second LLM returns JSON containing {"error": ...} — must NOT be misclassified as ERROR
+      await handler.handleChatModelStart(
+        { id: ["ChatOpenAI"], lc: 1, type: "not_implemented" },
+        [
+          [
+            new HumanMessage("Check orders 1 and 2"),
+            new AIMessage({
+              content: "Checking orders",
+              tool_calls: [
+                { id: "call_p1", name: "lookup_order", args: { id: "1" } },
+                { id: "call_p2", name: "lookup_order", args: { id: "2" } },
+              ],
+            }),
+            new ToolMessage({
+              content: '{"status":"shipped"}',
+              tool_call_id: "call_p1",
+              name: "lookup_order",
+            }),
+            new ToolMessage({
+              content: "Order 2 missing",
+              tool_call_id: "call_p2",
+              name: "lookup_order",
+              status: "error",
+            }),
+          ],
+        ],
+        "llm-stream-2",
+        "chain-stream",
+        { invocation_params: { model: "gpt-4o" } },
+      );
+      await handler.handleLLMEnd(
+        {
+          generations: [
+            [
+              {
+                text: '{"error":"order 2 missing"}',
+                generationInfo: { finish_reason: "stop" },
+                message: new AIMessage('{"error":"order 2 missing"}'),
+              },
+            ],
+          ],
+          llmOutput: { model_name: "gpt-4o" },
+        },
+        "llm-stream-2",
+        "chain-stream",
+      );
+
+      // Start child chain, retriever, and tool that never emit their end event before root ends
+      await handler.handleChainStart(
+        { id: ["SubChain"], lc: 1, type: "not_implemented" },
+        { step: "dangling" },
+        "sub-chain-open",
+        "chain-stream",
+      );
+      await handler.handleRetrieverStart(
+        { id: ["VectorStoreRetriever"], lc: 1, type: "not_implemented" },
+        "dangling query",
+        "ret-open",
+        "chain-stream",
+      );
+      await handler.handleToolStart(
+        { id: ["dangling_tool"], lc: 1, type: "not_implemented" },
+        "{}",
+        "tool-open",
+        "chain-stream",
+      );
+
+      await handler.handleChainError(new Error("aborted"), "chain-stream");
+      await handler.flush();
+
+      const payload = ingestBody(fetchMock);
+      assertValidV1TracePayload(payload, "langchain streaming + parallel + cleanup");
+      assertValidV1TraceBehavior(payload, "langchain streaming + parallel + cleanup");
+
+      const generations = payload.trace.spans.filter(
+        (s: { type: string }) => s.type === "generation",
+      );
+      expect(generations).toHaveLength(2);
+      expect(generations[0].time_to_first_token_ms).toBeTypeOf("number");
+      expect(generations[0].time_to_first_token_ms).toBeGreaterThan(0);
+      expect(generations[0].time_to_first_token_ms).toBeLessThanOrEqual(
+        generations[0].duration_ms,
+      );
+
+      // Normal LLM JSON output containing {"error": ...} must not be marked ERROR
+      expect(generations[1].status).not.toBe("ERROR");
+      expect(generations[1]).not.toHaveProperty("error");
+
+      // Parallel same-name tool calls have distinct tool_call_id and accurate error flags
+      const toolByCallId = Object.fromEntries(
+        payload.trace.spans
+          .filter((s: { type: string; tool_call_id?: string }) => s.type === "tool" && s.tool_call_id)
+          .map((s: { tool_call_id: string }) => [s.tool_call_id, s]),
+      );
+      expect(toolByCallId["call_p1"]).toMatchObject({ tool_call_id: "call_p1" });
+      expect(toolByCallId["call_p1"].status).not.toBe("ERROR");
+      expect(toolByCallId["call_p2"]).toMatchObject({
+        tool_call_id: "call_p2",
+        status: "ERROR",
+      });
+      const replayed = generations[1].llm_input_messages.filter(
+        (m: { role: string }) => m.role === "tool",
+      );
+      expect(replayed).toEqual([
+        {
+          role: "tool",
+          tool_call_id: "call_p1",
+          name: "lookup_order",
+          content: '{"status":"shipped"}',
+          is_error: false,
+        },
+        {
+          role: "tool",
+          tool_call_id: "call_p2",
+          name: "lookup_order",
+          content: "Order 2 missing",
+          is_error: true,
+        },
+      ]);
+
+      // Unfinished chain, retriever, and tool spans were closed with ended_at + ERROR
+      for (const name of ["SubChain", "VectorStoreRetriever", "dangling_tool"]) {
+        const span = payload.trace.spans.find(
+          (s: { name: string }) => s.name === name,
+        );
+        expect(span).toBeDefined();
+        expect(span.ended_at).toBeTypeOf("string");
+        expect(span.status).toBe("ERROR");
+        expect(span.error).toBe("aborted");
+      }
     });
   });
 
@@ -1167,6 +1711,7 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
 
       const payload = ingestBody(fetchMock);
       assertValidV1TracePayload(payload, "mastra conformance");
+      assertValidV1TraceBehavior(payload, "mastra conformance");
       expect(payload.trace.tags).toEqual(["billing", "prod"]);
 
       const gen = payload.trace.spans.find(
@@ -1185,10 +1730,115 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
         is_error: true,
       });
     });
+
+    it("sorts nested multi-level parent-child spans parent-before-child and extends root bounds", async () => {
+      const fetchMock = ingestFetchMock();
+      const exporter = new LemmaMastraExporter({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+
+      const t0 = new Date("2026-04-10T10:00:00.000Z"); // child starts BEFORE root!
+      const t1 = new Date("2026-04-10T10:00:00.100Z"); // root starts
+      const t2 = new Date("2026-04-10T10:00:00.200Z"); // model_generation starts
+      const t3 = new Date("2026-04-10T10:00:00.300Z"); // tool_call starts
+      const t4 = new Date("2026-04-10T10:00:00.500Z"); // tool_call ends
+      const t5 = new Date("2026-04-10T10:00:00.600Z"); // model_generation ends
+      const t6 = new Date("2026-04-10T10:00:00.800Z"); // root ends (before workflow finishes)
+      const t7 = new Date("2026-04-10T10:00:01.000Z"); // workflow_step ends AFTER root!
+
+      // Mastra delivers span_ended in reverse (innermost child first, parent last)
+      await exporter.exportTracingEvent({
+        type: "span_ended",
+        exportedSpan: {
+          id: "tool-leaf",
+          traceId: "mastra-nested",
+          parentSpanId: "gen-mid",
+          name: "lookup",
+          type: "tool_call",
+          isRootSpan: false,
+          startTime: t3,
+          endTime: t4,
+          input: { id: "1" },
+          output: { ok: true },
+          attributes: { toolId: "lookup", toolCallId: "tc_nested" },
+        },
+      } as never);
+
+      await exporter.exportTracingEvent({
+        type: "span_ended",
+        exportedSpan: {
+          id: "gen-mid",
+          traceId: "mastra-nested",
+          parentSpanId: "wf-parent",
+          name: "gpt-4o",
+          type: "model_generation",
+          isRootSpan: false,
+          startTime: t2,
+          endTime: t5,
+          input: [{ role: "user", content: "Lookup 1" }],
+          output: {
+            toolCalls: [
+              { toolCallId: "tc_nested", toolName: "lookup", args: { id: "1" } },
+            ],
+          },
+          attributes: {
+            model: "gpt-4o",
+            provider: "openai",
+            finishReason: "tool-calls",
+          },
+        },
+      } as never);
+
+      await exporter.exportTracingEvent({
+        type: "span_ended",
+        exportedSpan: {
+          id: "wf-parent",
+          traceId: "mastra-nested",
+          parentSpanId: "root-nested",
+          name: "order-workflow",
+          type: "workflow_step",
+          isRootSpan: false,
+          startTime: t0,
+          endTime: t7,
+          input: "Lookup 1",
+          output: { ok: true },
+        },
+      } as never);
+
+      await exporter.exportTracingEvent({
+        type: "span_ended",
+        exportedSpan: {
+          id: "root-nested",
+          traceId: "mastra-nested",
+          name: "nested-agent",
+          type: "agent_run",
+          isRootSpan: true,
+          startTime: t1,
+          endTime: t6,
+          input: "Lookup 1",
+          output: "Found order 1",
+        },
+      } as never);
+      await exporter.flush();
+
+      const payload = ingestBody(fetchMock);
+      assertValidV1TracePayload(payload, "mastra nested ordering");
+      assertValidV1TraceBehavior(payload, "mastra nested ordering");
+
+      expect(payload.trace.spans.map((s: { id: string }) => s.id)).toEqual([
+        "wf-parent",
+        "gen-mid",
+        "tool-leaf",
+      ]);
+      expect(payload.trace.started_at).toBe(t0.toISOString());
+      expect(payload.trace.ended_at).toBe(t7.toISOString());
+    });
   });
 
   describe("coding-agent conformance", () => {
-    it("emits a schema-valid v1 trace for codingAgentTurnTrace with succeeded & failed tool calls", async () => {
+    it("emits a schema-valid v1 trace for codingAgentTurnTrace with succeeded & failed tool calls and chronological ordering", async () => {
       const fetchMock = ingestFetchMock();
       const lemma = new Lemma({
         apiKey: "key",
@@ -1234,7 +1884,8 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
         endedAt: "2026-04-10T10:00:05.000Z",
         model: "claude-sonnet-4-6",
         provider: "anthropic",
-        usage: { inputTokens: 100, outputTokens: 25, cacheReadInputTokens: 40 },
+        generationStartedAt: "2026-04-10T10:00:00.200Z",
+        generationEndedAt: "2026-04-10T10:00:04.800Z",
       });
 
       const trace = codingAgentTurnTrace(completed);
@@ -1245,6 +1896,24 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
 
       const payload = ingestBody(fetchMock);
       assertValidV1TracePayload(payload, "coding-agent conformance");
+      assertValidV1TraceBehavior(payload, "coding-agent conformance");
+
+      // Generation started before tools, so it is emitted first in chronological order
+      expect(payload.trace.spans.map((s: { type: string }) => s.type)).toEqual([
+        "generation",
+        "tool",
+        "tool",
+      ]);
+      const generation = payload.trace.spans[0];
+      expect(generation).toMatchObject({
+        type: "generation",
+        model: "claude-sonnet-4-6",
+        provider: "anthropic",
+        started_at: "2026-04-10T10:00:00.200Z",
+        ended_at: "2026-04-10T10:00:04.800Z",
+        llm_input_messages: [{ role: "user", content: "Fix tests" }],
+        llm_output_messages: [{ role: "assistant", content: "Fixed the test." }],
+      });
       const toolSpans = payload.trace.spans.filter(
         (s: { type: string }) => s.type === "tool",
       );
@@ -1257,6 +1926,50 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
         tool_call_id: "toolu_2",
       });
       expect(toolSpans[1].status).not.toBe("ERROR");
+    });
+
+    it("propagates coding-agent turn error with status ERROR and omitted output", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemma = new Lemma({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+
+      const open = startCodingAgentTurn({
+        harness: "hermes",
+        sessionId: "sess-err",
+        turnId: "turn-err",
+        prompt: "Deploy now",
+        startedAt: "2026-04-10T10:00:00.000Z",
+        model: "claude-sonnet-4-6",
+        provider: "anthropic",
+      });
+      const completed = completeCodingAgentTurn(open, {
+        error: "Rate limit exceeded",
+        endedAt: "2026-04-10T10:00:02.000Z",
+        generationStartedAt: "2026-04-10T10:00:00.100Z",
+        generationEndedAt: "2026-04-10T10:00:01.900Z",
+      });
+
+      const trace = codingAgentTurnTrace(completed);
+      await lemma.ingest(trace.context, {
+        startedAt: new Date(trace.startedAt),
+        endedAt: new Date(trace.endedAt),
+      });
+
+      const payload = ingestBody(fetchMock);
+      assertValidV1TracePayload(payload, "coding-agent error turn");
+      assertValidV1TraceBehavior(payload, "coding-agent error turn");
+      expect(payload.trace.status).toBe("ERROR");
+      expect(payload.trace.error).toBe("Rate limit exceeded");
+      expect(payload.trace).not.toHaveProperty("output");
+      expect(payload.trace.spans[0]).toMatchObject({
+        type: "generation",
+        status: "ERROR",
+        error: "Rate limit exceeded",
+      });
+      expect(payload.trace.spans[0]).not.toHaveProperty("llm_output_messages");
     });
   });
 
@@ -1345,6 +2058,7 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
 
       const payload = ingestBody(fetchMock);
       assertValidV1TracePayload(payload, "vercel-ai strip tool-result");
+      assertValidV1TraceBehavior(payload, "vercel-ai strip tool-result");
       expect(payload.trace.spans[0].llm_output_messages).toEqual([
         {
           role: "assistant",
@@ -1389,6 +2103,12 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
       );
 
       await lemma.trace({ name: "url-sanitization", input: "img" }, (trace) => {
+        trace.recordTool({
+          name: "trimmed_tool",
+          toolCallId: "tc_ws",
+          input: {},
+          output: "ok",
+        });
         trace.recordGeneration({
           name: "gen",
           model: "gpt-4o",
@@ -1400,6 +2120,7 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
 
       const payload = ingestBody(fetchMock);
       assertValidV1TracePayload(payload, "url and tool name sanitization");
+      assertValidV1TraceBehavior(payload, "url and tool name sanitization");
       expect(normalized[0]).toEqual({
         role: "user",
         content: [
@@ -1448,6 +2169,7 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
       expect(sharedMeta.note.length).toBe(4_000);
       const payload = ingestBody(fetchMock);
       assertValidV1TracePayload(payload, "immutability and distinct Dates");
+      assertValidV1TraceBehavior(payload, "immutability and distinct Dates");
       expect(payload.trace.spans[1].input).toEqual({
         at: "2026-12-31T00:00:00.000Z",
       });
@@ -1499,6 +2221,7 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
 
       const payload = ingestBody(fetchMock);
       assertValidV1TracePayload(payload, "langchain constructor messages");
+      assertValidV1TraceBehavior(payload, "langchain constructor messages");
       expect(payload.trace.spans[0].provider).toBe("azure");
       expect(payload.trace.spans[0].llm_input_messages).toEqual([
         {
