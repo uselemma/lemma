@@ -33,12 +33,15 @@ export async function releaseCommit({ sdk, published, base, repoRoot, now = Date
     if (exists.code !== 0) continue; // the file was deleted or renamed away in this commit
     const show = await git(["show", `${sha}:${sdk.versionFile}`]);
     if (show.code !== 0) return fail("show", show);
-    let version;
-    try { version = readVersion(sdk, show.stdout); } catch (error) { return { notRun: error.message }; }
-    entries.push({ sha, version, time: Number(ct) * 1000 });
+    let version = null, error = null;
+    try { version = readVersion(sdk, show.stdout); } catch (e) { error = e.message; }
+    entries.push({ sha, version, error, time: Number(ct) * 1000 });
   }
 
+  // An unreadable version only matters from the published release on; older ones are history.
   const at = entries.findIndex((e) => e.version === published.version);
+  const unreadable = entries.slice(Math.max(at, 0)).find((e) => e.error);
+  if (unreadable) return { notRun: unreadable.error };
   if (at === -1) {
     return { notRun: `${sdk.name} ${published.version} is on the registry but no commit on ${base} has that version` };
   }

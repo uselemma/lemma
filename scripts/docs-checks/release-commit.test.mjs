@@ -102,3 +102,23 @@ test("follows first-parent history: a bump on a side branch resolves to the merg
   assert.equal(r.newer.commit, merge);
   assert.equal(r.newer.time, Date.parse("2026-01-09T00:00:00Z"));
 });
+
+test("an unparseable version file older than the published release is skipped", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "release-commit-old-"));
+  git(dir, ["init", "-q", "-b", "main"]);
+  commit(dir, { [ts.versionFile]: "not json" }, "broken, long ago", "2026-01-01T00:00:00Z");
+  const c1 = commit(dir, { [ts.versionFile]: pkg("7.15.0") }, "v7.15.0", "2026-01-02T00:00:00Z");
+  const c2 = commit(dir, { [ts.versionFile]: pkg("7.16.0") }, "v7.16.0", "2026-01-03T00:00:00Z");
+  const r = await releaseCommit({ sdk: ts, published: { version: "7.15.0" }, base: "main", repoRoot: dir });
+  assert.deepEqual(r, { commit: c1, newer: { version: "7.16.0", commit: c2, time: Date.parse("2026-01-03T00:00:00Z") } });
+});
+
+test("an unparseable version file at or after the published release is not_run", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "release-commit-new-"));
+  git(dir, ["init", "-q", "-b", "main"]);
+  commit(dir, { [ts.versionFile]: pkg("7.15.0") }, "v7.15.0", "2026-01-01T00:00:00Z");
+  commit(dir, { [ts.versionFile]: "not json" }, "broken", "2026-01-02T00:00:00Z");
+  commit(dir, { [ts.versionFile]: pkg("7.16.0") }, "v7.16.0", "2026-01-03T00:00:00Z");
+  const r = await releaseCommit({ sdk: ts, published: { version: "7.15.0" }, base: "main", repoRoot: dir });
+  assert.match(r.notRun, /packages\/ts\/tracing\/package\.json/);
+});
