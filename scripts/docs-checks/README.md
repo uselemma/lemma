@@ -60,3 +60,5 @@ The label turns Part A's failures into warnings, and the summary says the label 
 ### Rerun on release
 
 A PR's result goes stale when an SDK releases after the check ran. The workflow's `rerun` job runs on pushes to `main` that change a version field (`packages/ts/tracing/package.json`, `packages/py/tracing/pyproject.toml`, `packages/go/tracing/version.go`) and on new `packages/go/tracing/v*` tags. [`rerun-docs-prs.mjs`](rerun-docs-prs.mjs) finds the open PRs that change docs pages and reruns the latest completed Docs run for each PR's head commit. It's the only job that can rerun workflows (`actions: write`): it never runs on pull requests and checks out only the default branch, never PR code.
+
+It skips a PR whose last Docs run is over 30 days old, since GitHub won't rerun it (push to the PR instead), and posts a notice for a run still in progress, which may have started before the release; rerun that one by hand.

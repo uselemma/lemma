@@ -7,6 +7,8 @@ const json = (body, init = {}) => new Response(JSON.stringify(body), { status: 2
 const runsUrl = (sha) => `${API}/actions/workflows/docs.yml/runs?event=pull_request&head_sha=${sha}&per_page=1`;
 const filesUrl = (n) => `${API}/pulls/${n}/files?per_page=100`;
 const OPEN = `${API}/pulls?state=open&per_page=100`;
+const NOW = Date.parse("2026-12-03T12:00:00Z");
+const daysAgo = (d) => new Date(NOW - d * 86_400_000).toISOString();
 
 /** A fake fetch keyed by "METHOD url"; unknown routes answer 404. */
 function fake(routes, seen = []) {
@@ -23,7 +25,7 @@ function fake(routes, seen = []) {
 async function run(routes) {
   const seen = [];
   const lines = [];
-  const out = await rerunDocsPrs({ token: "t", repo: "uselemma/lemma", fetchImpl: fake(routes, seen), log: (l) => lines.push(l) });
+  const out = await rerunDocsPrs({ token: "t", repo: "uselemma/lemma", fetchImpl: fake(routes, seen), log: (l) => lines.push(l), now: NOW });
   return { ...out, seen, lines };
 }
 
@@ -75,7 +77,21 @@ test("skips a PR with no Docs run, or whose run is still in progress", async () 
   assert.equal(ok, true);
   assert.ok(!seen.some((s) => s.key.startsWith("POST")));
   assert.ok(lines.some((l) => /#1/.test(l) && /no Docs run/.test(l)));
-  assert.ok(lines.some((l) => /#2/.test(l) && /in_progress/.test(l)));
+  assert.ok(lines.includes("::notice::#2's run is in progress; if it started before this release, rerun it by hand"));
+});
+
+test("skips a run over 30 days old, which GitHub won't rerun, and reruns a newer one", async () => {
+  const { ok, seen, lines } = await run({
+    [`GET ${OPEN}`]: json([{ number: 1, head: { sha: "aaa" } }, { number: 2, head: { sha: "bbb" } }]),
+    [`GET ${filesUrl(1)}`]: json([{ filename: "docs/a.mdx" }]),
+    [`GET ${filesUrl(2)}`]: json([{ filename: "docs/b.mdx" }]),
+    [`GET ${runsUrl("aaa")}`]: json({ workflow_runs: [{ id: 1, status: "completed", created_at: daysAgo(31) }] }),
+    [`GET ${runsUrl("bbb")}`]: json({ workflow_runs: [{ id: 2, status: "completed", created_at: daysAgo(29) }] }),
+    [`POST ${API}/actions/runs/2/rerun`]: new Response(null, { status: 201 }),
+  });
+  assert.equal(ok, true);
+  assert.deepEqual(seen.filter((s) => s.key.startsWith("POST")).map((s) => s.key), [`POST ${API}/actions/runs/2/rerun`]);
+  assert.ok(lines.includes("skipped #1: its last Docs run is over 30 days old; push to the PR to rerun"));
 });
 
 test("an HTTP failure on one PR still tries the rest, then reports failure", async () => {

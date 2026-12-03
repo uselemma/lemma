@@ -8,9 +8,11 @@ import { fileURLToPath } from "node:url";
 import { isDocs } from "./release-sdks.mjs";
 
 const GITHUB = "https://api.github.com";
+/** GitHub refuses to rerun a workflow run created more than 30 days ago. */
+const MAX_RERUN_AGE_MS = 30 * 86_400_000;
 
 /** Re-runs the latest completed Docs run of each open docs PR; `ok` is false when any request failed. */
-export async function rerunDocsPrs({ token, repo, fetchImpl = fetch, log = console.log, timeoutMs = 20_000 }) {
+export async function rerunDocsPrs({ token, repo, fetchImpl = fetch, log = console.log, timeoutMs = 20_000, now = Date.now() }) {
   if (!token || !repo) {
     log(`::error::${!token ? "GITHUB_TOKEN" : "GITHUB_REPOSITORY"} is not set.`);
     return { ok: false };
@@ -63,8 +65,12 @@ export async function rerunDocsPrs({ token, repo, fetchImpl = fetch, log = conso
       const latest = (await res.json())?.workflow_runs?.[0];
       if (!latest) {
         log(`#${n}: no Docs run for ${sha}; skipped.`);
+      } else if (latest.status === "in_progress") {
+        log(`::notice::#${n}'s run is in progress; if it started before this release, rerun it by hand`);
       } else if (latest.status !== "completed") {
         log(`#${n}: Docs run ${latest.id} is ${latest.status}; skipped.`);
+      } else if (now - Date.parse(latest.created_at) > MAX_RERUN_AGE_MS) {
+        log(`skipped #${n}: its last Docs run is over 30 days old; push to the PR to rerun`);
       } else {
         await send(`${base}/actions/runs/${latest.id}/rerun`, "POST");
         log(`#${n}: re-ran Docs run ${latest.id}.`);

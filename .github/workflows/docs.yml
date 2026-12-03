@@ -21,10 +21,11 @@ on:
     - cron: "23 7 * * 1"
   workflow_dispatch:
 
-# Quick edits to a PR cancel its older run; runs on main and scheduled runs
-# are never cancelled.
+# Quick edits to a PR cancel its older run. Every other run gets its own
+# group: GitHub keeps one pending run per group, so a shared group could drop
+# a version bump's run, and with it the rerun job.
 concurrency:
-  group: docs-${{ github.event.pull_request.number || github.ref }}
+  group: docs-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
