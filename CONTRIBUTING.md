@@ -24,6 +24,8 @@ Mark the PR **Ready for review** when you want it reviewed. Drafts skip Thermo-N
 
 On a fork PR, enable **Allow edits from maintainers** so maintainers can update the branch.
 
+When a PR documents SDK changes from other PRs, list those PRs on one line of its description that starts with `Based on` (for example, `Based on #281`); the Docs check fails when no published release contains them.
+
 Changes to packages (`packages/`, `plugins/`) and skills (`skills/`) follow [SemVer](https://semver.org/). Bump every affected version in the same PR:
 
 | Path | Version field |

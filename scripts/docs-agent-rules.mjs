@@ -72,6 +72,7 @@ export async function build(root) {
       "- Edit only files under `docs/`.",
       "- When a code change makes a file under `skills/` wrong, don't edit it: name the file and what's wrong in the PR description.",
       "- Document SDK behavior only once a published release contains it; the publish protocol below says when that happens. In the PR description, name the release that contains each SDK change you document. If no release contains it yet, say so, and don't describe it as available.",
+      "- List every code PR you document on one line that starts with `Based on`, as links or `#N`. CI checks that the published release contains each one.",
       "- The publish protocol below is how you tell whether a release exists. Don’t change version fields: releases aren’t yours to make.",
       "- When a rule needs a file outside this repository, such as one in `uselemma/platform`, say in the PR description that you couldn’t check it.",
       "- The writing rules below were written for reviewing pages. Apply them to what you write: where they say to flag something, avoid it in your own text. Don't add review notes to PRs.",
