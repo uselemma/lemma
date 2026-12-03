@@ -42,6 +42,6 @@ test("no remote sources means nothing to fetch", async () => {
 
 test("an unreadable docs.json is reported, not thrown", async () => {
   const docsDir = await mkdtemp(join(tmpdir(), "docs-checks-openapi-"));
-  assert.match(await unreachableApiDescription({ docsDir, fetchImpl: fetch }), /docs\.json/);
+  assert.match(await unreachableApiDescription({ docsDir, fetchImpl: async () => { throw new Error("should not fetch"); } }), /docs\.json/);
 });
 

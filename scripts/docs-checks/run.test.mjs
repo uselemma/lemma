@@ -4,6 +4,9 @@ import { runAll, exitCode } from "./run.mjs";
 import { result } from "./result.mjs";
 import { exec } from "./exec.mjs";
 
+/** No GITHUB_* or RUNNER_* variables: the release checks see the same environment locally and in Actions. */
+const ENV = {};
+
 const pass = (check) => async () => result({ check, status: "passed", checked: 3, skipped: 0, reasons: [] });
 
 test("a check that throws becomes not_run and the rest still run", async () => {
@@ -73,14 +76,14 @@ test("selectChecks leaves out the named checks and rejects unknown names", async
 
 test("releaseChecks is empty without --pr, --base and --head, and needs all three together", async () => {
   const { releaseChecks } = await import("./run.mjs");
-  assert.deepEqual(releaseChecks({}), []);
-  assert.throws(() => releaseChecks({ pr: 1 }), /--pr, --base and --head/);
-  assert.throws(() => releaseChecks({ base: "a", head: "b" }), /--pr, --base and --head/);
+  assert.deepEqual(releaseChecks({ env: ENV }), []);
+  assert.throws(() => releaseChecks({ pr: 1 , env: ENV }), /--pr, --base and --head/);
+  assert.throws(() => releaseChecks({ base: "a", head: "b", env: ENV }), /--pr, --base and --head/);
 });
 
 test("releaseChecks gives the two release checks, which --skip can leave out", async () => {
   const { releaseChecks, selectChecks } = await import("./run.mjs");
-  const checks = releaseChecks({ pr: 7, base: "a", head: "b", client: {} });
+  const checks = releaseChecks({ pr: 7, base: "a", head: "b", client: {} , env: ENV });
   assert.deepEqual(checks.map((c) => c.checkName), ["release-sources", "release-bump"]);
   assert.deepEqual(selectChecks([pass("x"), ...checks].map((c, i) => (i ? c : Object.assign(c, { checkName: "x" }))), ["release-sources", "release-bump"]).map((c) => c.checkName), ["x"]);
 });
@@ -138,7 +141,7 @@ async function sdkRepo(headVersion, { versionAtBase = true } = {}) {
 }
 const bumpCheck = async (repo, overrides = {}) => {
   const { releaseChecks } = await import("./run.mjs");
-  const checks = releaseChecks({ pr: 1, base: repo.base, head: repo.head, repoRoot: repo.dir, client: {}, ...overrides });
+  const checks = releaseChecks({ pr: 1, base: repo.base, head: repo.head, repoRoot: repo.dir, client: {}, ...overrides , env: ENV });
   return (await runAll(checks.filter((c) => c.checkName === "release-bump")))[0];
 };
 
@@ -196,7 +199,7 @@ test("release-bump measures a branch behind main from its merge-base: main's SDK
 test("release-sources is not_run when git can't find the merge-base", async () => {
   const { releaseChecks } = await import("./run.mjs");
   const repo = await sdkRepo("1.0.0");
-  const checks = releaseChecks({ pr: 1, base: "0000000000000000000000000000000000000000", head: repo.head, repoRoot: repo.dir, client: {} });
+  const checks = releaseChecks({ pr: 1, base: "0000000000000000000000000000000000000000", head: repo.head, repoRoot: repo.dir, client: {} , env: ENV });
   const [r] = await runAll(checks.filter((c) => c.checkName === "release-sources"));
   assert.equal(r.status, "not_run");
   assert.match(r.reasons[0], /^git merge-base failed/);
@@ -258,7 +261,7 @@ test("exec decodes multi-byte UTF-8 split across output chunks", async () => {
 test("release-sources is not_run without GITHUB_REPOSITORY; release-bump doesn't need it", async () => {
   const { releaseChecks } = await import("./run.mjs");
   const repo = await sdkRepo("1.0.0");
-  const checks = releaseChecks({ pr: 1, base: repo.base, head: repo.head, repoRoot: repo.dir, repo: undefined, token: "t" });
+  const checks = releaseChecks({ pr: 1, base: repo.base, head: repo.head, repoRoot: repo.dir, env: { GITHUB_TOKEN: "t" } });
   const [sources, bump] = await runAll(checks);
   assert.equal(sources.status, "not_run");
   assert.deepEqual(sources.reasons, ["GITHUB_REPOSITORY is not set"]);
@@ -284,8 +287,24 @@ test("given the merge-base and changed files, the release checks don't recompute
   const subs = [];
   const run = (cmd, args, opts) => { subs.push(args[0]); return exec(cmd, args, opts); };
   const changedFiles = ["docs/a.mdx", "packages/py/tracing/src/uselemma_tracing/a.py"];
-  const checks = releaseChecks({ pr: 1, base: repo.base, head: repo.head, repoRoot: repo.dir, client: {}, exec: run, mergeBase: repo.base, changedFiles });
+  const checks = releaseChecks({ pr: 1, base: repo.base, head: repo.head, repoRoot: repo.dir, client: {}, exec: run, mergeBase: repo.base, changedFiles , env: ENV });
   const [bump] = await runAll(checks.filter((c) => c.checkName === "release-bump"));
   assert.equal(bump.details.warnings.length, 1);
   assert.ok(!subs.includes("merge-base") && !subs.includes("diff"), subs.join(", "));
+});
+
+test("releaseChecks never reads process.env itself: without an env it has no repository and no client", async () => {
+  const { releaseChecks } = await import("./run.mjs");
+  const saved = { repo: process.env.GITHUB_REPOSITORY, token: process.env.GITHUB_TOKEN };
+  process.env.GITHUB_REPOSITORY = "uselemma/lemma";
+  process.env.GITHUB_TOKEN = "x";
+  try {
+    const repo = await sdkRepo("1.0.0");
+    const [sources] = await runAll(releaseChecks({ pr: 1, base: repo.base, head: repo.head, repoRoot: repo.dir }).filter((c) => c.checkName === "release-sources"));
+    assert.deepEqual(sources.reasons, ["GITHUB_REPOSITORY is not set"]);
+  } finally {
+    for (const [k, v] of [["GITHUB_REPOSITORY", saved.repo], ["GITHUB_TOKEN", saved.token]]) {
+      if (v === undefined) delete process.env[k]; else process.env[k] = v;
+    }
+  }
 });

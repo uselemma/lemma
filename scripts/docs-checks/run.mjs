@@ -29,16 +29,18 @@ const GIT_TIMEOUT_MS = 30_000;
 
 /**
  * The release checks for a pull request: none without --pr, --base and --head; all three or none. The GitHub client is
- * for `repo` (GITHUB_REPOSITORY); without one, release-sources is not_run. release-bump needs no network.
+ * built from `env`'s GITHUB_REPOSITORY and GITHUB_TOKEN (empty unless given, so only the command line reads process.env); without a repository,
+ * release-sources is not_run. release-bump needs no network.
  */
-export function releaseChecks({ pr, base, head, main = base, repoRoot, client, exec: run = exec,
-  repo = process.env.GITHUB_REPOSITORY, token = process.env.GITHUB_TOKEN, mergeBase: knownMergeBase, changedFiles: knownChanged } = {}) {
+export function releaseChecks({ pr, base, head, main = base, repoRoot, client, exec: run = exec, env = {},
+  mergeBase: knownMergeBase, changedFiles: knownChanged } = {}) {
   const given = [pr, base, head].filter((v) => v !== undefined && v !== null && v !== "");
   if (given.length === 0) return [];
   if (given.length < 3) throw new Error("--pr, --base and --head must be given together");
   const number = Number(pr);
   if (!Number.isInteger(number) || number <= 0) throw new Error(`--pr must be a pull request number, not "${pr}"`);
-  const github = client ?? (repo ? makeClient({ token, repo }) : null);
+  const repo = env.GITHUB_REPOSITORY;
+  const github = client ?? (repo ? makeClient({ token: env.GITHUB_TOKEN, repo }) : null);
   const git = async (args) => {
     const r = await run("git", args, { cwd: repoRoot, timeoutMs: GIT_TIMEOUT_MS });
     if (r.code !== 0) throw new Error(`git ${args[0]} failed: ${(r.error || r.stderr || "timed out").trim()}`);
@@ -191,7 +193,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     named("mint-broken-links", () => runMintBrokenLinks({ docsDir, exec })),
     named("skill-mcp-tools", () => runSkillCheck({ repoRoot: repo, schemaPath: values.schema && resolve(values.schema) })),
     ...releaseChecks({
-      ...release, main: release.main ?? release.base, repoRoot: repo,
+      ...release, main: release.main ?? release.base, repoRoot: repo, env: process.env,
       changedFiles: release.changedFiles === undefined ? undefined : (await readFile(release.changedFiles, "utf8")).split("\n").filter(Boolean),
     }),
   ], skip, () => unreachableApiDescription({ docsDir }));

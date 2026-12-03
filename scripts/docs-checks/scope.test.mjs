@@ -47,6 +47,12 @@ test("scopeOutputs gives each flag and the --scope list", () => {
   assert.equal(scopeOutputs({ docs: false, skills: false, release: false }), "docs=false\nskills=false\nrelease=false\nscope=\n");
 });
 
+/** process.env without GITHUB_* and RUNNER_* variables, plus `extra`: the CLI sees the same environment locally and in Actions. */
+function cleanEnv(extra) {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !/^(GITHUB|RUNNER)_/.test(k)));
+  return { ...env, ...extra };
+}
+
 function git(cwd, ...args) {
   return execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], { cwd, encoding: "utf8" }).trim();
 }
@@ -78,7 +84,7 @@ test("the CLI writes the outputs, and the defaults without BASE", async () => {
   const out = join(dir, "out");
   writeFileSync(out, "");
   const script = fileURLToPath(new URL("./scope.mjs", import.meta.url));
-  execFileSync(process.execPath, [script], { cwd: dir, env: { ...process.env, BASE: "", GITHUB_OUTPUT: out } });
+  execFileSync(process.execPath, [script], { cwd: dir, env: cleanEnv({ BASE: "", GITHUB_OUTPUT: out }) });
   assert.equal(readFileSync(out, "utf8"), "docs=true\nskills=true\nrelease=false\nscope=docs,skills\n");
 });
 
@@ -120,7 +126,7 @@ test("on a pull request the CLI measures HEAD_SHA from its merge-base, and write
   const temp = mkdtempSync(join(tmpdir(), "scope-runner-"));
   const out = join(temp, "out");
   writeFileSync(out, "");
-  execFileSync(process.execPath, [fileURLToPath(new URL("./scope.mjs", import.meta.url))], { cwd: dir, env: { ...process.env, BASE: base, HEAD_SHA: headSha, GITHUB_OUTPUT: out, RUNNER_TEMP: temp } });
+  execFileSync(process.execPath, [fileURLToPath(new URL("./scope.mjs", import.meta.url))], { cwd: dir, env: cleanEnv({ BASE: base, HEAD_SHA: headSha, GITHUB_OUTPUT: out, RUNNER_TEMP: temp }) });
   const list = join(temp, "docs-changed-files.txt");
   assert.equal(readFileSync(out, "utf8"), `docs=true\nskills=false\nrelease=true\nscope=docs,release\nmerge_base=${base}\nchanged_files=${list}\n`);
   assert.equal(readFileSync(list, "utf8"), "docs/a.mdx\npackages/py/tracing/src/x.py\n");
