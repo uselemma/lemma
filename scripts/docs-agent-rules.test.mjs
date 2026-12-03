@@ -132,6 +132,19 @@ describe("build", () => {
     assert.ok(!crlf.includes("argument-hint"));
     assert.ok(!crlf.includes("\r"));
   });
+
+  it("builds the same file, hashes included, from CRLF and LF sources", async () => {
+    const lf = await build(await repoWith());
+    const crlf = await build(await repoWith({ writing: WRITING.replaceAll("\n", "\r\n"), changelog: CHANGELOG.replaceAll("\n", "\r\n"), agents: ROOT_AGENTS.replaceAll("\n", "\r\n") }));
+    assert.equal(crlf, lf);
+  });
+
+  it("tells the agent not to change version fields, and to say when a rule needs a file it can't read", async () => {
+    const text = await build(await repoWith());
+    const intro = text.slice(0, text.indexOf("# Lemma overlay"));
+    assert.match(intro, /Don’t change version fields/);
+    assert.match(intro, /outside this repository/);
+  });
 });
 
 describe("check", () => {

@@ -37,7 +37,7 @@ test("matching citations pass, counting skill files and operations", async () =>
 test("a citation the schema doesn't have fails with its location", async () => {
   const r = await runSkillCheck({ repoRoot: await repoWith({ "SKILL.md": "Intro.\nCall `transition_issues`." }), schemaPath: await schemaFile(SCHEMA) });
   assert.equal(r.status, "failed");
-  assert.equal(r.details.problems[0].path, "skills/lemma-x/SKILL.md");
+  assert.equal(r.details.problems[0].file, "skills/lemma-x/SKILL.md");
   assert.equal(r.details.problems[0].line, 2);
 });
 
@@ -77,5 +77,5 @@ test("reads the checker's structured result, not its log lines", async () => {
   const r = await runSkillCheck({ repoRoot: root, schemaPath: await schemaFile(SCHEMA) });
   assert.equal(r.status, "failed");
   assert.equal(r.details.operations, 7);
-  assert.deepEqual(r.details.problems, [{ path: "skills/lemma-x/SKILL.md", line: 3, message: "gone" }]);
+  assert.deepEqual(r.details.problems, [{ file: "skills/lemma-x/SKILL.md", line: 3, message: "gone" }]);
 });

@@ -48,7 +48,8 @@ export async function runSkillCheck({ repoRoot, schemaPath }) {
   }
   if (checked?.skipped) return notRun(`saved schema unusable: ${checked.skipped}`, { schemaSha256 });
 
-  const { operations, problems, warnings = [] } = checked ?? {};
+  const { operations, problems: found, warnings = [] } = checked ?? {};
+  const problems = Array.isArray(found) ? found.map(({ path, line, message }) => ({ file: path, line, message })) : found;
   if (!Number.isInteger(operations) || operations === 0 || !Array.isArray(problems)) {
     return notRun("skill check returned no usable result", { schemaSha256, checked });
   }

@@ -50,7 +50,7 @@ export async function runMintBrokenLinks({ docsDir, exec, timeoutMs = 300_000 })
     const reasons = [`${brokenCount} broken link(s) in ${found[2]} file(s)`];
     if (broken.length !== brokenCount) reasons.push(`parsed ${broken.length} of ${brokenCount} links from the report`);
     return result({ check: CHECK, status: "failed", checked: await countPages(docsDir), skipped: 0, reasons,
-      details: { brokenCount, broken } });
+      details: { brokenCount, broken, problems: broken.map((b) => ({ file: `docs/${b.file}`, message: `Broken link ${b.link}` })) } });
   }
   return unreadable();
 }

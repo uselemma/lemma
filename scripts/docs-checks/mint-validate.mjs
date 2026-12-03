@@ -22,7 +22,10 @@ export async function runMintValidate({ docsDir, exec, timeoutMs = 600_000 }) {
   }
 
   const checked = await countPages(docsDir);
-  const details = { summary: report.summary, diagnostics: report.diagnostics ?? [], build: report.build };
+  const diagnostics = report.diagnostics ?? [];
+  // `problems` is what the job shows: each diagnostic on its file, relative to the repo root.
+  const problems = diagnostics.map((d) => ({ ...(d.file ? { file: `docs/${d.file}` } : {}), ...(d.line ? { line: d.line } : {}), message: d.message ?? JSON.stringify(d) }));
+  const details = { summary: report.summary, diagnostics, problems, build: report.build };
   const reasons = [];
   if (!report.build.ran) reasons.push("strict build did not run");
   else if (!report.build.passed) reasons.push("strict build failed");
