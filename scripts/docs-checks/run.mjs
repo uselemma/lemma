@@ -2,10 +2,11 @@
 // Runs every docs safety check and exits 0 only when all of them passed.
 // Usage: node scripts/docs-checks/run.mjs --schema <saved openapi.json> [--skip <check>]... [--out <report.json>] [--repo <root>]
 //          [--pr <number> --base <sha> --head <sha> [--main <sha>]]   (adds the release checks)
+//          [--merge-base <sha>] [--changed-files <file>]   (scope.mjs's merge-base and changed paths, else computed)
 //          [--scope docs,skills,release]   (scope.mjs's answer; the release arguments then default to PR, BASE, HEAD_SHA and
 //                                           MAIN from the environment, and --main to origin/main)
 
-import { appendFile, writeFile } from "node:fs/promises";
+import { appendFile, readFile, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
@@ -31,7 +32,7 @@ const GIT_TIMEOUT_MS = 30_000;
  * for `repo` (GITHUB_REPOSITORY); without one, release-sources is not_run. release-bump needs no network.
  */
 export function releaseChecks({ pr, base, head, main = base, repoRoot, client, exec: run = exec,
-  repo = process.env.GITHUB_REPOSITORY, token = process.env.GITHUB_TOKEN } = {}) {
+  repo = process.env.GITHUB_REPOSITORY, token = process.env.GITHUB_TOKEN, mergeBase: knownMergeBase, changedFiles: knownChanged } = {}) {
   const given = [pr, base, head].filter((v) => v !== undefined && v !== null && v !== "");
   if (given.length === 0) return [];
   if (given.length < 3) throw new Error("--pr, --base and --head must be given together");
@@ -43,16 +44,17 @@ export function releaseChecks({ pr, base, head, main = base, repoRoot, client, e
     if (r.code !== 0) throw new Error(`git ${args[0]} failed: ${(r.error || r.stderr || "timed out").trim()}`);
     return r.stdout;
   };
-  // A PR's own change runs from where it branched off, not from base's tip; computed once for both checks.
+  // A PR's own change runs from where it branched off, not from base's tip; computed once for both checks, unless
+  // scope.mjs already did (`mergeBase`, `changedFiles`).
   let mb;
-  const branchPoint = () => (mb ??= mergeBase({ base, head, repoRoot, run }));
+  const branchPoint = () => (mb ??= knownMergeBase ? Promise.resolve({ commit: knownMergeBase }) : mergeBase({ base, head, repoRoot, run }));
   const notRun = (check, reason) => result({ check, status: "not_run", checked: null, skipped: null, reasons: [reason] });
   return [
     named("release-sources", async () => {
       if (!github) return notRun("release-sources", "GITHUB_REPOSITORY is not set");
       const { commit, error } = await branchPoint();
       if (error) return notRun("release-sources", error);
-      return runReleaseSources({ pr: number, base, head, main, mergeBase: commit, repoRoot, client: github });
+      return runReleaseSources({ pr: number, base, head, main, mergeBase: commit, changed: knownChanged, repoRoot, client: github });
     }),
     // Part C is advisory: when git can't answer, it warns instead of blocking the job.
     named("release-bump", async () => {
@@ -61,7 +63,7 @@ export function releaseChecks({ pr, base, head, main = base, repoRoot, client, e
         const { commit: from, error } = await branchPoint();
         if (error) throw new Error(error);
         const versionAt = async (sdk, side) => readVersion(sdk, await git(["show", `${side === "base" ? from : head}:${sdk.versionFile}`]));
-        const changedFiles = (await git(["diff", "--name-only", "--no-renames", "--end-of-options", from, head])).split("\n").filter(Boolean);
+        const changedFiles = knownChanged ?? (await git(["diff", "--name-only", "--no-renames", "--end-of-options", from, head])).split("\n").filter(Boolean);
         const r = await runReleaseBump({ changedFiles, versionAt });
         if (r?.status !== "not_run") return r;
         reason = r.reasons.join("; ");
@@ -85,16 +87,18 @@ export function parseScope(text) {
 
 /**
  * The checks to skip and the release checks' arguments. Without docs, the mint and skill checks are left out; with docs
- * but not skills, the skill check. The release checks run only when in scope, from the flags or else PR, BASE, HEAD_SHA
- * and MAIN in `env`. Without a scope (null), the flags are used as given.
+ * but not skills, the skill check. The release checks run only when in scope, from the flags or else PR, BASE, HEAD_SHA,
+ * MAIN, MERGE_BASE and CHANGED_FILES (a file listing the changed paths) in `env`. Without a scope (null), the flags are
+ * used as given.
  */
-export function scopePlan(scope, { skip = [], pr, base, head, main, env = {} } = {}) {
-  if (!scope) return { skip, release: { pr, base, head, main } };
+export function scopePlan(scope, { skip = [], pr, base, head, main, "merge-base": mergeBase, "changed-files": changedFiles, env = {} } = {}) {
+  if (!scope) return { skip, release: { pr, base, head, main, mergeBase, changedFiles } };
   const out = !scope.docs ? ["mint-validate", "mint-broken-links", "skill-mcp-tools"] : !scope.skills ? ["skill-mcp-tools"] : [];
   const skipped = [...new Set([...skip, ...out])];
   if (!scope.release) return { skip: skipped, release: {} };
   const or = (flag, name) => flag ?? (env[name] || undefined);
-  const release = { pr: or(pr, "PR"), base: or(base, "BASE"), head: or(head, "HEAD_SHA"), main: or(main, "MAIN") };
+  const release = { pr: or(pr, "PR"), base: or(base, "BASE"), head: or(head, "HEAD_SHA"), main: or(main, "MAIN"),
+    mergeBase: or(mergeBase, "MERGE_BASE"), changedFiles: or(changedFiles, "CHANGED_FILES") };
   if (!release.pr || !release.base || !release.head) throw new Error("the release scope needs PR, BASE and HEAD_SHA (or --pr, --base and --head)");
   return { skip: skipped, release };
 }
@@ -163,6 +167,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { values } = parseArgs({ options: {
     repo: { type: "string" }, schema: { type: "string" }, out: { type: "string" }, skip: { type: "string", multiple: true, default: [] },
     pr: { type: "string" }, base: { type: "string" }, head: { type: "string" }, main: { type: "string" }, scope: { type: "string" },
+    "merge-base": { type: "string" }, "changed-files": { type: "string" },
   } });
   const repo = values.repo ? resolve(values.repo) : fileURLToPath(new URL("../..", import.meta.url));
   const docsDir = join(repo, "docs");
@@ -185,7 +190,10 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     named("mint-validate", () => runMintValidate({ docsDir, exec })),
     named("mint-broken-links", () => runMintBrokenLinks({ docsDir, exec })),
     named("skill-mcp-tools", () => runSkillCheck({ repoRoot: repo, schemaPath: values.schema && resolve(values.schema) })),
-    ...releaseChecks({ ...release, main: release.main ?? release.base, repoRoot: repo }),
+    ...releaseChecks({
+      ...release, main: release.main ?? release.base, repoRoot: repo,
+      changedFiles: release.changedFiles === undefined ? undefined : (await readFile(release.changedFiles, "utf8")).split("\n").filter(Boolean),
+    }),
   ], skip, () => unreachableApiDescription({ docsDir }));
   // The mint checks run at the same time; install the CLI once first so two
   // npx installs don't race. A failed install shows up in the checks.

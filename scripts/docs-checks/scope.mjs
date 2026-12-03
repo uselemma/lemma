@@ -1,11 +1,15 @@
 #!/usr/bin/env node
 // Decides what the Docs workflow checks: docs, skills and the release checks.
 // On a pull request (BASE set), it reads the files the PR changed from where it
-// branched off (`git merge-base BASE HEAD`) and writes the answers to $GITHUB_OUTPUT.
+// branched off (`git merge-base BASE HEAD_SHA`, HEAD when HEAD_SHA is unset) and
+// writes the answers to $GITHUB_OUTPUT, with the merge-base and the path of a
+// file under $RUNNER_TEMP listing the changed files, so run.mjs reuses them.
 //
-// BASE=<base sha> node scripts/docs-checks/scope.mjs
+// BASE=<base sha> HEAD_SHA=<head sha> node scripts/docs-checks/scope.mjs
 
-import { appendFile } from "node:fs/promises";
+import { appendFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { exec } from "./exec.mjs";
 import { mergeBase } from "./release-commit.mjs";
@@ -29,27 +33,35 @@ export function decideScope({ pullRequest, changed }) {
   };
 }
 
-/** The files changed from merge-base(base, head) to head; throws when git fails. */
+/** merge-base(base, head) and the files changed from it to head: { mergeBase, changed }; throws when git fails. */
 export async function changedFiles({ base, head, repoRoot, run = exec }) {
   const { commit, error } = await mergeBase({ base, head, repoRoot, run });
   if (error) throw new Error(error);
   const r = await run("git", ["diff", "--name-only", "--no-renames", "--end-of-options", commit, head], { cwd: repoRoot, timeoutMs: GIT_TIMEOUT_MS });
   if (r.code !== 0) throw new Error(`git diff failed: ${(r.error || r.stderr || "timed out").trim()}`);
-  return r.stdout.split("\n").filter(Boolean);
+  return { mergeBase: commit, changed: r.stdout.split("\n").filter(Boolean) };
 }
 
-/** The step outputs: each flag, and `scope`, the list run.mjs takes as --scope. */
-export function scopeOutputs(scope) {
+/** The step outputs: each flag, `scope` (the list run.mjs takes as --scope), and on a pull request `merge_base` and `changed_files`. */
+export function scopeOutputs(scope, { mergeBase, changedFilesPath } = {}) {
   const names = ["docs", "skills", "release"];
-  return names.map((n) => `${n}=${scope[n]}\n`).join("") + `scope=${names.filter((n) => scope[n]).join(",")}\n`;
+  let out = names.map((n) => `${n}=${scope[n]}\n`).join("") + `scope=${names.filter((n) => scope[n]).join(",")}\n`;
+  if (mergeBase) out += `merge_base=${mergeBase}\n`;
+  if (changedFilesPath) out += `changed_files=${changedFilesPath}\n`;
+  return out;
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
   try {
     const base = process.env.BASE ?? "";
     const pullRequest = base !== "";
-    const changed = pullRequest ? await changedFiles({ base, head: "HEAD", repoRoot: process.cwd() }) : [];
-    const outputs = scopeOutputs(decideScope({ pullRequest, changed }));
+    let changed = [], mergeBase, changedFilesPath;
+    if (pullRequest) {
+      ({ mergeBase, changed } = await changedFiles({ base, head: process.env.HEAD_SHA || "HEAD", repoRoot: process.cwd() }));
+      changedFilesPath = join(process.env.RUNNER_TEMP || tmpdir(), "docs-changed-files.txt");
+      await writeFile(changedFilesPath, changed.map((p) => `${p}\n`).join(""));
+    }
+    const outputs = scopeOutputs(decideScope({ pullRequest, changed }), { mergeBase, changedFilesPath });
     process.stdout.write(outputs);
     if (process.env.GITHUB_OUTPUT) await appendFile(process.env.GITHUB_OUTPUT, outputs);
   } catch (error) {

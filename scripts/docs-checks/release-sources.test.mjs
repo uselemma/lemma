@@ -411,3 +411,12 @@ test("2: an Autopilot PR editing an SDK page that cites only non-SDK PRs fails l
   assert.equal(guide.skipped, "no cited PR changed SDK source");
   assert.deepEqual(guide.warnings, []);
 });
+
+test("1: a changed-files list passed in is used instead of git diff", async () => {
+  const { dir, c } = makeRepo();
+  const pr = docsPr(dir, c.r716);
+  const client = fakeClient(dir);
+  const r = await runReleaseSources({ pr: 999, base: pr.base, head: pr.head, repoRoot: dir, client, changed: ["README.md"] });
+  assert.deepEqual(r, { skipped: "no docs change", warnings: [] });
+  assert.deepEqual(client.calls, []);
+});

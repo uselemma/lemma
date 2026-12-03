@@ -21,13 +21,13 @@ class NotRun extends Error {}
 /**
  * Part A: fails a docs PR that cites SDK code no published release contains, and warns when a later release changed it.
  * The PR's own change is measured from `merge-base(base, head)` to `head` (pass `mergeBase` when it's already known), so
- * what main changed since the branch point isn't counted as the PR's. `main` is the current tip of main (defaults to
+ * what main changed since the branch point isn't counted as the PR's; `changed` is that diff's paths, when already known. `main` is the current tip of main (defaults to
  * `base`), used for cited PRs and releases.
  *
  * Phases: collect the citations and resolve the cited SDK PRs, resolve each SDK's release, evaluate each cited PR against
  * it, then apply the waiver and Autopilot policy and build the result.
  */
-export async function runReleaseSources({ pr, base, head, main = base, mergeBase: from, repoRoot, client, now = Date.now() }) {
+export async function runReleaseSources({ pr, base, head, main = base, mergeBase: from, changed, repoRoot, client, now = Date.now() }) {
   const git = gitHelpers(repoRoot);
   try {
     if (!from) {
@@ -36,7 +36,7 @@ export async function runReleaseSources({ pr, base, head, main = base, mergeBase
       from = mb.commit;
     }
     // 1. Only PRs that change docs pages.
-    const changed = (await git.orNotRun(["diff", "--name-only", "--no-renames", "--end-of-options", from, head])).split("\n").filter(Boolean);
+    changed ??= (await git.orNotRun(["diff", "--name-only", "--no-renames", "--end-of-options", from, head])).split("\n").filter(Boolean);
     const docs = changed.filter(isDocs);
     if (docs.length === 0) return { skipped: "no docs change", warnings: [] };
 

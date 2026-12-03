@@ -68,7 +68,8 @@ test("changedFiles measures from the merge-base: what base changed since the bra
   git(dir, "add", "-A"); git(dir, "commit", "-qm", "main");
   const base = git(dir, "rev-parse", "HEAD");
   git(dir, "checkout", "-q", "pr");
-  assert.deepEqual(await changedFiles({ base, head: "HEAD", repoRoot: dir }), ["README.md"]);
+  const mb = git(dir, "merge-base", base, "HEAD");
+  assert.deepEqual(await changedFiles({ base, head: "HEAD", repoRoot: dir }), { mergeBase: mb, changed: ["README.md"] });
   await assert.rejects(changedFiles({ base: "0000000000000000000000000000000000000000", head: "HEAD", repoRoot: dir }), /git merge-base failed/);
 });
 
@@ -94,4 +95,33 @@ test("the release scope follows SDKS and isDocs from release-sdks.mjs", async ()
   } finally {
     SDKS.pop();
   }
+});
+
+test("scopeOutputs adds the merge-base and the changed-files list's path when known", () => {
+  assert.equal(scopeOutputs({ docs: true, skills: false, release: true }, { mergeBase: "abc", changedFilesPath: "/t/changed.txt" }),
+    "docs=true\nskills=false\nrelease=true\nscope=docs,release\nmerge_base=abc\nchanged_files=/t/changed.txt\n");
+});
+
+test("on a pull request the CLI measures HEAD_SHA from its merge-base, and writes the merge-base and changed files", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "scope-pr-"));
+  git(dir, "init", "-q", "-b", "main");
+  put(dir, "README.md", "a\n");
+  git(dir, "add", "-A"); git(dir, "commit", "-qm", "init");
+  const base = git(dir, "rev-parse", "HEAD");
+  git(dir, "checkout", "-q", "-b", "pr");
+  put(dir, "docs/a.mdx", "# a\n");
+  put(dir, "packages/py/tracing/src/x.py", "x\n");
+  git(dir, "add", "-A"); git(dir, "commit", "-qm", "pr");
+  const headSha = git(dir, "rev-parse", "HEAD");
+  // The checkout's HEAD is elsewhere (on a pull request, GitHub's merge commit); HEAD_SHA is the PR's head.
+  git(dir, "checkout", "-q", "main");
+  put(dir, "skills/s.md", "s\n");
+  git(dir, "add", "-A"); git(dir, "commit", "-qm", "main moves");
+  const temp = mkdtempSync(join(tmpdir(), "scope-runner-"));
+  const out = join(temp, "out");
+  writeFileSync(out, "");
+  execFileSync(process.execPath, [fileURLToPath(new URL("./scope.mjs", import.meta.url))], { cwd: dir, env: { ...process.env, BASE: base, HEAD_SHA: headSha, GITHUB_OUTPUT: out, RUNNER_TEMP: temp } });
+  const list = join(temp, "docs-changed-files.txt");
+  assert.equal(readFileSync(out, "utf8"), `docs=true\nskills=false\nrelease=true\nscope=docs,release\nmerge_base=${base}\nchanged_files=${list}\n`);
+  assert.equal(readFileSync(list, "utf8"), "docs/a.mdx\npackages/py/tracing/src/x.py\n");
 });

@@ -60,15 +60,17 @@ jobs:
 
       # On main, scheduled and manual runs everything is checked except the
       # release check, which is about a PR's description and diff. On a pull
-      # request, scope.mjs reads what the PR changed since it branched off its
-      # base (the merge-base, as the checks do): the skill check runs only when
-      # skills or their check changed, so a production outage doesn't fail a
-      # docs-only change, and the release check runs when the PR changes docs
-      # pages or SDK source.
+      # request, scope.mjs reads what the PR's head changed since it branched
+      # off its base (the merge-base, as the checks do): the skill check runs
+      # only when skills or their check changed, so a production outage doesn't
+      # fail a docs-only change, and the release check runs when the PR changes
+      # docs pages or SDK source. It outputs the merge-base and a list of the
+      # changed files, which the release checks reuse.
       - name: Decide what to check
         id: scope
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/docs-checks/scope.mjs
 
       - name: Test the checks
@@ -98,6 +100,8 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          MERGE_BASE: ${{ steps.scope.outputs.merge_base }}
+          CHANGED_FILES: ${{ steps.scope.outputs.changed_files }}
         run: node scripts/docs-checks/run.mjs --schema "$RUNNER_TEMP/openapi.json" --out "$RUNNER_TEMP/docs-checks.json" --scope "$SCOPE"
 
       - uses: actions/upload-artifact@v4

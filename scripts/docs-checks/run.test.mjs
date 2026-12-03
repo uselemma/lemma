@@ -230,8 +230,8 @@ test("scopePlan leaves out what the scope doesn't cover, as the workflow did", a
 test("scopePlan takes the release arguments from flags, then PR, BASE, HEAD_SHA and MAIN", async () => {
   const { scopePlan, parseScope } = await import("./run.mjs");
   const env = { PR: "7", BASE: "b", HEAD_SHA: "h", MAIN: "m" };
-  assert.deepEqual(scopePlan(parseScope("docs,release"), { env }).release, { pr: "7", base: "b", head: "h", main: "m" });
-  assert.deepEqual(scopePlan(parseScope("release"), { pr: "8", env: { ...env, MAIN: "" } }).release, { pr: "8", base: "b", head: "h", main: undefined });
+  assert.deepEqual(scopePlan(parseScope("docs,release"), { env }).release, { pr: "7", base: "b", head: "h", main: "m", mergeBase: undefined, changedFiles: undefined });
+  assert.deepEqual(scopePlan(parseScope("release"), { pr: "8", env: { ...env, MAIN: "" } }).release, { pr: "8", base: "b", head: "h", main: undefined, mergeBase: undefined, changedFiles: undefined });
   // Out of scope, the release checks are left out even when the PR is known.
   assert.deepEqual(scopePlan(parseScope("docs"), { pr: "8", env }).release, {});
   assert.throws(() => scopePlan(parseScope("release"), { env: { PR: "7" } }), /PR, BASE and HEAD_SHA/);
@@ -240,7 +240,7 @@ test("scopePlan takes the release arguments from flags, then PR, BASE, HEAD_SHA 
 test("without --scope, the flags are used as given", async () => {
   const { scopePlan } = await import("./run.mjs");
   const out = scopePlan(null, { skip: ["mint-validate"], pr: "1", base: "b", head: "h", env: { PR: "9" } });
-  assert.deepEqual(out, { skip: ["mint-validate"], release: { pr: "1", base: "b", head: "h", main: undefined } });
+  assert.deepEqual(out, { skip: ["mint-validate"], release: { pr: "1", base: "b", head: "h", main: undefined, mergeBase: undefined, changedFiles: undefined } });
 });
 
 test("exec writes `input` to the command's stdin", async () => {
@@ -263,4 +263,29 @@ test("release-sources is not_run without GITHUB_REPOSITORY; release-bump doesn't
   assert.equal(sources.status, "not_run");
   assert.deepEqual(sources.reasons, ["GITHUB_REPOSITORY is not set"]);
   assert.equal(bump.status, "passed");
+});
+
+test("scopePlan passes on the merge-base and changed-files list, from flags or MERGE_BASE and CHANGED_FILES", async () => {
+  const { scopePlan, parseScope } = await import("./run.mjs");
+  const env = { PR: "7", BASE: "b", HEAD_SHA: "h", MAIN: "m", MERGE_BASE: "mb", CHANGED_FILES: "/t/c.txt" };
+  assert.deepEqual(scopePlan(parseScope("release"), { env }).release, { pr: "7", base: "b", head: "h", main: "m", mergeBase: "mb", changedFiles: "/t/c.txt" });
+  const flags = scopePlan(parseScope("release"), { "merge-base": "x", "changed-files": "/f", env: { ...env, MERGE_BASE: "", CHANGED_FILES: "" } }).release;
+  assert.equal(flags.mergeBase, "x");
+  assert.equal(flags.changedFiles, "/f");
+  const none = scopePlan(parseScope("release"), { env: { ...env, MERGE_BASE: "", CHANGED_FILES: "" } }).release;
+  assert.equal(none.mergeBase, undefined);
+  assert.equal(none.changedFiles, undefined);
+  assert.equal(scopePlan(null, { "merge-base": "x", "changed-files": "/f" }).release.mergeBase, "x");
+});
+
+test("given the merge-base and changed files, the release checks don't recompute them", async () => {
+  const { releaseChecks } = await import("./run.mjs");
+  const repo = await sdkRepo("1.0.0");
+  const subs = [];
+  const run = (cmd, args, opts) => { subs.push(args[0]); return exec(cmd, args, opts); };
+  const changedFiles = ["docs/a.mdx", "packages/py/tracing/src/uselemma_tracing/a.py"];
+  const checks = releaseChecks({ pr: 1, base: repo.base, head: repo.head, repoRoot: repo.dir, client: {}, exec: run, mergeBase: repo.base, changedFiles });
+  const [bump] = await runAll(checks.filter((c) => c.checkName === "release-bump"));
+  assert.equal(bump.details.warnings.length, 1);
+  assert.ok(!subs.includes("merge-base") && !subs.includes("diff"), subs.join(", "));
 });
