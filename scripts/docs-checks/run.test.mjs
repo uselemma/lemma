@@ -70,3 +70,49 @@ test("selectChecks leaves out the named checks and rejects unknown names", async
   assert.throws(() => selectChecks(checks, ["typo"]), /typo/);
   assert.throws(() => selectChecks(checks, ["a", "b"]), /no checks/);
 });
+
+test("releaseChecks is empty without --pr, --base and --head, and needs all three together", async () => {
+  const { releaseChecks } = await import("./run.mjs");
+  assert.deepEqual(releaseChecks({}), []);
+  assert.throws(() => releaseChecks({ pr: 1 }), /--pr, --base and --head/);
+  assert.throws(() => releaseChecks({ base: "a", head: "b" }), /--pr, --base and --head/);
+});
+
+test("releaseChecks gives the two release checks, which --skip can leave out", async () => {
+  const { releaseChecks, selectChecks } = await import("./run.mjs");
+  const checks = releaseChecks({ pr: 7, base: "a", head: "b", client: {} });
+  assert.deepEqual(checks.map((c) => c.checkName), ["release-sources", "release-bump"]);
+  assert.deepEqual(selectChecks([pass("x"), ...checks].map((c, i) => (i ? c : Object.assign(c, { checkName: "x" }))), ["release-sources", "release-bump"]).map((c) => c.checkName), ["x"]);
+});
+
+test("a check that reports it skipped is kept with its reason and warnings, out of the results", async () => {
+  const { partition } = await import("./run.mjs");
+  const skips = Object.assign(async () => ({ skipped: "no code PR cited", warnings: [{ file: "docs/a.mdx", message: "m" }] }), { checkName: "release-sources" });
+  const outcomes = await runAll([skips, Object.assign(pass("ok"), { checkName: "ok" })]);
+  const { results, skipped } = partition(outcomes, ["mint-validate"]);
+  assert.deepEqual(results.map((r) => r.check), ["ok"]);
+  assert.deepEqual(skipped, [
+    { check: "mint-validate", reason: "not in scope for this change", warnings: [] },
+    { check: "release-sources", reason: "no code PR cited", warnings: [{ file: "docs/a.mdx", message: "m" }] },
+  ]);
+  assert.equal(exitCode(results, skipped), 0);
+  assert.equal(exitCode([], []), 1);
+});
+
+test("the API description is probed only when a mint check is selected", async () => {
+  const { prepareChecks } = await import("./run.mjs");
+  const mk = (name) => Object.assign(pass(name), { checkName: name });
+  let probes = 0;
+  const probe = async () => { probes += 1; return "API down"; };
+  const releaseOnly = await prepareChecks([mk("mint-validate"), mk("release-sources")], ["mint-validate"], probe);
+  assert.equal(probes, 0);
+  assert.equal(releaseOnly.apiDown, null);
+  assert.deepEqual(releaseOnly.checks.map((c) => c.checkName), ["release-sources"]);
+
+  const withMint = await prepareChecks([mk("mint-validate"), mk("release-sources")], [], probe);
+  assert.equal(probes, 1);
+  assert.equal(withMint.apiDown, "API down");
+  const results = await runAll(withMint.checks);
+  assert.deepEqual(results.map((r) => [r.check, r.status]), [["mint-validate", "not_run"], ["release-sources", "passed"]]);
+  assert.deepEqual(results[0].reasons, ["API down"]);
+});
