@@ -1,6 +1,6 @@
 # Docs checks
 
-Checks every change to `docs/` and `skills/`, whoever writes it. The [Docs workflow](../../.github/workflows/docs.yml) runs on every pull request, on `main` and weekly, so it can be a required check, and skips the work when a PR changes neither. On a pull request, the skill check runs only when skills or their check changed, so a production outage doesn't fail a docs-only change; `--skip <check>` leaves a check out.
+Checks every change to `docs/` and `skills/`, whoever writes it. The [Docs workflow](../../.github/workflows/docs.yml) runs on every pull request, on `main` and weekly, so it can be a required check, and skips the work when a PR changes neither. [`scope.mjs`](scope.mjs) decides what to check from the files a pull request changed since it branched off its base (`git merge-base`, as the release checks measure it): the skill check runs only when skills or their check changed, so a production outage doesn't fail a docs-only change. The workflow passes its answer as `--scope docs,skills,release`, and `run.mjs` leaves out what isn't in scope; `--skip <check>` leaves a check out.
 
 ```sh
 curl -fsS https://api.uselemma.ai/openapi.json -o /tmp/openapi.json
@@ -26,7 +26,7 @@ Each check returns one status:
 
 ## Release checks
 
-Docs publish when they merge, but an SDK change reaches users only when a release ships it, so docs can describe behavior nobody can install yet. The release checks run only on pull requests that change docs pages (`docs/`, except the generated `docs/.mintlify/`) or SDK source under `packages/{ts,py,go}/tracing/`. The workflow passes `--pr`, `--base`, `--head` and `--main`; without them `run.mjs` leaves both checks out. They read the PR's description, files and labels from the GitHub API with `GITHUB_TOKEN` when they run, so "Re-run jobs" sees the current text and labels; a missing token is `not_run`.
+Docs publish when they merge, but an SDK change reaches users only when a release ships it, so docs can describe behavior nobody can install yet. The release checks run only on pull requests that change docs pages (`docs/`, except the generated `docs/.mintlify/`) or SDK source under `packages/{ts,py,go}/tracing/`. With `release` in `--scope`, `run.mjs` reads the PR's number and commits from `PR`, `BASE` and `HEAD_SHA` in the environment (or `--pr`, `--base` and `--head`) and compares against `origin/main`'s tip (or `MAIN`, or `--main`); without the release scope or those arguments it leaves both checks out. They read the PR's description, files and labels from the GitHub API with `GITHUB_TOKEN` when they run, so "Re-run jobs" sees the current text and labels; a missing token is `not_run`.
 
 ### `Based on` lines
 
@@ -60,6 +60,6 @@ The label turns Part A's failures into warnings, and the summary says the label 
 
 ### Rerun on release
 
-A PR's result goes stale when an SDK releases after the check ran. The workflow's `rerun` job runs when the "Publish uselemma-tracing (PyPI)" or "Publish @uselemma/tracing (npm)" workflow completes successfully, and on new `packages/go/tracing/v*` tags. It waits 3 minutes for the registries' caches to serve the new version, then [`rerun-docs-prs.mjs`](rerun-docs-prs.mjs) finds the open PRs that change docs pages and reruns the latest completed Docs run for each PR's head commit. It's the only job that can rerun workflows (`actions: write`): it never runs on pull requests and checks out only the default branch, never PR code. The `checks` job doesn't run on those events, since they have no PR to check.
+A PR's result goes stale when an SDK releases after the check ran. The workflow's `rerun` job runs when the "Publish uselemma-tracing (PyPI)" or "Publish @uselemma/tracing (npm)" workflow completes successfully, and on new `packages/go/tracing/v*` tags. After an npm or PyPI publish, [`rerun-docs-prs.mjs`](rerun-docs-prs.mjs) first waits until each registry serves the version in the default branch's version file, since their caches can serve the old one for a few minutes; it polls with backoff from 10 seconds to a minute, and after 15 minutes it warns naming the SDK and both versions and reruns anyway. A Go tag needs no wait. It then finds the open PRs that change docs pages and reruns the latest completed Docs run for each PR's head commit. Its GitHub and registry requests go through [`release-client.mjs`](release-client.mjs), like the release checks'. It's the only job that can rerun workflows (`actions: write`): it never runs on pull requests and checks out only the default branch, never PR code. The `checks` job doesn't run on those events, since they have no PR to check.
 
 It skips a PR whose last Docs run is over 30 days old, since GitHub won't rerun it (push to the PR instead), and posts a notice for a run still in progress, which may have started before the release; rerun that one by hand.
