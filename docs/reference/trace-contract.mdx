@@ -229,6 +229,18 @@ The TypeScript SDK caps each string value at 65,536 UTF-16 code units (about 64&
 
 The Python SDK applies the same 65,536-character cap in Unicode code points and sends `bytes`, `bytearray`, and `memoryview` values as `"[binary N bytes]"`. The Go SDK applies the same 65,536-code-point cap and sends `[]byte` values as `"[binary N bytes]"` when passed directly or nested inside `map[string]any` or `[]any`.
 
+#### Values the Python SDK replaces
+
+The Python SDK sends the rest of a trace unchanged when one value can’t be encoded, replacing that value with `"[unserializable: <type>]"` using the value’s class name:
+
+- **Reference cycle**: the container that closes the cycle
+- **Object whose `str()` raises**: the failing object
+- **pydantic model that can’t be dumped**: the whole model
+
+It sends `NaN`, `inf`, and `-inf` as `null`, as `JSON.stringify` does.
+
+It sends a pydantic model, a dataclass, or a LangChain document as its fields, and a LangChain message as `{role, content, ...}`. It sends datetimes as ISO 8601 text, enums as their value, sets as lists, and any other object JSON can’t represent as its `str()`.
+
 ### Payload shaping hooks and sentinels
 
 All three SDKs run the same optional client-side shaping pipeline before encoding and sending a trace, in this exact order:
