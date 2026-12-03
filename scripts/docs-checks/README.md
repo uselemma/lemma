@@ -13,6 +13,8 @@ node --test 'scripts/docs-checks/*.test.mjs'
 | `mint-validate` | `mint@4.3.121 validate --format json` in `docs/`, including the strict build |
 | `mint-broken-links` | `mint@4.3.121 broken-links --check-anchors --check-redirects` in `docs/` |
 | `skill-mcp-tools` | [`check-skill-mcp-tools.mjs`](../check-skill-mcp-tools.mjs) against the downloaded API description |
+| `release-sources` | [`release-sources.mjs`](release-sources.mjs): the code PRs a docs PR cites are in a published SDK release |
+| `release-bump` | [`release-bump.mjs`](release-bump.mjs): warns when a PR changes SDK source and docs without a release |
 
 Each check returns one status:
 
@@ -21,3 +23,40 @@ Each check returns one status:
 - **`not_run`**: it couldn't run. For example, the CLI didn't start, it timed out, its output was unreadable, the strict build was skipped, or the API description was missing or unusable. This fails the job, the same as a failure.
 
 `run.mjs` runs the checks at the same time and exits 0 only when every check passed. Before the mint checks, it fetches each remote `openapi` source in `docs.json`: when one can't be fetched, both mint checks report `not_run` with that reason, since mint would otherwise report the API reference's pages as missing and its links as broken. Each check lists its problems in `details.problems` (`file`, `line`, `message`); `report.mjs` prints each as a GitHub annotation on its file, and the job summary lists every check and what it found. The Mintlify CLI version is pinned so a new Mintlify release doesn't change results (its own dependencies aren't pinned); bump `MINT` in `mint-validate.mjs` on purpose. The [fixtures](fixtures/) are captured CLI output that the tests parse.
+
+## Release checks
+
+Docs publish when they merge, but an SDK change reaches users only when a release ships it, so docs can describe behavior nobody can install yet. The release checks run only on pull requests that change docs pages (`docs/`, except the generated `docs/.mintlify/`) or SDK source under `packages/{ts,py,go}/tracing/`. The workflow passes `--pr`, `--base`, `--head` and `--main`; without them `run.mjs` leaves both checks out. They read the PR's description, files and labels from the GitHub API with `GITHUB_TOKEN` when they run, so "Re-run jobs" sees the current text and labels; a missing token is `not_run`.
+
+### `Based on` lines
+
+A docs PR lists the code PRs it documents on a line that starts with `Based on`, as links or `#N`:
+
+```text
+Based on #281 and https://github.com/uselemma/lemma/pull/290
+```
+
+Only those lines count. Citations in code spans or fences, other repositories' PRs and the PR's own number are ignored. Mintlify's agent rules ([`docs-agent-rules.mjs`](../docs-agent-rules.mjs)) tell it to write this line.
+
+### `release-sources` (Part A)
+
+Runs only when the PR changes docs pages. For each cited PR that changed an SDK's shipped source, it checks the merge commit against the published release: npm and PyPI's latest version, or the newest `packages/go/tracing/v*` tag for Go. A PR that bumps the version itself counts as the release.
+
+- **Fails** when a cited SDK PR isn't merged or no published release contains it, or when Mintlify's app edits a page naming an SDK package and cites nothing.
+- **Warns** when a later commit changed the same files after the cited PR, or when a person's PR edits an SDK page and cites nothing.
+- **Not run** when a registry, a tag lookup or the API fails, or when a publish is still in progress for a newer version; rerun the job later.
+- Left out, listed as skipped, when the PR changes no docs pages, cites no code PR, or cites none that changed SDK source.
+
+The message names the SDK, the version, the PR and what to do: wait for the publish, bump the version, or push the Go tag.
+
+### `release-bump` (Part C)
+
+Warns, and never fails, when a PR changes an SDK's source and docs pages together. For npm and PyPI it warns when the version field didn't change; for Go it always warns, since Go publishes only when a maintainer pushes the `packages/go/tracing/v<Version>` tag. It needs no network, and when git can't answer it warns instead of failing.
+
+### The `release-check: skip` label
+
+The label turns Part A's failures into warnings, and the summary says the label waived them. It counts only when the latest time it was added was by a person, not a bot, so Mintlify's app can't waive its own PR. Whoever adds it leaves the reason in a PR comment. Adding or removing it reruns the workflow.
+
+### Rerun on release
+
+A PR's result goes stale when an SDK releases after the check ran. The workflow's `rerun` job runs on pushes to `main` that change a version field (`packages/ts/tracing/package.json`, `packages/py/tracing/pyproject.toml`, `packages/go/tracing/version.go`) and on new `packages/go/tracing/v*` tags. [`rerun-docs-prs.mjs`](rerun-docs-prs.mjs) finds the open PRs that change docs pages and reruns the latest completed Docs run for each PR's head commit. It's the only job that can rerun workflows (`actions: write`): it never runs on pull requests and checks out only the default branch, never PR code.

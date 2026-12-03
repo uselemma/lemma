@@ -145,6 +145,12 @@ describe("build", () => {
     assert.match(intro, /Don’t change version fields/);
     assert.match(intro, /outside this repository/);
   });
+
+  it("asks the agent to list the code PRs it documents on a Based on line", async () => {
+    const text = await build(await repoWith());
+    const intro = text.slice(0, text.indexOf("# Lemma overlay"));
+    assert.match(intro, /start(s)? with `Based on`/);
+  });
 });
 
 describe("check", () => {

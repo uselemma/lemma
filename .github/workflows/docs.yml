@@ -4,31 +4,52 @@ name: Docs
 # filtered by paths never reports on other PRs, and they wait for it forever.
 # The scope step skips the work when nothing it checks changed.
 on:
+  # A description edit or the skip label changes the release check's answer,
+  # so those events rerun it; the other checks rerun too, about 30 seconds each.
   pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
   push:
     branches:
       - main
+    # Go publishes when a maintainer pushes this tag; the rerun job reruns
+    # open docs PRs so their release check sees it.
+    tags:
+      - "packages/go/tracing/v*"
   # The MCP catalog changes in another repository, so a weekly run catches a
   # tool the platform retires after the skills last changed.
   schedule:
     - cron: "23 7 * * 1"
   workflow_dispatch:
 
+# Quick edits to a PR cancel its older run; runs on main and scheduled runs
+# are never cancelled.
+concurrency:
+  group: docs-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
 jobs:
   checks:
+    if: ${{ !startsWith(github.ref, 'refs/tags/') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # The release check reads the PR, its files and its label events.
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      # On main, scheduled and manual runs everything is checked. On a pull
+      # On main, scheduled and manual runs everything is checked except the
+      # release check, which is about a PR's description and diff. On a pull
       # request, the skill check runs only when skills or their check changed,
-      # so a production outage doesn't fail a docs-only change.
+      # so a production outage doesn't fail a docs-only change, and the release
+      # check runs when the PR changes docs pages or SDK source.
       - name: Decide what to check
         id: scope
         env:
@@ -37,15 +58,21 @@ jobs:
           if [ -z "$BASE" ]; then
             echo "docs=true" >> "$GITHUB_OUTPUT"
             echo "skills=true" >> "$GITHUB_OUTPUT"
+            echo "release=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           changed="$(git diff --name-only --no-renames "$BASE" HEAD)"
           has() { if grep -qE "$1" <<< "$changed"; then echo true; else echo false; fi; }
           echo "docs=$(has '^(docs/|skills/|scripts/docs-checks/|scripts/check-skill-mcp-tools|scripts/docs-agent-rules|\.agents/skills/lemma-(writing-guidelines|changelog)/|AGENTS\.md$|\.github/workflows/docs\.yml)')" >> "$GITHUB_OUTPUT"
           echo "skills=$(has '^(skills/|scripts/docs-checks/|scripts/check-skill-mcp-tools|\.github/workflows/docs\.yml)')" >> "$GITHUB_OUTPUT"
+          if grep -vE '^docs/\.mintlify/' <<< "$changed" | grep -qE '^(docs/|packages/(ts|py|go)/tracing/)'; then
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - uses: actions/setup-node@v4
-        if: steps.scope.outputs.docs == 'true'
+        if: steps.scope.outputs.docs == 'true' || steps.scope.outputs.release == 'true'
         with:
           node-version: 24
 
@@ -63,15 +90,89 @@ jobs:
         if: ${{ !cancelled() && steps.scope.outputs.skills == 'true' }}
         run: curl -fsS --max-time 60 https://api.uselemma.ai/openapi.json -o "$RUNNER_TEMP/openapi.json" || echo "::warning::Couldn't download the API description."
 
-      - name: Validate pages, links and skill citations
-        if: ${{ !cancelled() && steps.scope.outputs.docs == 'true' }}
+      # The PR's number and commits come in through env, never into the script
+      # text; the release check reads the PR's description and labels from the
+      # API itself, so a "Re-run jobs" sees the current ones.
+      - name: Validate pages, links, skill citations and releases
+        if: ${{ !cancelled() && (steps.scope.outputs.docs == 'true' || steps.scope.outputs.release == 'true') }}
         env:
-          SKIP: ${{ steps.scope.outputs.skills != 'true' && '--skip skill-mcp-tools' || '' }}
-        run: node scripts/docs-checks/run.mjs --schema "$RUNNER_TEMP/openapi.json" --out "$RUNNER_TEMP/docs-checks.json" $SKIP
+          GITHUB_TOKEN: ${{ github.token }}
+          DOCS: ${{ steps.scope.outputs.docs }}
+          SKILLS: ${{ steps.scope.outputs.skills }}
+          RELEASE: ${{ steps.scope.outputs.release }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          args=(--schema "$RUNNER_TEMP/openapi.json" --out "$RUNNER_TEMP/docs-checks.json")
+          if [ "$DOCS" != "true" ]; then
+            args+=(--skip mint-validate --skip mint-broken-links --skip skill-mcp-tools)
+          elif [ "$SKILLS" != "true" ]; then
+            args+=(--skip skill-mcp-tools)
+          fi
+          if [ "$RELEASE" = "true" ]; then
+            main="$(git rev-parse origin/main)"
+            args+=(--pr "$PR" --base "$BASE" --head "$HEAD_SHA" --main "$main")
+          fi
+          node scripts/docs-checks/run.mjs "${args[@]}"
 
       - uses: actions/upload-artifact@v4
-        if: ${{ always() && steps.scope.outputs.docs == 'true' }}
+        if: ${{ always() && (steps.scope.outputs.docs == 'true' || steps.scope.outputs.release == 'true') }}
         with:
           name: docs-checks
           path: ${{ runner.temp }}/docs-checks.json
           if-no-files-found: ignore
+
+  # A PR's release check goes stale when an SDK releases after it ran. After a
+  # version field changes on main, or a Go tag is pushed, this reruns the
+  # latest Docs run of each open PR that changes docs. It is the only job that
+  # can rerun workflows, so it never runs on pull requests and checks out only
+  # the default branch, never PR code.
+  rerun:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: write
+      pull-requests: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Decide whether an SDK released
+        id: decide
+        env:
+          REF: ${{ github.ref }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.event.after }}
+        run: |
+          case "$REF" in
+            refs/tags/packages/go/tracing/v*) echo "rerun=true" >> "$GITHUB_OUTPUT"; exit 0 ;;
+            refs/heads/main) ;;
+            *) echo "rerun=false" >> "$GITHUB_OUTPUT"; exit 0 ;;
+          esac
+          if changed="$(git diff --name-only --no-renames "$BEFORE" "$AFTER")"; then
+            if grep -qxE 'packages/ts/tracing/package\.json|packages/py/tracing/pyproject\.toml|packages/go/tracing/version\.go' <<< "$changed"; then
+              echo "rerun=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "rerun=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "::notice::Couldn't compare $BEFORE and $AFTER, so docs PRs are rerun anyway."
+            echo "rerun=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-node@v4
+        if: steps.decide.outputs.rerun == 'true'
+        with:
+          node-version: 24
+
+      - name: Rerun open docs PRs
+        if: steps.decide.outputs.rerun == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: node scripts/docs-checks/rerun-docs-prs.mjs
