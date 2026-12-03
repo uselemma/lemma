@@ -694,6 +694,17 @@ describe("Canonical SDK Trace Contract (v1)", () => {
       );
     });
 
+    it("renders a schema-valid v1-envelope-example section", () => {
+      const sections = renderContractDocSections(schema, fixtures);
+      const match = /```json\n([\s\S]+?)\n```/.exec(
+        sections["v1-envelope-example"],
+      );
+      assert.ok(match, "expected fenced json block in v1-envelope-example");
+      const parsed = JSON.parse(match[1]);
+      assert.deepEqual(validator.validate(parsed).errors, []);
+      assert.deepEqual(checkCrossFieldInvariants(parsed), []);
+    });
+
     it("accepts a real fixture mutated in memory only when valid", () => {
       const multi = clone(
         fixtures.find((f) => f.name === "multi-turn-tool-calls.json").data,

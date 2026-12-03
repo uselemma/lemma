@@ -577,6 +577,43 @@ function requireFixtureSpan(fixture, fixtureName, predicate, label) {
   return span;
 }
 
+function renderEnvelopeExample(fixturesByName) {
+  const allKinds = fixturesByName.get("all-span-kinds.json");
+  if (!allKinds) {
+    throw new Error("Expected all-span-kinds.json fixture");
+  }
+
+  const generation = requireFixtureSpan(
+    allKinds,
+    "all-span-kinds.json",
+    (s) => s.id === "gen-answer",
+    'id === "gen-answer"',
+  );
+  const tool = requireFixtureSpan(
+    allKinds,
+    "all-span-kinds.json",
+    (s) => s.id === "tool-notify",
+    'id === "tool-notify"',
+  );
+
+  const envelope = {
+    schema_version: allKinds.schema_version,
+    project_id: allKinds.project_id,
+    trace: {
+      ...allKinds.trace,
+      spans: [generation, tool],
+    },
+  };
+
+  return [
+    "This canonical `v1` envelope, extracted from `contract/fixtures/all-span-kinds.json`, shows `schema_version: 1`, `environment`, `tags`, top-level `generation` and `tool` wire fields, and provenance-only `attributes`.",
+    "",
+    "```json",
+    JSON.stringify(envelope, null, 2),
+    "```",
+  ].join("\n");
+}
+
 function renderFixtureExamples(fixturesByName) {
   const multiTurn = fixturesByName.get("multi-turn-tool-calls.json");
   const allKinds = fixturesByName.get("all-span-kinds.json");
@@ -614,7 +651,7 @@ function renderFixtureExamples(fixturesByName) {
   const blocks = [
     "### Canonical generation span with replayed tool results",
     "",
-    "This example from `contract/fixtures/multi-turn-tool-calls.json` shows a `generation` span with `provider`, 1-to-1 `role: \"tool\"` messages carrying `is_error`, structured `reasoning` + `text` output blocks, explicit zero vs omitted `usage`, `finish_reason`, and `time_to_first_token_ms`.",
+    "This example from `contract/fixtures/multi-turn-tool-calls.json` shows a `generation` span with `provider`, 1-to-1 `role: \"tool\"` messages carrying `is_error`, structured `reasoning` and `text` output blocks, explicit zero and omitted `usage`, `finish_reason`, and `time_to_first_token_ms`.",
     "",
     "```json",
     JSON.stringify(gen2, null, 2),
@@ -646,6 +683,7 @@ export function renderContractDocSections(schema, fixtures) {
   const spanKinds = deriveSpanKinds(schema);
 
   return {
+    "v1-envelope-example": renderEnvelopeExample(fixturesByName),
     "v1-envelope-fields": renderPropertiesTable(schema, schema),
     "v1-trace-fields": renderPropertiesTable(schema, schema.$defs.Trace),
     "v1-span-kinds": renderSpanKindsTable(spanKinds),
