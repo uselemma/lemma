@@ -73,14 +73,14 @@ const pyPull = (n, mergeCommit, extra = {}) => ({
 });
 
 /** A fake client; `contains` asks the temp repo. Calls are recorded in `calls`. */
-function fakeClient(dir, { body = "", author = { login: "dev", type: "User" }, pulls = {}, published = {}, heads = {}, waived = false, fail } = {}) {
+function fakeClient(dir, { body = "", author = { login: "dev", type: "User" }, pulls = {}, published = {}, heads = {}, waived = false, labels = waived ? ["release-check: skip"] : [], fail } = {}) {
   const calls = [];
   const rec = (name, ...args) => { calls.push([name, ...args]); if (fail?.[name]) throw fail[name]; };
   return {
     calls,
     async pull(n) {
       rec("pull", n);
-      if (n === 999) return { number: 999, state: "open", merged: false, mergeCommit: "x", baseRef: "main", headRef: "docs-pr", body, author, labels: [], files: [] };
+      if (n === 999) return { number: 999, state: "open", merged: false, mergeCommit: "x", baseRef: "main", headRef: "docs-pr", body, author, labels, files: [] };
       return pulls[n] ?? null;
     },
     async mergedPullForHead(ref) { rec("mergedPullForHead", ref); return heads[ref] ?? null; },
@@ -369,4 +369,14 @@ test("1: a merge-base git can't find is not run", async () => {
   const r = await runReleaseSources({ pr: 999, base: "0000000000000000000000000000000000000000", head: pr.head, repoRoot: dir, client: fakeClient(dir) });
   assert.equal(r.status, "not_run");
   assert.match(r.reasons[0], /^git merge-base failed/);
+});
+
+test("11: a removed skip label no longer waives, even though a person once added it", async () => {
+  const { dir, c } = makeRepo();
+  const m210 = commit(dir, { [SERIALIZE]: "v4\n" }, "#210 after 7.16.0");
+  const pr = docsPr(dir, m210);
+  const r = await run(dir, pr, fakeClient(dir, { body: "Based on #210", pulls: { 210: pyPull(210, m210) }, waived: true, labels: [] }));
+  assert.equal(r.status, "failed", JSON.stringify(r));
+  const autopilot = await run(dir, docsPr(dir, c.r716), fakeClient(dir, { author: { login: "mintlify[bot]", type: "Bot" }, waived: true, labels: [] }));
+  assert.equal(autopilot.status, "failed", JSON.stringify(autopilot));
 });

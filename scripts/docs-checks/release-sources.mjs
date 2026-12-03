@@ -52,8 +52,10 @@ export async function runReleaseSources({ pr, base, head, main = base, mergeBase
     const self = await client.pull(pr);
     if (!self) throw new NotRun(`#${pr} isn't a pull request.`);
     const { cited, ignored } = parseCitations(self.body, pr);
+    // The label waives only while it's on the PR and the latest time it was added was by a person.
     const waive = async (problems, warnings) =>
-      (await client.labelAddedByHuman(pr, SKIP_LABEL)) ? [...warnings, ...problems, { message: `waived by the ${SKIP_LABEL} label` }] : null;
+      ((self.labels ?? []).includes(SKIP_LABEL) && (await client.labelAddedByHuman(pr, SKIP_LABEL)))
+        ? [...warnings, ...problems, { message: `waived by the ${SKIP_LABEL} label` }] : null;
 
     // 2. No citations: warn a person, fail Autopilot, when a changed page documents an SDK.
     if (cited.length === 0) {
