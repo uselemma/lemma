@@ -124,18 +124,35 @@ test("an unparseable version file at or after the published release is not_run",
   assert.match(r.notRun, /packages\/ts\/tracing\/package\.json/);
 });
 
-test("reads from the newest version-file commit back, and stops at the end of the published version's run", async () => {
+test("reads every version in one git cat-file --batch after the log, newest first", async () => {
   const { dir, c2 } = makeRepo();
   const c3 = commit(dir, { [ts.versionFile]: pkg("7.17.0") }, "v7.17.0", "2026-01-05T00:00:00Z");
-  const shown = [];
+  const calls = [];
   const run = (cmd, args, opts) => {
-    if (args[0] === "show") shown.push(args[1].split(":")[0]);
+    calls.push({ sub: args[0], args, input: opts.input });
     return exec(cmd, args, opts);
   };
   const r = await releaseCommit({ sdk: ts, published: { version: "7.16.0" }, base: "main", repoRoot: dir, run });
   assert.deepEqual(r, { commit: c2, newer: { version: "7.17.0", commit: c3, time: Date.parse("2026-01-05T00:00:00Z") } });
-  // 7.17.0, 7.16.0, then 7.15.0 ends 7.16.0's run; the commits before it aren't read.
-  assert.equal(shown.length, 3);
+  assert.deepEqual(calls.map((c) => c.sub), ["log", "cat-file"]);
+  assert.deepEqual(calls[1].args, ["cat-file", "--batch"]);
+  const asked = calls[1].input.split("\n").filter(Boolean);
+  assert.equal(asked[0], `${c3}:${ts.versionFile}`, "newest first");
+  assert.ok(asked.every((l) => l.endsWith(`:${ts.versionFile}`)));
+});
+
+test("a version file with multi-byte characters is read whole", async () => {
+  const { dir } = makeRepo();
+  const c3 = commit(dir, { [ts.versionFile]: JSON.stringify({ name: "@uselemma/tracing", description: "tracé ✓", version: "7.17.0" }) }, "v7.17.0", "2026-01-05T00:00:00Z");
+  const r = await releaseCommit({ sdk: ts, published: { version: "7.17.0" }, base: "main", repoRoot: dir });
+  assert.deepEqual(r, { commit: c3 });
+});
+
+test("a cat-file failure is not_run", async () => {
+  const { dir } = makeRepo();
+  const run = (cmd, args, opts) => (args[0] === "cat-file" ? { code: 128, stdout: "", stderr: "fatal: boom" } : exec(cmd, args, opts));
+  const r = await releaseCommit({ sdk: ts, published: { version: "7.16.0" }, base: "main", repoRoot: dir, run });
+  assert.equal(r.notRun, "git cat-file failed: fatal: boom");
 });
 
 test("a run of commits at the published version resolves to its oldest", async () => {

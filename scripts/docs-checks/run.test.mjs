@@ -242,3 +242,15 @@ test("without --scope, the flags are used as given", async () => {
   const out = scopePlan(null, { skip: ["mint-validate"], pr: "1", base: "b", head: "h", env: { PR: "9" } });
   assert.deepEqual(out, { skip: ["mint-validate"], release: { pr: "1", base: "b", head: "h", main: undefined } });
 });
+
+test("exec writes `input` to the command's stdin", async () => {
+  const r = await exec("cat", [], { input: "a\nb\n", timeoutMs: 5000 });
+  assert.equal(r.code, 0);
+  assert.equal(r.stdout, "a\nb\n");
+});
+
+test("exec decodes multi-byte UTF-8 split across output chunks", async () => {
+  const text = "é".repeat(100_000);
+  const r = await exec("cat", [], { input: text, timeoutMs: 5000 });
+  assert.equal(r.stdout, text);
+});
