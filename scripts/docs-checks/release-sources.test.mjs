@@ -118,7 +118,7 @@ test("2: no citations on a page that names no SDK has no warning", async () => {
   const { dir, c } = makeRepo();
   const pr = docsPr(dir, c.r716, { "docs/guide.mdx": "# Guide\n" });
   const r = await run(dir, pr, fakeClient(dir));
-  assert.deepEqual(r, { skipped: "no code PR cited", warnings: [] });
+  assert.deepEqual(r, { skipped: "no code PR cited", warnings: [], details: { ignored: [], skipped: [] } });
 });
 
 test("2: no citations on an Autopilot PR editing an SDK page fails", async () => {
@@ -379,4 +379,16 @@ test("11: a removed skip label no longer waives, even though a person once added
   assert.equal(r.status, "failed", JSON.stringify(r));
   const autopilot = await run(dir, docsPr(dir, c.r716), fakeClient(dir, { author: { login: "mintlify[bot]", type: "Bot" }, waived: true, labels: [] }));
   assert.equal(autopilot.status, "failed", JSON.stringify(autopilot));
+});
+
+test("3: skips carry the citations they didn't check, for the summary", async () => {
+  const { dir, c } = makeRepo();
+  const none = await run(dir, docsPr(dir, c.r716, { "docs/guide.mdx": "# Guide\n" }),
+    fakeClient(dir, { body: "Based on #999 and https://github.com/other/repo/pull/5" }));
+  assert.equal(none.skipped, "no code PR cited");
+  assert.deepEqual(none.details, { ignored: ["#999 (this PR)", "https://github.com/other/repo/pull/5 (another repository)"], skipped: [] });
+  const pulls = { 200: pyPull(200, null, { state: "open", merged: false, files: [{ filename: "README.md" }] }) };
+  const noSdk = await run(dir, docsPr(dir, c.r716), fakeClient(dir, { body: "Based on #200 and #77", pulls }));
+  assert.equal(noSdk.skipped, "no cited PR changed SDK source");
+  assert.deepEqual(noSdk.details, { ignored: ["#77 (not a PR)"], skipped: ["#200 (no SDK source changed)"] });
 });

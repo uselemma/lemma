@@ -2,8 +2,10 @@
 // reports in `details.problems` and on each warning any check reports in
 // `details.warnings` ({ file?, line?, message }, file relative to the repo
 // root), and a job summary. The full report stays in the uploaded artifact.
-// `skipped` entries are { check, reason, warnings? }: checks left out by
-// --skip, or that found nothing in scope for this change.
+// `skipped` entries are { check, reason, warnings?, details? }: checks left out
+// by --skip, or that found nothing in scope for this change. A check lists what
+// it chose not to check (such as a citation that isn't a PR) in
+// `details.ignored` and `details.skipped`, as strings, on results and skips.
 
 const MAX_LISTED = 50;
 
@@ -18,6 +20,9 @@ const warningsOf = (results, skipped) => [
   ...results.map((r) => ({ check: r.check, warnings: r.details?.warnings ?? [] })),
   ...skipped.map((s) => ({ check: s.check, warnings: s.warnings ?? [] })),
 ];
+
+/** What a result or skipped entry chose not to check, as strings. */
+const notCheckedOf = (entry) => [...(entry?.details?.ignored ?? []), ...(entry?.details?.skipped ?? [])].filter((x) => typeof x === "string");
 
 /** One workflow command (`error` or `warning`) for an item, on its file when it names one. */
 const command = (kind, check, p) => {
@@ -53,10 +58,16 @@ export function summary(results, skipped = []) {
   for (const s of skipped) out.push(`| ${s.check} | skipped | - | ${cell(s.reason)} |`);
   const warned = new Map(warningsOf(results, skipped).map(({ check, warnings }) => [check, warnings]));
   for (const check of [...results.map((r) => r.check), ...skipped.map((s) => s.check)]) {
-    const found = problemsOf(results.find((r) => r.check === check) ?? {});
+    const entry = results.find((r) => r.check === check) ?? skipped.find((s) => s.check === check);
+    const found = problemsOf(entry ?? {});
     const warnings = warned.get(check) ?? [];
-    if (!found.length && !warnings.length) continue;
+    const notChecked = notCheckedOf(entry);
+    if (!found.length && !warnings.length && !notChecked.length) continue;
     out.push("", `### ${check}`, "");
+    if (notChecked.length) {
+      out.push(`Not checked: ${notChecked.join(", ")}`);
+      if (found.length || warnings.length) out.push("");
+    }
     list(out, found);
     if (warnings.length) {
       if (found.length) out.push("");

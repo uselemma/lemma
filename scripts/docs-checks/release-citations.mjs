@@ -15,7 +15,7 @@ export function parseCitations(body, selfNumber) {
       else {
         const l = [...m[0].matchAll(LINK)][0];
         if (l[1].toLowerCase() !== "uselemma" || l[2].toLowerCase() !== "lemma") {
-          ignored.push(m[0]);
+          ignored.push(`${m[0]} (another repository)`);
           continue;
         }
         n = Number(l[3]);

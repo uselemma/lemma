@@ -64,13 +64,14 @@ export async function runReleaseSources({ pr, base, head, main = base, mergeBase
         const text = await show(head, path);
         if (text !== null && SDK_PAGE_MARKERS.some((m) => text.includes(m))) { page = path; break; }
       }
-      if (!page) return { skipped: "no code PR cited", warnings: [] };
+      const details = { ignored, skipped: [] };
+      if (!page) return { skipped: "no code PR cited", warnings: [], details };
       const autopilot = self.author?.type === "Bot" && String(self.author?.login ?? "").startsWith("mintlify");
-      if (!autopilot) return { skipped: "no code PR cited", warnings: [{ file: page, message: NO_CITATION }] };
+      if (!autopilot) return { skipped: "no code PR cited", warnings: [{ file: page, message: NO_CITATION }], details };
       const problems = [{ file: page, message: AUTOPILOT_NO_CITATION }];
       const waived = await waive(problems, []);
-      if (waived) return { skipped: "no code PR cited", warnings: waived };
-      return result({ check: CHECK, status: "failed", checked: 0, skipped: 0, reasons: [AUTOPILOT_NO_CITATION], details: { problems, warnings: [], ignored } });
+      if (waived) return { skipped: "no code PR cited", warnings: waived, details };
+      return result({ check: CHECK, status: "failed", checked: 0, skipped: 0, reasons: [AUTOPILOT_NO_CITATION], details: { problems, warnings: [], ...details } });
     }
 
     const problems = [];
@@ -112,7 +113,7 @@ export async function runReleaseSources({ pr, base, head, main = base, mergeBase
       }
     }
 
-    if (checked === 0) return { skipped: "no cited PR changed SDK source", warnings: [] };
+    if (checked === 0) return { skipped: "no cited PR changed SDK source", warnings: [], details: { ignored, skipped } };
 
     const releases = new Map();
     /** The release a cited SDK change must be in: this PR's merge when it bumps the version, else the published one. */

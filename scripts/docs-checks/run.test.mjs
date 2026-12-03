@@ -201,3 +201,11 @@ test("release-sources is not_run when git can't find the merge-base", async () =
   assert.equal(r.status, "not_run");
   assert.match(r.reasons[0], /^git merge-base failed/);
 });
+
+test("a skip's details (citations not checked) are kept for the summary", async () => {
+  const { partition } = await import("./run.mjs");
+  const details = { ignored: ["#12 (not a PR)"], skipped: ["#41 (no SDK source changed)"] };
+  const skips = Object.assign(async () => ({ skipped: "no cited PR changed SDK source", warnings: [], details }), { checkName: "release-sources" });
+  const { skipped } = partition(await runAll([skips]));
+  assert.deepEqual(skipped, [{ check: "release-sources", reason: "no cited PR changed SDK source", warnings: [], details }]);
+});

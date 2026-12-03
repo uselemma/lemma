@@ -68,3 +68,12 @@ test("the summary shows skipped reasons and lists warnings per check", () => {
   assert.match(text, /### release-bump\n\nWarnings:\n\n- `docs\/a\.mdx`: bump it/);
   assert.match(text, /### release-sources\n\nWarnings:\n\n- `docs\/c\.mdx`: cite it/);
 });
+
+test("the summary lists the citations a check didn't check, on results and skips", () => {
+  const checked = result({ check: "release-sources", status: "passed", checked: 1, skipped: 1, reasons: [],
+    details: { problems: [], warnings: [], ignored: ["#12 (not a PR)", "#300 (this PR)"], skipped: ["#41 (no SDK source changed)"] } });
+  assert.match(summary([checked]), /### release-sources\n\nNot checked: #12 \(not a PR\), #300 \(this PR\), #41 \(no SDK source changed\)/);
+  const skip = { check: "release-sources", reason: "no cited PR changed SDK source", warnings: [], details: { ignored: ["#12 (not a PR)"], skipped: ["#41 (no SDK source changed)"] } };
+  assert.match(summary([], [skip]), /### release-sources\n\nNot checked: #12 \(not a PR\), #41 \(no SDK source changed\)/);
+  assert.doesNotMatch(summary([result({ check: "release-bump", status: "passed", checked: 1, skipped: 0, reasons: [] })]), /Not checked/);
+});

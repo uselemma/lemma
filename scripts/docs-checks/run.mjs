@@ -75,7 +75,9 @@ export async function runAll(checks, { timeoutMs = 15 * 60_000 } = {}) {
     const timeout = new Promise((res) => { timer = setTimeout(() => res(notRun(`timed out after ${timeoutMs} ms`)), timeoutMs); });
     try {
       const r = await Promise.race([check(), timeout]);
-      if (typeof r?.skipped === "string" && !("status" in r)) return { check: check_, skipped: r.skipped, warnings: r.warnings ?? [] };
+      if (typeof r?.skipped === "string" && !("status" in r)) {
+        return { check: check_, skipped: r.skipped, warnings: r.warnings ?? [], ...(r.details ? { details: r.details } : {}) };
+      }
       return STATUSES.includes(r?.status) ? r : notRun(`check returned no result: ${JSON.stringify(r)}`);
     } catch (error) {
       return notRun(`check threw: ${error?.message ?? error}`);
@@ -108,14 +110,14 @@ export async function prepareChecks(checks, skip, probe) {
   return { apiDown, checks: kept.map((c) => (isMint(c) ? down(c.checkName) : c)) };
 }
 
-/** Splits runAll's output into results and skipped entries ({ check, reason, warnings }), the --skip names first. */
+/** Splits runAll's output into results and skipped entries ({ check, reason, warnings, details? }), the --skip names first. */
 export function partition(outcomes, skip = []) {
   const isSkip = (o) => typeof o.skipped === "string" && !("status" in o);
   return {
     results: outcomes.filter((o) => !isSkip(o)),
     skipped: [
       ...skip.map((check) => ({ check, reason: NOT_IN_SCOPE, warnings: [] })),
-      ...outcomes.filter(isSkip).map(({ check, skipped, warnings }) => ({ check, reason: skipped, warnings })),
+      ...outcomes.filter(isSkip).map(({ check, skipped, warnings, details }) => ({ check, reason: skipped, warnings, ...(details ? { details } : {}) })),
     ],
   };
 }
