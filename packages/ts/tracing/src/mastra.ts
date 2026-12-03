@@ -12,6 +12,10 @@ import {
   type IntegrationClientOptions,
 } from "./integration-client";
 import {
+  enrichMastraInputMessages,
+  type ExecutedMastraTool,
+} from "./mastra-message-enrichment";
+import {
   type CanonicalMessage,
   type FinishReason,
   normalizeFinishReason,
@@ -553,6 +557,7 @@ export class LemmaMastraExporter {
     span: MastraExportedSpan,
     parentId: string | undefined,
     normalizerOptions: NormalizeMessagesOptions,
+    executedTools: ExecutedMastraTool[],
   ) {
     const startedAt = toDate(span.startTime) ?? new Date();
     const endedAt =
@@ -586,7 +591,10 @@ export class LemmaMastraExporter {
       const attrs = span.attributes;
       const rawInputMessages = asInputMessages(span.input);
       const llmInputMessages = rawInputMessages
-        ? normalizeMessages(rawInputMessages, normalizerOptions)
+        ? normalizeMessages(
+            enrichMastraInputMessages(rawInputMessages, executedTools),
+            normalizerOptions,
+          )
         : undefined;
       const llmOutputMessages = errorMessage
         ? undefined
@@ -709,13 +717,26 @@ export class LemmaMastraExporter {
       startedAt,
     });
 
+    // Track executed tools incrementally in export order so each generation
+    // span only matches tool_call spans that actually preceded it.
+    const precedingExecutedTools: ExecutedMastraTool[] = [];
     for (const child of orderedChildren) {
       this.recordChild(
         trace,
         child,
         resolveParentId(child.parentSpanId, root.id, recordedIds),
         normalizerOptions,
+        precedingExecutedTools,
       );
+      if (TOOL_TYPES.has(child.type)) {
+        const callId = resolveToolCallId(child);
+        if (callId) {
+          precedingExecutedTools.push({
+            id: callId,
+            name: resolveToolName(child),
+          });
+        }
+      }
     }
     if (this.pendingUsage !== undefined) {
       trace.applyGenerationUsage(this.pendingUsage);

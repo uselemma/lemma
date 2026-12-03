@@ -19,11 +19,13 @@ import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
 import {
   gate,
-  ingestFetchMock,
   jsonBody,
   LEMMA_PROJECT_ID,
+  useV1ContractTracking,
 } from "../test-helpers";
 import { openAIAgents } from "./openai-agents";
+
+const { ingestFetchMock } = useV1ContractTracking("openai-agents.framework");
 
 function scriptedModel(text: string, hold?: Promise<void>): Model {
   const response = () => ({

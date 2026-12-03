@@ -25,8 +25,10 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langsmith.run_helpers import tracing_context
 from pydantic import PrivateAttr
 
-from helpers import PROJECT_ID, make_transport
+from helpers import PROJECT_ID, use_v1_contract_tracking
 from uselemma_tracing import langchain, langgraph
+
+_validate_emitted_v1_traces, make_transport, _ = use_v1_contract_tracking()
 
 # LangSmith tracing must not phone home during the ghost-parent regression.
 os.environ.setdefault("LANGSMITH_ENDPOINT", "http://127.0.0.1:1")

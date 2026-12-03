@@ -6,14 +6,16 @@ from datetime import datetime, timezone
 
 import pytest
 
+from helpers import PROJECT_ID, use_v1_contract_tracking
 from uselemma_tracing import Lemma, attach_turn, assemble_turn, parse_turn_context_token, TraceHandle
 from uselemma_tracing.turn import apply_turn_journal
 
-PROJECT_ID = "10000000-0000-0000-0000-000000000001"
+_validate_emitted_v1_traces, _, _track_calls = use_v1_contract_tracking()
 
 
 def _host(calls, *statuses):
     """A host whose sends get ``statuses`` in order, then 201."""
+    _track_calls(calls)
     replies = itertools.chain(statuses, itertools.repeat(201))
 
     def transport(_url, _headers, body):
@@ -127,7 +129,13 @@ def test_retried_assemble_keeps_stable_ids():
         "name": "agent-turn",
     }
     local = attach_turn(token)
-    local.record_tool(id="tool-1", name="search", output={"hits": 1})
+    local.record_tool(
+        id="tool-1",
+        name="search",
+        output={"hits": 1},
+        started_at="2026-09-03T00:00:01.000Z",
+        ended_at="2026-09-03T00:00:02.000Z",
+    )
     journal = local.records()
     started = datetime(2026, 9, 3, tzinfo=timezone.utc)
     ended = datetime(2026, 9, 3, 0, 0, 4, tzinfo=timezone.utc)
@@ -151,15 +159,23 @@ def test_retried_assemble_keeps_stable_ids():
     first = [span["id"] for span in calls[0]["trace"]["spans"]]
     second = [span["id"] for span in calls[1]["trace"]["spans"]]
     assert first == second
-    assert "tool-1" in first
+    assert first == ["sandbox-1", "tool-1"]
     assert started_at == started or started_at.year == 2026
 
 
 def test_unclean_child_exit_allows_incomplete_tools_and_host_error():
     calls = []
     host = _host(calls)
-    turn = host.start_turn("agent-turn", id="trace-1")
-    sandbox = turn.start_span(name="e2b-sandbox", id="sandbox-1")
+    turn = host.start_turn(
+        "agent-turn",
+        id="trace-1",
+        started_at="2026-09-03T00:00:00.000Z",
+    )
+    sandbox = turn.start_span(
+        name="e2b-sandbox",
+        id="sandbox-1",
+        started_at="2026-09-03T00:00:00.500Z",
+    )
     local = attach_turn(turn.export(parent_span_id=sandbox.id))
     local.start_tool(
         id="tool-open",
@@ -168,9 +184,13 @@ def test_unclean_child_exit_allows_incomplete_tools_and_host_error():
         started_at="2026-09-03T00:00:01.000Z",
     )
     turn.apply(local.records())
-    sandbox.end(status="ERROR", error="sandbox killed")
+    sandbox.end(
+        status="ERROR",
+        error="sandbox killed",
+        ended_at="2026-09-03T00:00:02.000Z",
+    )
     turn.fail("sandbox exited uncleanly")
-    turn.end()
+    turn.end(ended_at="2026-09-03T00:00:02.000Z")
     trace = calls[0]["trace"]
     assert trace["status"] == "ERROR"
     assert trace["error"] == "sandbox exited uncleanly"
@@ -243,7 +263,11 @@ def test_parse_turn_context_token_rejects_invalid():
 def test_apply_start_end_preserves_llm_and_tool_journal_fields():
     calls = []
     host = _host(calls)
-    turn = host.start_turn("agent-turn", id="trace-1")
+    turn = host.start_turn(
+        "agent-turn",
+        id="trace-1",
+        started_at="2026-09-03T00:00:00.000Z",
+    )
     turn.apply(
         {
             "version": 1,
@@ -298,7 +322,7 @@ def test_apply_start_end_preserves_llm_and_tool_journal_fields():
             ],
         }
     )
-    turn.end(output="ok")
+    turn.end(output="ok", ended_at="2026-09-03T00:00:04.000Z")
     by_id = {span["id"]: span for span in calls[0]["trace"]["spans"]}
     gen = by_id["gen-1"]
     assert gen["model"] == "gpt-4o-mini"

@@ -38,6 +38,7 @@ from .payload import (
     encode_payload,
     id_string,
 )
+from .span_tree import normalize_span_tree
 from .debug_delivery import (
     EXPECTED_INGEST_SUCCESS_STATUS,
     INGEST_PATH,
@@ -1467,7 +1468,7 @@ class TraceContext:
                 ),
                 "status": "ERROR" if resolved_error is not None else None,
                 "error": resolved_error,
-                "spans": self.spans,
+                "spans": normalize_span_tree(self.spans),
             }
         )
         return {

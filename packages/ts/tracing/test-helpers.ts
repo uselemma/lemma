@@ -1,4 +1,5 @@
-import { vi } from "vitest";
+import { afterEach, vi } from "vitest";
+import { createV1ContractTracker } from "../../../test-support/trace-contract-validator";
 
 export const LEMMA_PROJECT_ID = "10000000-0000-0000-0000-000000000001";
 
@@ -8,6 +9,22 @@ export function jsonBody(call: unknown[]) {
 
 export function ingestFetchMock() {
   return vi.fn<typeof fetch>(async () => new Response("{}", { status: 201 }));
+}
+
+/**
+ * Install an `afterEach` hook validating every tracked ingest fetch payload
+ * against the canonical v1 JSON Schema and behavioral invariants.
+ */
+export function useV1ContractTracking(label: string) {
+  const tracker = createV1ContractTracker();
+  afterEach(() => {
+    tracker.assertAll();
+  });
+  return {
+    ingestFetchMock: () => tracker.track(ingestFetchMock(), label),
+    track: <T extends ReturnType<typeof vi.fn>>(fetchMock: T, customLabel = label): T =>
+      tracker.track(fetchMock, customLabel),
+  };
 }
 
 /**

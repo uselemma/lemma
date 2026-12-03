@@ -29,12 +29,14 @@ from agents.tracing import generation_span
 from agents.usage import Usage
 from openai.types.responses import ResponseOutputMessage, ResponseOutputText
 
-from helpers import PROJECT_ID, make_transport
+from helpers import PROJECT_ID, use_v1_contract_tracking
 from uselemma_tracing import Lemma, instrument_openai_agents, off_loop
 
 
 # The package re-exports a function under the module's name.
 openai_agents_module = importlib.import_module("uselemma_tracing.openai_agents")
+
+_validate_emitted_v1_traces, make_transport, _track_calls = use_v1_contract_tracking()
 
 
 @pytest.fixture(autouse=True)
@@ -131,6 +133,7 @@ def test_instrumented_runner_sends_one_trace():
 
 def _gated_transport(calls, release):
     """A transport whose sends finish only once ``release`` is set."""
+    _track_calls(calls)
 
     def transport(_url, _headers, body):
         release.wait(timeout=5)
@@ -146,7 +149,7 @@ def _gated_transport(calls, release):
     ids=["Runner", "AgentRunner"],
 )
 def test_run_sync_returns_after_its_trace_is_delivered(run_sync):
-    calls = []
+    calls = _track_calls([])
 
     def slow_transport(_url, _headers, body):
         time.sleep(0.3)

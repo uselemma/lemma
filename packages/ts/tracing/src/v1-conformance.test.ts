@@ -10,7 +10,7 @@ import {
   checkBehavioralInvariants,
 } from "../../../../test-support/trace-contract-validator";
 import { ingestFetchMock, jsonBody, LEMMA_PROJECT_ID } from "../test-helpers";
-import { Lemma } from "./client";
+import { Lemma, TraceContext } from "./client";
 import {
   codingAgentTurnTrace,
   completeCodingAgentTurn,
@@ -23,6 +23,7 @@ import { LemmaMastraExporter } from "./mastra";
 import { normalizeMessages } from "./messages";
 import { openAIAgents } from "./openai-agents";
 import { DEDUP_MARKER_KEY, TRUNCATION_MARKER_KEY } from "./payload";
+import { applyTurnJournal, assembleTurn, attachTurn, startTurn } from "./turn";
 import { vercelAI } from "./vercel-ai";
 
 function ingestBody(fetchMock: ReturnType<typeof vi.fn>, callIndex = 0) {
@@ -2237,6 +2238,207 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
           is_error: true,
         },
       ]);
+    });
+  });
+
+  describe("cross-process turn journal (turn.ts) and TraceContext span-tree normalization", () => {
+    it("emits valid v1 payloads for startTurn/attachTurn/applyTurnJournal and assembleTurn with out-of-order parent", async () => {
+      const fetchMock = ingestFetchMock();
+      const host = new Lemma({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+
+      const turn = startTurn(host, {
+        id: "trace-turn-conformance",
+        name: "agent-turn",
+        input: "fix the bug",
+        threadId: "thread-1",
+        userId: "user-1",
+        startedAt: "2026-09-03T00:00:00.000Z",
+      });
+      const sandbox = turn.startSpan({
+        id: "sandbox-1",
+        name: "e2b-sandbox",
+        startedAt: "2026-09-03T00:00:00.500Z",
+      });
+
+      const local = attachTurn(JSON.stringify(turn.export({ parentSpanId: sandbox.id })));
+      local.recordTool({
+        id: "tool-1",
+        name: "search",
+        toolCallId: "call_turn_1",
+        input: { q: "bug" },
+        output: { hits: 1 },
+        startedAt: "2026-09-03T00:00:01.000Z",
+        endedAt: "2026-09-03T00:00:02.000Z",
+      });
+      const gen = local.startGeneration({
+        id: "gen-1",
+        name: "answer",
+        model: "gpt-4o",
+        provider: "openai",
+        llmInputMessages: [{ role: "user", content: "fix the bug" }],
+        startedAt: "2026-09-03T00:00:02.000Z",
+      });
+      gen.end({
+        output: "patched",
+        llmOutputMessages: [{ role: "assistant", content: "patched" }],
+        endedAt: "2026-09-03T00:00:03.000Z",
+      });
+
+      turn.apply(local.records());
+      sandbox.end({ output: { ok: true }, endedAt: "2026-09-03T00:00:03.500Z" });
+      await turn.end({ output: "patched", endedAt: "2026-09-03T00:00:04.000Z" });
+
+      const stitchedPayload = ingestBody(fetchMock, 0);
+      assertValidV1TracePayload(stitchedPayload, "turn.ts startTurn+attachTurn");
+      assertValidV1TraceBehavior(stitchedPayload, "turn.ts startTurn+attachTurn");
+
+      // assembleTurn applies child journal before parent span is recorded on context;
+      // toPayload() must still emit parent before children.
+      const token = {
+        version: 1 as const,
+        traceId: "trace-turn-assemble",
+        parentSpanId: "sandbox-1",
+        threadId: "thread-1",
+        startedAt: "2026-09-03T00:00:00.000Z",
+        name: "agent-turn",
+      };
+      const assembled = assembleTurn(token, local.records(), {
+        name: "agent-turn",
+        input: "fix the bug",
+        output: "patched",
+      });
+      assembled.context.recordSpan({
+        id: "sandbox-1",
+        name: "e2b-sandbox",
+        startedAt: "2026-09-03T00:00:00.500Z",
+        endedAt: "2026-09-03T00:00:03.500Z",
+      });
+      applyTurnJournal(assembled.context, local.records());
+      await host.ingest(assembled.context, {
+        startedAt: assembled.startedAt,
+        endedAt: new Date("2026-09-03T00:00:04.000Z"),
+      });
+
+      const assembledPayload = ingestBody(fetchMock, 1);
+      assertValidV1TracePayload(assembledPayload, "turn.ts assembleTurn out-of-order parent");
+      assertValidV1TraceBehavior(assembledPayload, "turn.ts assembleTurn out-of-order parent");
+      expect(assembledPayload.trace.spans.map((s: { id: string }) => s.id)).toEqual([
+        "sandbox-1",
+        "tool-1",
+        "gen-1",
+      ]);
+    });
+
+    it("normalizes dangling, self-referential, cyclic, and out-of-order parent_id references in toPayload() without mutating context.spans", () => {
+      const ctx = new TraceContext({
+        id: "trace-tree-ts",
+        name: "tree-norm",
+        input: "hi",
+      });
+      // Child recorded before its parent
+      ctx.recordTool({
+        id: "child-1",
+        parentId: "parent-1",
+        name: "lookup",
+        startedAt: "2026-09-03T00:00:01.000Z",
+        endedAt: "2026-09-03T00:00:02.000Z",
+      });
+      // Dangling parent_id
+      ctx.recordSpan({
+        id: "orphan-1",
+        parentId: "missing-parent",
+        name: "orphan",
+        startedAt: "2026-09-03T00:00:01.000Z",
+        endedAt: "2026-09-03T00:00:02.000Z",
+      });
+      // Self-referential parent_id
+      ctx.recordSpan({
+        id: "self-1",
+        parentId: "self-1",
+        name: "self-loop",
+        startedAt: "2026-09-03T00:00:01.000Z",
+        endedAt: "2026-09-03T00:00:02.000Z",
+      });
+      // Two-node cycle + descendant whose valid parent must be preserved
+      ctx.recordSpan({
+        id: "cyc-a",
+        parentId: "cyc-b",
+        name: "cycle-a",
+        startedAt: "2026-09-03T00:00:01.000Z",
+        endedAt: "2026-09-03T00:00:02.000Z",
+      });
+      ctx.recordSpan({
+        id: "cyc-b",
+        parentId: "cyc-a",
+        name: "cycle-b",
+        startedAt: "2026-09-03T00:00:01.000Z",
+        endedAt: "2026-09-03T00:00:02.000Z",
+      });
+      ctx.recordSpan({
+        id: "cyc-leaf",
+        parentId: "cyc-b",
+        name: "cycle-leaf",
+        startedAt: "2026-09-03T00:00:01.000Z",
+        endedAt: "2026-09-03T00:00:02.000Z",
+      });
+      // Parent recorded last
+      ctx.recordSpan({
+        id: "parent-1",
+        name: "parent",
+        startedAt: "2026-09-03T00:00:00.500Z",
+        endedAt: "2026-09-03T00:00:03.000Z",
+      });
+
+      const payload = ctx.toPayload(
+        LEMMA_PROJECT_ID,
+        new Date("2026-09-03T00:00:00.000Z"),
+        new Date("2026-09-03T00:00:04.000Z"),
+      );
+      assertValidV1TracePayload(payload, "TraceContext.toPayload tree normalization");
+      assertValidV1TraceBehavior(payload, "TraceContext.toPayload tree normalization");
+
+      const spans = payload.trace.spans;
+      const ids = spans.map((s) => s.id);
+      const byId = Object.fromEntries(spans.map((s) => [s.id, s]));
+
+      expect(ids.indexOf("parent-1")).toBeLessThan(ids.indexOf("child-1"));
+      expect(byId["child-1"].parent_id).toBe("parent-1");
+      expect(byId["orphan-1"].parent_id).toBeUndefined();
+      expect(byId["self-1"].parent_id).toBeUndefined();
+      // Cycle broken on cyc-a (min index on cycle); cyc-b keeps cyc-a; cyc-leaf keeps cyc-b
+      expect(byId["cyc-a"].parent_id).toBeUndefined();
+      expect(byId["cyc-b"].parent_id).toBe("cyc-a");
+      expect(byId["cyc-leaf"].parent_id).toBe("cyc-b");
+      expect(ids.indexOf("cyc-a")).toBeLessThan(ids.indexOf("cyc-b"));
+      expect(ids.indexOf("cyc-b")).toBeLessThan(ids.indexOf("cyc-leaf"));
+
+      // Confirm toPayload() did not mutate internal spans: adding the missing parent
+      // afterwards restores orphan-1's parent_id on a subsequent toPayload() call.
+      ctx.recordSpan({
+        id: "missing-parent",
+        name: "late-parent",
+        startedAt: "2026-09-03T00:00:00.500Z",
+        endedAt: "2026-09-03T00:00:03.000Z",
+      });
+      const secondPayload = ctx.toPayload(
+        LEMMA_PROJECT_ID,
+        new Date("2026-09-03T00:00:00.000Z"),
+        new Date("2026-09-03T00:00:04.000Z"),
+      );
+      assertValidV1TracePayload(secondPayload, "TraceContext.toPayload non-mutating second call");
+      assertValidV1TraceBehavior(secondPayload, "TraceContext.toPayload non-mutating second call");
+      const secondIds = secondPayload.trace.spans.map((s) => s.id);
+      const secondById = Object.fromEntries(
+        secondPayload.trace.spans.map((s) => [s.id, s]),
+      );
+      expect(secondById["orphan-1"].parent_id).toBe("missing-parent");
+      expect(secondIds.indexOf("missing-parent")).toBeLessThan(
+        secondIds.indexOf("orphan-1"),
+      );
     });
   });
 });

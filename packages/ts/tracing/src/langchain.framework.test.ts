@@ -22,12 +22,14 @@ import { z } from "zod";
 import {
   captureWarnings,
   gate,
-  ingestFetchMock,
   jsonBody,
   LEMMA_PROJECT_ID,
   settlesWithin,
+  useV1ContractTracking,
 } from "../test-helpers";
 import { langChain, langGraph } from "./langchain";
+
+const { ingestFetchMock, track } = useV1ContractTracking("langchain.framework");
 
 /** Replies with each scripted message in turn; tool binding is a no-op. */
 class ScriptedChatModel extends BaseChatModel {
@@ -217,10 +219,12 @@ describe("langChain delivery and LangChain's callback queue", () => {
 
   it("keeps the shared callback queue free while ingest is slow, and flush awaits every root", async () => {
     const ingest = gate();
-    const fetchMock = vi.fn(async () => {
-      await ingest.opened;
-      return new Response("{}", { status: 201 });
-    });
+    const fetchMock = track(
+      vi.fn(async () => {
+        await ingest.opened;
+        return new Response("{}", { status: 201 });
+      }),
+    );
     const h = handler(fetchMock);
     const otherChainEnds: string[] = [];
     class OtherHandler extends BaseCallbackHandler {

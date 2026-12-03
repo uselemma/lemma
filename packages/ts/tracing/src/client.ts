@@ -28,6 +28,7 @@ import {
 import { reportDroppedTrace } from "./dropped-traces";
 import { readEnv } from "./env";
 import { describeError, failureMessage } from "./error-message";
+import { normalizeSpanTree } from "./span-tree";
 import {
   type CanonicalDocument,
   type CanonicalMessage,
@@ -1566,7 +1567,7 @@ export class TraceContext {
       name: nonBlankString(this.options.name) ?? "trace",
       started_at: startedAt.toISOString(),
       ended_at: endedAt.toISOString(),
-      spans: this.spans,
+      spans: normalizeSpanTree(this.spans),
     };
 
     const id = nonBlankString(this.options.id);

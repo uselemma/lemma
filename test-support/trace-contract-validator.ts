@@ -515,3 +515,59 @@ export function assertValidV1TraceBehavior(
     );
   }
 }
+
+export type MockFetchCallsSource = {
+  mock: { calls: unknown[][] };
+};
+
+/**
+ * Validate every JSON ingest call recorded on a mocked fetch function against
+ * the canonical v1 schema, cross-field invariants, and (by default) behavioral
+ * invariants.
+ */
+export function assertValidV1IngestCalls(
+  calls: ReadonlyArray<unknown[]>,
+  label = "ingest",
+  options: { checkBehavior?: boolean } = {},
+): number {
+  let validated = 0;
+  for (let i = 0; i < calls.length; i += 1) {
+    const init = calls[i]?.[1] as { body?: unknown } | undefined;
+    if (typeof init?.body !== "string") continue;
+    const payload = JSON.parse(init.body) as unknown;
+    const callLabel = `${label}[${i}]`;
+    if (options.checkBehavior === false) {
+      assertValidV1TracePayload(payload, callLabel);
+    } else {
+      assertValidV1TraceBehavior(payload, callLabel);
+    }
+    validated += 1;
+  }
+  return validated;
+}
+
+/**
+ * Collect mocked ingest fetch functions created during a test and validate
+ * every emitted wire payload in `afterEach`.
+ */
+export function createV1ContractTracker() {
+  const tracked: Array<{ label: string; mock: MockFetchCallsSource }> = [];
+  return {
+    track<T extends MockFetchCallsSource>(mock: T, label = "ingest"): T {
+      tracked.push({ label, mock });
+      return mock;
+    },
+    assertAll(options: { checkBehavior?: boolean } = {}): number {
+      const batch = tracked.splice(0);
+      let total = 0;
+      for (const entry of batch) {
+        total += assertValidV1IngestCalls(
+          entry.mock.mock.calls,
+          entry.label,
+          options,
+        );
+      }
+      return total;
+    },
+  };
+}
