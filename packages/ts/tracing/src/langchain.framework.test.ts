@@ -17,17 +17,26 @@ import {
 } from "@langchain/core/runnables";
 import { END, MessagesAnnotation, START, StateGraph } from "@langchain/langgraph";
 import { createAgent } from "langchain";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { z } from "zod";
+import { createV1ContractTracker } from "../../../../test-support/trace-contract-validator";
 import {
   captureWarnings,
   gate,
-  ingestFetchMock,
+  ingestFetchMock as baseIngestFetchMock,
   jsonBody,
   LEMMA_PROJECT_ID,
   settlesWithin,
 } from "../test-helpers";
 import { langChain, langGraph } from "./langchain";
+
+const v1Contract = createV1ContractTracker();
+const ingestFetchMock = () =>
+  v1Contract.track(baseIngestFetchMock(), "langchain.framework");
+
+afterEach(() => {
+  v1Contract.assertAll();
+});
 
 /** Replies with each scripted message in turn; tool binding is a no-op. */
 class ScriptedChatModel extends BaseChatModel {
@@ -217,10 +226,13 @@ describe("langChain delivery and LangChain's callback queue", () => {
 
   it("keeps the shared callback queue free while ingest is slow, and flush awaits every root", async () => {
     const ingest = gate();
-    const fetchMock = vi.fn(async () => {
-      await ingest.opened;
-      return new Response("{}", { status: 201 });
-    });
+    const fetchMock = v1Contract.track(
+      vi.fn(async () => {
+        await ingest.opened;
+        return new Response("{}", { status: 201 });
+      }),
+      "langchain.framework",
+    );
     const h = handler(fetchMock);
     const otherChainEnds: string[] = [];
     class OtherHandler extends BaseCallbackHandler {

@@ -17,13 +17,22 @@ import {
 } from "@openai/agents";
 import { afterEach, describe, expect, it } from "vitest";
 import { z } from "zod";
+import { createV1ContractTracker } from "../../../../test-support/trace-contract-validator";
 import {
   gate,
-  ingestFetchMock,
+  ingestFetchMock as baseIngestFetchMock,
   jsonBody,
   LEMMA_PROJECT_ID,
 } from "../test-helpers";
 import { openAIAgents } from "./openai-agents";
+
+const v1Contract = createV1ContractTracker();
+const ingestFetchMock = () =>
+  v1Contract.track(baseIngestFetchMock(), "openai-agents.framework");
+
+afterEach(() => {
+  v1Contract.assertAll();
+});
 
 function scriptedModel(text: string, hold?: Promise<void>): Model {
   const response = () => ({

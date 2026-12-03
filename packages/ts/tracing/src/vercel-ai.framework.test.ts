@@ -15,7 +15,12 @@ import {
 } from "ai-v6/test";
 import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ingestFetchMock, jsonBody, LEMMA_PROJECT_ID } from "../test-helpers";
+import { createV1ContractTracker } from "../../../../test-support/trace-contract-validator";
+import {
+  ingestFetchMock as baseIngestFetchMock,
+  jsonBody,
+  LEMMA_PROJECT_ID,
+} from "../test-helpers";
 import {
   clientWith,
   lookupTool,
@@ -29,6 +34,14 @@ import {
 import { Lemma, type TraceContext } from "./client";
 import { resetIntegrationClientErrors } from "./integration-client";
 import { CANCELLED_METADATA_KEY, vercelAI } from "./vercel-ai";
+
+const v1Contract = createV1ContractTracker();
+const ingestFetchMock = () =>
+  v1Contract.track(baseIngestFetchMock(), "vercel-ai.framework");
+
+afterEach(() => {
+  v1Contract.assertAll();
+});
 
 type StepUsage = { inputTokens?: number; outputTokens?: number };
 

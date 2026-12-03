@@ -29,18 +29,31 @@ from agents.tracing import generation_span
 from agents.usage import Usage
 from openai.types.responses import ResponseOutputMessage, ResponseOutputText
 
-from helpers import PROJECT_ID, make_transport
+from contract_validator import assert_calls_conform
+from helpers import PROJECT_ID, make_transport as _base_make_transport
 from uselemma_tracing import Lemma, instrument_openai_agents, off_loop
 
 
 # The package re-exports a function under the module's name.
 openai_agents_module = importlib.import_module("uselemma_tracing.openai_agents")
 
+_TRACKED_CALLS: list[list[Any]] = []
+
+
+def make_transport(calls: list[Any]):
+    _TRACKED_CALLS.append(calls)
+    return _base_make_transport(calls)
+
 
 @pytest.fixture(autouse=True)
 def _isolate_agents_trace_processors():
+    _TRACKED_CALLS.clear()
     yield
     set_trace_processors([])
+    tracked = list(_TRACKED_CALLS)
+    _TRACKED_CALLS.clear()
+    for calls in tracked:
+        assert_calls_conform(calls)
 
 
 class ScriptedModel(Model):
@@ -131,6 +144,7 @@ def test_instrumented_runner_sends_one_trace():
 
 def _gated_transport(calls, release):
     """A transport whose sends finish only once ``release`` is set."""
+    _TRACKED_CALLS.append(calls)
 
     def transport(_url, _headers, body):
         release.wait(timeout=5)
@@ -147,6 +161,7 @@ def _gated_transport(calls, release):
 )
 def test_run_sync_returns_after_its_trace_is_delivered(run_sync):
     calls = []
+    _TRACKED_CALLS.append(calls)
 
     def slow_transport(_url, _headers, body):
         time.sleep(0.3)

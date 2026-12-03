@@ -1,4 +1,9 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  assertValidV1TraceBehavior,
+  assertValidV1TracePayload,
+  createV1ContractTracker,
+} from "../../../../test-support/trace-contract-validator";
 
 import { Lemma, TraceContext } from "./client";
 import { disableDebugMode, enableDebugMode } from "./debug-mode";
@@ -9,6 +14,12 @@ import {
   parseTurnContextToken,
   startTurn,
 } from "./turn";
+
+const v1Contract = createV1ContractTracker();
+
+afterEach(() => {
+  v1Contract.assertAll();
+});
 
 function jsonBody(call: unknown[]) {
   return JSON.parse(String((call[1] as RequestInit).body)) as {
@@ -42,6 +53,7 @@ function jsonBody(call: unknown[]) {
 const PROJECT_ID = "10000000-0000-0000-0000-000000000001";
 
 function hostClient(fetchMock: ReturnType<typeof vi.fn>) {
+  v1Contract.track(fetchMock, "turn.test");
   return new Lemma({
     apiKey: "key",
     projectId: PROJECT_ID,
@@ -164,19 +176,25 @@ describe("cross-process turn journal", () => {
       name: "agent-turn",
       startedAt: "2026-09-03T00:00:00.000Z",
     });
-    const sandbox = turn.startSpan({ id: "sandbox-1", name: "e2b-sandbox" });
+    const sandbox = turn.startSpan({
+      id: "sandbox-1",
+      name: "e2b-sandbox",
+      startedAt: "2026-09-03T00:00:00.500Z",
+    });
     const local = attachTurn(turn.export({ parentSpanId: sandbox.id }));
     local.recordTool({
       id: "tool-1",
       name: "search",
       output: { hits: 1 },
+      startedAt: "2026-09-03T00:00:01.000Z",
+      endedAt: "2026-09-03T00:00:02.000Z",
     });
     const journal = local.records();
     turn.apply(journal);
     turn.apply(journal);
     turn.apply(JSON.stringify(journal));
-    sandbox.end();
-    await turn.end({ output: "ok" });
+    sandbox.end({ endedAt: "2026-09-03T00:00:03.000Z" });
+    await turn.end({ output: "ok", endedAt: "2026-09-03T00:00:04.000Z" });
 
     const spans = jsonBody(fetchMock.mock.calls[0]).trace.spans;
     expect(spans.filter((span) => span.id === "tool-1")).toHaveLength(1);
@@ -195,7 +213,13 @@ describe("cross-process turn journal", () => {
       name: "agent-turn",
     };
     const local = attachTurn(token);
-    local.recordTool({ id: "tool-1", name: "search", output: { hits: 1 } });
+    local.recordTool({
+      id: "tool-1",
+      name: "search",
+      output: { hits: 1 },
+      startedAt: "2026-09-03T00:00:01.000Z",
+      endedAt: "2026-09-03T00:00:02.000Z",
+    });
     const journal = local.records();
 
     for (let i = 0; i < 2; i += 1) {
@@ -225,7 +249,7 @@ describe("cross-process turn journal", () => {
       (span) => span.id,
     );
     expect(first).toEqual(second);
-    expect(first).toEqual(expect.arrayContaining(["sandbox-1", "tool-1"]));
+    expect(first).toEqual(["sandbox-1", "tool-1"]);
   });
 
   it("allows incomplete tools and host ERROR when the child exits uncleanly", async () => {
@@ -236,7 +260,11 @@ describe("cross-process turn journal", () => {
       name: "agent-turn",
       startedAt: "2026-09-03T00:00:00.000Z",
     });
-    const sandbox = turn.startSpan({ id: "sandbox-1", name: "e2b-sandbox" });
+    const sandbox = turn.startSpan({
+      id: "sandbox-1",
+      name: "e2b-sandbox",
+      startedAt: "2026-09-03T00:00:00.500Z",
+    });
     const local = attachTurn(turn.export({ parentSpanId: sandbox.id }));
     local.startTool({
       id: "tool-open",
@@ -312,11 +340,20 @@ describe("cross-process turn journal", () => {
       .fn()
       .mockResolvedValueOnce(new Response("busy", { status: 503 }))
       .mockResolvedValue(new Response("{}", { status: 201 }));
-    const turn = startTurn(hostClient(fetchMock), { name: "agent-turn" });
+    const turn = startTurn(hostClient(fetchMock), {
+      name: "agent-turn",
+      startedAt: "2026-09-03T00:00:00.000Z",
+    });
     enableDebugMode();
     try {
-      await turn.end({ output: "answer" }).catch(() => {});
-      turn.recordTool({ name: "late-tool" });
+      await turn
+        .end({ output: "answer", endedAt: "2026-09-03T00:00:02.000Z" })
+        .catch(() => {});
+      turn.recordTool({
+        name: "late-tool",
+        startedAt: "2026-09-03T00:00:01.000Z",
+        endedAt: "2026-09-03T00:00:01.500Z",
+      });
       await turn.end();
     } finally {
       disableDebugMode();
@@ -377,6 +414,12 @@ describe("cross-process turn journal", () => {
 
   it("nests child start/end handles under the exported parent span", () => {
     const context = new TraceContext({ id: "trace-1", name: "agent-turn" });
+    context.recordSpan({
+      id: "sandbox-1",
+      name: "e2b-sandbox",
+      startedAt: "2026-09-03T00:00:00.500Z",
+      endedAt: "2026-09-03T00:00:01.800Z",
+    });
     const local = attachTurn({
       version: 1,
       traceId: "trace-1",
@@ -405,7 +448,13 @@ describe("cross-process turn journal", () => {
       new Date("2026-09-03T00:00:00.000Z"),
       new Date("2026-09-03T00:00:02.000Z"),
     );
+    assertValidV1TracePayload(payload, "turn.test nested handles");
+    assertValidV1TraceBehavior(payload, "turn.test nested handles");
     expect(payload.trace.spans).toEqual([
+      expect.objectContaining({
+        id: "sandbox-1",
+        type: "span",
+      }),
       expect.objectContaining({
         id: "work-1",
         parent_id: "sandbox-1",
@@ -435,7 +484,11 @@ describe("cross-process turn journal", () => {
   it("preserves LLM and tool journal fields on start/end apply", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const host = hostClient(fetchMock);
-    const turn = startTurn(host, { id: "trace-1", name: "agent-turn" });
+    const turn = startTurn(host, {
+      id: "trace-1",
+      name: "agent-turn",
+      startedAt: "2026-09-03T00:00:00.000Z",
+    });
     turn.apply({
       version: 1,
       token: {
@@ -486,7 +539,7 @@ describe("cross-process turn journal", () => {
         },
       ],
     });
-    await turn.end({ output: "ok" });
+    await turn.end({ output: "ok", endedAt: "2026-09-03T00:00:04.000Z" });
     const spans = jsonBody(fetchMock.mock.calls[0]).trace.spans;
     const byId = Object.fromEntries(spans.map((span) => [span.id, span]));
     expect(byId["gen-1"]).toMatchObject({

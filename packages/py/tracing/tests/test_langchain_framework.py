@@ -25,8 +25,26 @@ from langgraph.graph import END, START, MessagesState, StateGraph
 from langsmith.run_helpers import tracing_context
 from pydantic import PrivateAttr
 
-from helpers import PROJECT_ID, make_transport
+from contract_validator import assert_calls_conform
+from helpers import PROJECT_ID, make_transport as _base_make_transport
 from uselemma_tracing import langchain, langgraph
+
+_TRACKED_CALLS: list[list[Any]] = []
+
+
+def make_transport(calls: list[Any]):
+    _TRACKED_CALLS.append(calls)
+    return _base_make_transport(calls)
+
+
+@pytest.fixture(autouse=True)
+def _validate_emitted_v1_traces():
+    _TRACKED_CALLS.clear()
+    yield
+    tracked = list(_TRACKED_CALLS)
+    _TRACKED_CALLS.clear()
+    for calls in tracked:
+        assert_calls_conform(calls)
 
 # LangSmith tracing must not phone home during the ghost-parent regression.
 os.environ.setdefault("LANGSMITH_ENDPOINT", "http://127.0.0.1:1")
