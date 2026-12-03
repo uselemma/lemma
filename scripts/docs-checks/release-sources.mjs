@@ -57,21 +57,29 @@ export async function runReleaseSources({ pr, base, head, main = base, mergeBase
       ((self.labels ?? []).includes(SKIP_LABEL) && (await client.labelAddedByHuman(pr, SKIP_LABEL)))
         ? [...warnings, ...problems, { message: `waived by the ${SKIP_LABEL} label` }] : null;
 
-    // 2. No citations: warn a person, fail Autopilot, when a changed page documents an SDK.
-    if (cited.length === 0) {
-      let page = null;
+    /** The first changed docs page that names an SDK package, or null. */
+    const sdkPage = async () => {
       for (const path of docs) {
         const text = await show(head, path);
-        if (text !== null && SDK_PAGE_MARKERS.some((m) => text.includes(m))) { page = path; break; }
+        if (text !== null && SDK_PAGE_MARKERS.some((m) => text.includes(m))) return path;
       }
-      const details = { ignored, skipped: [] };
-      if (!page) return { skipped: "no code PR cited", warnings: [], details };
-      const autopilot = self.author?.type === "Bot" && String(self.author?.login ?? "").startsWith("mintlify");
-      if (!autopilot) return { skipped: "no code PR cited", warnings: [{ file: page, message: NO_CITATION }], details };
+      return null;
+    };
+    const autopilot = self.author?.type === "Bot" && String(self.author?.login ?? "").startsWith("mintlify");
+    /** Autopilot must cite SDK code for an SDK page: fails (or is waived), else the skip with `warnings`. */
+    const uncited = async (reason, page, warnings, details) => {
+      if (!page || !autopilot) return { skipped: reason, warnings, details };
       const problems = [{ file: page, message: AUTOPILOT_NO_CITATION }];
       const waived = await waive(problems, []);
-      if (waived) return { skipped: "no code PR cited", warnings: waived, details };
-      return result({ check: CHECK, status: "failed", checked: 0, skipped: 0, reasons: [AUTOPILOT_NO_CITATION], details: { problems, warnings: [], ...details } });
+      if (waived) return { skipped: reason, warnings: waived, details };
+      return result({ check: CHECK, status: "failed", checked: 0, skipped: details.skipped.length, reasons: [AUTOPILOT_NO_CITATION], details: { problems, warnings: [], ...details } });
+    };
+
+    // 2. No citations: warn a person, fail Autopilot, when a changed page documents an SDK.
+    if (cited.length === 0) {
+      const page = await sdkPage();
+      const warnings = page && !autopilot ? [{ file: page, message: NO_CITATION }] : [];
+      return uncited("no code PR cited", page, warnings, { ignored, skipped: [] });
     }
 
     const problems = [];
@@ -113,7 +121,8 @@ export async function runReleaseSources({ pr, base, head, main = base, mergeBase
       }
     }
 
-    if (checked === 0) return { skipped: "no cited PR changed SDK source", warnings: [], details: { ignored, skipped } };
+    // Citing only non-SDK PRs doesn't meet Autopilot's duty to cite.
+    if (checked === 0) return uncited("no cited PR changed SDK source", autopilot ? await sdkPage() : null, [], { ignored, skipped });
 
     const releases = new Map();
     /** The release a cited SDK change must be in: this PR's merge when it bumps the version, else the published one. */

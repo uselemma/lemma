@@ -392,3 +392,22 @@ test("3: skips carry the citations they didn't check, for the summary", async ()
   assert.equal(noSdk.skipped, "no cited PR changed SDK source");
   assert.deepEqual(noSdk.details, { ignored: ["#77 (not a PR)"], skipped: ["#200 (no SDK source changed)"] });
 });
+
+test("2: an Autopilot PR editing an SDK page that cites only non-SDK PRs fails like citing nothing", async () => {
+  const { dir, c } = makeRepo();
+  const pulls = { 200: pyPull(200, c.m191, { files: [{ filename: "docs/a.mdx" }] }) };
+  const bot = { login: "mintlify[bot]", type: "Bot" };
+  const r = await run(dir, docsPr(dir, c.r716), fakeClient(dir, { author: bot, body: "Based on #200 and #77", pulls }));
+  assert.equal(r.status, "failed", JSON.stringify(r));
+  assert.deepEqual(r.details.problems, [{ file: "docs/sdk/python.mdx", message: "Autopilot PRs must list their sources on a 'Based on' line." }]);
+  assert.deepEqual(r.details.ignored, ["#77 (not a PR)"]);
+  assert.deepEqual(r.details.skipped, ["#200 (no SDK source changed)"]);
+
+  const waived = await run(dir, docsPr(dir, c.r716), fakeClient(dir, { author: bot, body: "Based on #200", pulls, waived: true }));
+  assert.equal(waived.skipped, "no cited PR changed SDK source");
+  assert.ok(waived.warnings.some((w) => w.message === "waived by the release-check: skip label"));
+
+  const guide = await run(dir, docsPr(dir, c.r716, { "docs/guide.mdx": "# Guide\n" }), fakeClient(dir, { author: bot, body: "Based on #200", pulls }));
+  assert.equal(guide.skipped, "no cited PR changed SDK source");
+  assert.deepEqual(guide.warnings, []);
+});
