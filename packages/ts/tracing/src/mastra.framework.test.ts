@@ -7,23 +7,16 @@ import { Mastra } from "@mastra/core";
 import { createTool } from "@mastra/core/tools";
 import { Observability } from "@mastra/observability";
 import { MockLanguageModelV3 } from "ai/test";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { createV1ContractTracker } from "../../../../test-support/trace-contract-validator";
 import {
-  ingestFetchMock as baseIngestFetchMock,
   jsonBody,
   LEMMA_PROJECT_ID,
+  useV1ContractTracking,
 } from "../test-helpers";
 import { LemmaMastraExporter } from "./mastra";
 
-const v1Contract = createV1ContractTracker();
-const ingestFetchMock = () =>
-  v1Contract.track(baseIngestFetchMock(), "mastra.framework");
-
-afterEach(() => {
-  v1Contract.assertAll();
-});
+const { ingestFetchMock } = useV1ContractTracking("mastra.framework");
 
 function mockModel(text: string) {
   return new MockLanguageModelV3({

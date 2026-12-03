@@ -12,6 +12,10 @@ import {
   type IntegrationClientOptions,
 } from "./integration-client";
 import {
+  enrichMastraInputMessages,
+  type ExecutedMastraTool,
+} from "./mastra-message-enrichment";
+import {
   type CanonicalMessage,
   type FinishReason,
   normalizeFinishReason,
@@ -261,144 +265,6 @@ function asInputMessages(input: unknown): unknown[] | undefined {
     if (Array.isArray(messages)) return messages;
   }
   return undefined;
-}
-
-type ExecutedMastraTool = {
-  id: string;
-  name?: string;
-};
-
-const MASTRA_TOOL_RESULT_PLACEHOLDER_RE = /\[tool-result:\s*([^\]]+)\]/g;
-const MASTRA_TOOL_RESULT_ONLY_RE = /^(?:\s*\[tool-result:\s*[^\]]+\]\s*)+$/;
-
-function hasExplicitToolCallId(record: Record<string, unknown>): boolean {
-  for (const key of TOOL_CALL_ID_KEYS) {
-    const value = record[key];
-    if (typeof value === "string" && value.trim()) return true;
-  }
-  return false;
-}
-
-/**
- * `@mastra/observability` flattens `model_step` input messages via its own
- * preview summarizer (`{ role: "tool", content: "[tool-result: <name>]" }`),
- * stripping `tool_call_id` and `name`. Recover the real `tool_call_id` and
- * `name` from the trace's executed `tool_call` spans in chronological order so
- * replayed tool messages stay causally linked to executed tools (and inherit
- * `failedToolCallIds` for `is_error`).
- */
-function enrichMastraInputMessages(
-  messages: unknown[],
-  executedTools: ExecutedMastraTool[],
-): unknown[] {
-  if (executedTools.length === 0) return messages;
-
-  const used = new Set<number>();
-  const claimTool = (hintName?: string): ExecutedMastraTool | undefined => {
-    const normalizedHint =
-      hintName && hintName.trim() && hintName.trim() !== "unknown"
-        ? hintName.trim()
-        : undefined;
-    if (normalizedHint) {
-      for (let i = 0; i < executedTools.length; i += 1) {
-        if (!used.has(i) && executedTools[i]?.name === normalizedHint) {
-          used.add(i);
-          return executedTools[i];
-        }
-      }
-    }
-    for (let i = 0; i < executedTools.length; i += 1) {
-      if (!used.has(i)) {
-        used.add(i);
-        return executedTools[i];
-      }
-    }
-    return undefined;
-  };
-
-  const out: unknown[] = [];
-  for (const message of messages) {
-    if (!message || typeof message !== "object" || Array.isArray(message)) {
-      out.push(message);
-      continue;
-    }
-    const record = message as Record<string, unknown>;
-    if (
-      record.role !== "tool" ||
-      hasExplicitToolCallId(record) ||
-      Array.isArray(record.content)
-    ) {
-      out.push(message);
-      continue;
-    }
-
-    const existingName =
-      typeof record.name === "string" && record.name.trim()
-        ? record.name.trim()
-        : typeof record.toolName === "string" && record.toolName.trim()
-          ? record.toolName.trim()
-          : undefined;
-
-    if (
-      typeof record.content === "string" &&
-      MASTRA_TOOL_RESULT_ONLY_RE.test(record.content)
-    ) {
-      const placeholders = Array.from(
-        record.content.matchAll(MASTRA_TOOL_RESULT_PLACEHOLDER_RE),
-      ).map((match) => match[1]?.trim() ?? "");
-
-      if (placeholders.length > 1) {
-        let matchedAny = false;
-        const expanded: unknown[] = [];
-        for (const hint of placeholders) {
-          const matched = claimTool(hint || existingName);
-          if (matched) {
-            matchedAny = true;
-            expanded.push({
-              ...record,
-              tool_call_id: matched.id,
-              name: existingName ?? matched.name ?? (hint || undefined),
-              content: `[tool-result: ${hint || matched.name || "unknown"}]`,
-            });
-          } else {
-            expanded.push({
-              ...record,
-              name: existingName ?? (hint || undefined),
-              content: `[tool-result: ${hint || "unknown"}]`,
-            });
-          }
-        }
-        if (matchedAny) {
-          out.push(...expanded);
-          continue;
-        }
-      } else if (placeholders.length === 1) {
-        const hint = placeholders[0] || existingName;
-        const matched = claimTool(hint);
-        if (matched) {
-          out.push({
-            ...record,
-            tool_call_id: matched.id,
-            name: existingName ?? matched.name ?? (hint || undefined),
-          });
-          continue;
-        }
-      }
-    }
-
-    const matched = claimTool(existingName);
-    if (matched) {
-      out.push({
-        ...record,
-        tool_call_id: matched.id,
-        name: existingName ?? matched.name,
-      });
-      continue;
-    }
-
-    out.push(message);
-  }
-  return out;
 }
 
 /** Parse `tool: 'name'` / `tool: "name"` style Mastra span names. */
@@ -818,14 +684,12 @@ export class LemmaMastraExporter {
     // knows failed tool_call_ids and canonical tool names regardless of order.
     const failedToolCallIds = new Set<string>();
     const toolNamesByCallId = new Map<string, string>();
-    const executedTools: ExecutedMastraTool[] = [];
     for (const child of orderedChildren) {
       if (!TOOL_TYPES.has(child.type)) continue;
       const callId = resolveToolCallId(child);
       if (!callId) continue;
       const name = resolveToolName(child);
       if (name) toolNamesByCallId.set(callId, name);
-      executedTools.push({ id: callId, name });
       if (childErrorMessage(child)) {
         failedToolCallIds.add(callId);
       }
@@ -853,14 +717,26 @@ export class LemmaMastraExporter {
       startedAt,
     });
 
+    // Track executed tools incrementally in export order so each generation
+    // span only matches tool_call spans that actually preceded it.
+    const precedingExecutedTools: ExecutedMastraTool[] = [];
     for (const child of orderedChildren) {
       this.recordChild(
         trace,
         child,
         resolveParentId(child.parentSpanId, root.id, recordedIds),
         normalizerOptions,
-        executedTools,
+        precedingExecutedTools,
       );
+      if (TOOL_TYPES.has(child.type)) {
+        const callId = resolveToolCallId(child);
+        if (callId) {
+          precedingExecutedTools.push({
+            id: callId,
+            name: resolveToolName(child),
+          });
+        }
+      }
     }
     if (this.pendingUsage !== undefined) {
       trace.applyGenerationUsage(this.pendingUsage);

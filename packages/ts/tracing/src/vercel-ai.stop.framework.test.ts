@@ -13,10 +13,9 @@ import {
   simulateReadableStream as simulateReadableStreamV6,
 } from "ai-v6/test";
 import { MockLanguageModelV3, simulateReadableStream } from "ai/test";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import { z } from "zod";
-import { createV1ContractTracker } from "../../../../test-support/trace-contract-validator";
-import { ingestFetchMock as baseIngestFetchMock } from "../test-helpers";
+import { useV1ContractTracking } from "../test-helpers";
 import {
   clientWith,
   generateResult,
@@ -27,13 +26,7 @@ import {
 } from "../vercel-ai-test-helpers";
 import { CANCELLED_METADATA_KEY, vercelAI } from "./vercel-ai";
 
-const v1Contract = createV1ContractTracker();
-const ingestFetchMock = () =>
-  v1Contract.track(baseIngestFetchMock(), "vercel-ai.stop.framework");
-
-afterEach(() => {
-  v1Contract.assertAll();
-});
+const { ingestFetchMock } = useV1ContractTracking("vercel-ai.stop.framework");
 
 describe("vercelAI through real AI SDK", () => {
   describe("a run the caller stops or that fails", () => {

@@ -1,9 +1,9 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   assertValidV1TraceBehavior,
   assertValidV1TracePayload,
-  createV1ContractTracker,
 } from "../../../../test-support/trace-contract-validator";
+import { useV1ContractTracking } from "../test-helpers";
 
 import { Lemma, TraceContext } from "./client";
 import { disableDebugMode, enableDebugMode } from "./debug-mode";
@@ -15,11 +15,7 @@ import {
   startTurn,
 } from "./turn";
 
-const v1Contract = createV1ContractTracker();
-
-afterEach(() => {
-  v1Contract.assertAll();
-});
+const { track } = useV1ContractTracking("turn.test");
 
 function jsonBody(call: unknown[]) {
   return JSON.parse(String((call[1] as RequestInit).body)) as {
@@ -53,7 +49,7 @@ function jsonBody(call: unknown[]) {
 const PROJECT_ID = "10000000-0000-0000-0000-000000000001";
 
 function hostClient(fetchMock: ReturnType<typeof vi.fn>) {
-  v1Contract.track(fetchMock, "turn.test");
+  track(fetchMock);
   return new Lemma({
     apiKey: "key",
     projectId: PROJECT_ID,

@@ -1,4 +1,15 @@
-"""Shared Draft 2020-12 v1 trace contract validator for Python tests."""
+"""Shared Draft 2020-12 v1 trace contract validator for Python tests.
+
+Canonical contract ownership & required sync:
+- Wire JSON Schema: ``contract/trace-contract.v1.schema.json`` (loaded directly).
+- Cross-field invariants: ``scripts/trace-contract.mjs`` (canonical reference)
+  and ``test-support/trace-contract-validator.ts`` (TS test validator).
+- Behavioral invariants: ``test-support/trace-contract-validator.ts`` (TS
+  reference).
+
+Keep ``check_cross_field_invariants`` and ``assert_behavioral_invariants`` in
+sync with those files whenever contract invariants change.
+"""
 
 from __future__ import annotations
 
