@@ -16,8 +16,8 @@ import (
 
 const defaultOpenAIBaseURL = "https://api.openai.com/v1"
 
-// message is one OpenAI chat message. Lemma serializes it as it is, so the
-// structs you send your provider are the structs you trace.
+// message is one OpenAI chat message. traceMessages converts it to the
+// message type Lemma records on a generation.
 type message struct {
 	Role       string     `json:"role"`
 	Content    string     `json:"content"`
@@ -32,6 +32,34 @@ type toolCall struct {
 		Name      string `json:"name"`
 		Arguments string `json:"arguments"`
 	} `json:"function"`
+}
+
+// traceMessages converts OpenAI chat messages to Lemma's message type. Pass
+// the result as LLMInputMessages or LLMOutputMessages, so Lemma stores each
+// message with its role and tool calls.
+func traceMessages(messages []message) []lemma.LLMMessage {
+	traced := make([]lemma.LLMMessage, 0, len(messages))
+	for _, m := range messages {
+		traced = append(traced, lemma.LLMMessage{
+			Role:       lemma.MessageRole(m.Role),
+			Content:    m.Content,
+			ToolCalls:  traceToolCalls(m.ToolCalls),
+			ToolCallID: m.ToolCallID,
+		})
+	}
+	return traced
+}
+
+func traceToolCalls(calls []toolCall) []lemma.LLMToolCall {
+	traced := make([]lemma.LLMToolCall, 0, len(calls))
+	for _, call := range calls {
+		traced = append(traced, lemma.LLMToolCall{
+			ID:        call.ID,
+			Name:      call.Function.Name,
+			Arguments: call.Function.Arguments,
+		})
+	}
+	return traced
 }
 
 var tools = []map[string]any{

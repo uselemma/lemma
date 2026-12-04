@@ -73,7 +73,7 @@ func (a *agent) answer(ctx context.Context, turn chatTurn) (string, error) {
 			Name:                    "answer",
 			Model:                   model,
 			LLMProvider:             "openai",
-			Input:                   messages, // every message this call sends
+			LLMInputMessages:        traceMessages(messages), // every message this call sends
 			LLMInvocationParameters: map[string]any{"model": model},
 		})
 		reply, usage, err := a.openai.chat(ctx, messages)
@@ -81,7 +81,7 @@ func (a *agent) answer(ctx context.Context, turn chatTurn) (string, error) {
 			generation.End(lemma.SpanEnd{Error: err})
 			return "", err
 		}
-		generation.End(lemma.SpanEnd{Output: reply, Usage: usage})
+		generation.End(lemma.SpanEnd{LLMOutputMessages: traceMessages([]message{reply}), Usage: usage})
 
 		messages = append(messages, reply)
 		if len(reply.ToolCalls) == 0 {

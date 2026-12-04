@@ -30,8 +30,9 @@ ctx, trace := client.StartTrace(ctx, lemma.TraceOptions{
 	Name: "lemma-docs-agent", Input: message, ThreadID: threadID, UserID: userID,
 })
 
-_, generation := lemma.StartGeneration(ctx, lemma.SpanOptions{Name: "answer", Model: model, Input: messages})
-generation.End(lemma.SpanEnd{Output: reply, Usage: usage})
+// traceMessages converts the example's OpenAI messages to []lemma.LLMMessage.
+_, generation := lemma.StartGeneration(ctx, lemma.SpanOptions{Name: "answer", Model: model, LLMInputMessages: traceMessages(messages)})
+generation.End(lemma.SpanEnd{LLMOutputMessages: traceMessages([]message{reply}), Usage: usage})
 
 _, tool := lemma.StartTool(ctx, lemma.SpanOptions{Name: "list_docs", Input: args})
 tool.End(lemma.SpanEnd{Output: output})
