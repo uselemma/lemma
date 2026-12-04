@@ -30,8 +30,8 @@ ctx, trace := client.StartTrace(ctx, lemma.TraceOptions{
 	Name: "lemma-docs-agent", Input: message, ThreadID: threadID, UserID: userID,
 })
 
-_, generation := lemma.StartGeneration(ctx, lemma.SpanOptions{Name: "answer", Model: model, Input: messages})
-generation.End(lemma.SpanEnd{Output: reply, Usage: usage})
+_, generation := lemma.StartGeneration(ctx, lemma.SpanOptions{Name: "answer", Model: model, LLMInputMessages: messages})
+generation.End(lemma.SpanEnd{LLMOutputMessages: reply, Usage: usage})
 
 _, tool := lemma.StartTool(ctx, lemma.SpanOptions{Name: "list_docs", Input: args})
 tool.End(lemma.SpanEnd{Output: output})
