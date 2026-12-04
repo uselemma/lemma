@@ -469,39 +469,43 @@ func (t *Trace) sealLocked(output rawJSON, failure string, status Status, endedA
 
 	byID := make(map[string]*Span, len(spans))
 	for _, span := range spans {
-		if _, exists := byID[span.id]; !exists {
-			byID[span.id] = span
+		if span.id != "" {
+			if _, exists := byID[span.id]; !exists {
+				byID[span.id] = span
+			}
 		}
 	}
 
+	// Normalize parent links first: strip dangling, self-referential, and
+	// cyclic parent_id references deterministically and emit a valid
+	// parent-before-child forest before propagating temporal containment.
+	spans = normalizeSpanTree(spans)
+
 	// Enforce parent-child temporal containment: extend ancestor windows when a
 	// descendant starts earlier or ends later, recomputing duration_ms and TTFT.
-	for _, span := range spans {
-		visited := map[string]bool{span.id: true}
-		cur := span
-		for cur.parentID != "" {
-			if visited[cur.parentID] {
-				break
-			}
-			visited[cur.parentID] = true
-			parent := byID[cur.parentID]
-			if parent == nil {
-				break
-			}
-			changed := false
-			if cur.startedAt.Before(parent.startedAt) {
-				parent.startedAt = cur.startedAt
-				changed = true
-			}
-			if cur.endedAt.After(parent.endedAt) {
-				parent.endedAt = cur.endedAt
-				changed = true
-			}
-			if changed {
-				parent.measured = true
-				parent.syncWireTimingLocked()
-			}
-			cur = parent
+	// Because spans is already in parent-before-child order, walking backwards
+	// propagates descendant bounds all the way to each root in a single pass.
+	for i := len(spans) - 1; i >= 0; i-- {
+		span := spans[i]
+		if span.parentID == "" {
+			continue
+		}
+		parent := byID[span.parentID]
+		if parent == nil {
+			continue
+		}
+		changed := false
+		if span.startedAt.Before(parent.startedAt) {
+			parent.startedAt = span.startedAt
+			changed = true
+		}
+		if span.endedAt.After(parent.endedAt) {
+			parent.endedAt = span.endedAt
+			changed = true
+		}
+		if changed {
+			parent.measured = true
+			parent.syncWireTimingLocked()
 		}
 	}
 
@@ -518,32 +522,15 @@ func (t *Trace) sealLocked(output rawJSON, failure string, status Status, endedA
 	}
 
 	// Spans go out in start order with parents guaranteed before children even
-	// when timestamps match. The sort is stable, so sibling spans that started
-	// together keep call order.
-	depths := make(map[*Span]int, len(spans))
-	for _, span := range spans {
-		d := 0
-		visited := map[string]bool{span.id: true}
-		for parentID := span.parentID; parentID != ""; {
-			if visited[parentID] {
-				break
-			}
-			visited[parentID] = true
-			parent := byID[parentID]
-			if parent == nil {
-				break
-			}
-			d++
-			parentID = parent.parentID
-		}
-		depths[span] = d
-	}
+	// when timestamps match. Because spans is already parent-before-child and
+	// temporal containment ensures parent.startedAt <= child.startedAt, a
+	// stable sort by startedAt preserves parent-before-child order as well as
+	// call order for siblings with matching timestamps. The trailing
+	// normalizeSpanTree is an O(N) fast-path check guaranteeing the invariant.
 	sort.SliceStable(spans, func(i, j int) bool {
-		if !spans[i].startedAt.Equal(spans[j].startedAt) {
-			return spans[i].startedAt.Before(spans[j].startedAt)
-		}
-		return depths[spans[i]] < depths[spans[j]]
+		return spans[i].startedAt.Before(spans[j].startedAt)
 	})
+	spans = normalizeSpanTree(spans)
 
 	resolvedStatus := t.status
 	resolvedOutput := t.output
