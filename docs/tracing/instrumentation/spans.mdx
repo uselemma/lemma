@@ -17,10 +17,10 @@ Each typed span has its own helper, which sets the span’s `type` and accepts t
 | --- | --- | --- | --- |
 | Retrieval | `startRetrieval` / `start_retrieval` | `recordRetrieval` / `record_retrieval` | `retrievalDocuments` / `retrieval_documents` |
 | Embedding | `startEmbedding` / `start_embedding` | `recordEmbedding` / `record_embedding` | `model`, `provider`, `usage` |
-| Reranking | `startReranker` / `start_reranker` | `recordReranker` / `record_reranker` | `model`, `rerankerInputDocuments`, `rerankerOutputDocuments` |
+| Reranking | `startReranker` / `start_reranker` | `recordReranker` / `record_reranker` | `model`, `rerankerInputDocuments` / `reranker_input_documents`, `rerankerOutputDocuments` / `reranker_output_documents` |
 | Guardrail | `startGuardrail` / `start_guardrail` | `recordGuardrail` / `record_guardrail` | `guardrailTriggered` / `guardrail_triggered` |
 
-Python uses the snake_case form of each field. Go has the same helpers on its trace, such as `StartRetrieval` and `RecordGuardrail`; see [Go](/tracing/instrumentation/go).
+Go has the same helpers on its trace, such as `StartRetrieval` and `RecordGuardrail`; see [Go](/tracing/instrumentation/go).
 
 This retrieval span records the documents your search returned:
 
@@ -136,31 +136,31 @@ The shorter handle form is useful when you also want to attach child work to the
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    const span = trace.startSpan("retrieve-context");
+    const span = trace.startSpan("handle-refund");
 
-    const docs = await searchDocs(query);
+    const order = await lookupOrder(orderId);
     span.recordTool({
-      name: "search_docs",
-      input: { query },
-      output: docs,
+      name: "lookup_order",
+      input: { orderId },
+      output: order,
     });
 
-    span.end({ output: { count: docs.length }, durationMs: 250 });
+    span.end({ output: { status: order.status }, durationMs: 250 });
     ```
   </Tab>
   <Tab title="Python">
     ```python
-    span = trace.start_span(name="retrieve-context")
+    span = trace.start_span(name="handle-refund")
 
-    docs = search_docs(query)
+    order = lookup_order(order_id)
     tool = trace.start_tool(
-        name="search_docs",
-        input={"query": query},
+        name="lookup_order",
+        input={"order_id": order_id},
         parent_id=span.id,
     )
-    tool.end(output=docs)
+    tool.end(output=order)
 
-    span.end(output={"count": len(docs)}, duration_ms=250)
+    span.end(output={"status": order.status}, duration_ms=250)
     ```
   </Tab>
 </Tabs>
@@ -193,8 +193,8 @@ Spans, generations, and tools recorded during `lemma.trace()` become children of
 
 ```text
 support-agent              <- trace root
-└── retrieve-context       <- span
-    ├── search_docs        <- tool call
+└── handle-refund          <- span
+    ├── lookup_order       <- tool call
     └── draft-reply        <- generation
 ```
 
