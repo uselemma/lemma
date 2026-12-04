@@ -9,7 +9,7 @@ meta:
   audience: "People reading the Lemma docs"
 ---
 
-<Update label="December 2, 2026" tags={["Improvements", "Bug fixes", "[Connections]", "[Tracing]", "[Integrations]", "[Reference]", "[Guides]", "[Platform]"]} rss={{ title: "Slack alerts, reserved metadata keys, and cancelled runs in analytics" }}>
+<Update label="December 2, 2026" tags={["Improvements", "Bug fixes", "[Connections]", "[Tracing]", "[Integrations]", "[Reference]", "[Guides]", "[Platform]"]} rss={{ title: "Slack alerts, reserved metadata keys, cancelled runs, the trace contract, and ingest troubleshooting" }}>
 
   ## Connections
 
@@ -21,7 +21,7 @@ meta:
   - **Streaming in Python:** [Streaming in Python](/tracing/instrumentation/traces#streaming-in-python) shows how to trace a streamed response with a `TraceHandle`, since a callback trace is sent when its callback returns, before a returned generator is read.
   - **Go delivery:** [Understand delivery](/tracing/instrumentation/go#understand-delivery) gives the Go client’s 4-second request timeout, the 10-second limit for `End`, the 65,536-character string cap, and the `*lemma.IngestError` that `End`’s error wraps when Lemma rejects a trace. [Record failures](/tracing/instrumentation/go#record-failures) says a second `trace.End` resends a trace whose send failed.
   - **Smoke test and verify flag:** [Run a smoke test](/tracing/troubleshooting/debug-mode#run-a-smoke-test) says how to confirm the smoke test’s trace on the Traces page, and how to read the result on `@uselemma/tracing` 7.15.0 and `uselemma-tracing` 7.15.1 and earlier, which also request a retired status route. The page also says `LEMMA_DEBUG_VERIFY` makes no request from `@uselemma/tracing` 7.15.1 and `uselemma-tracing` 7.15.2.
-  - **Ingest status codes:** [Missing traces](/tracing/troubleshooting/debug-mode#missing-traces) corrects what each status on a `trace ingest failed` line means, such as a `404` “Project not found” for a wrong project ID, and says to trust the status and body over the SDK’s `hint`.
+  - **Ingest status codes:** [Missing traces](/tracing/troubleshooting/debug-mode#missing-traces) says what each status on a `trace ingest failed` line means, such as a `404` “Project not found” for a wrong project ID. From `@uselemma/tracing` 7.15.3 and `uselemma-tracing` 7.15.3, the `hint` and a `dropped trace` warning name that cause, and the warning repeats the body’s `detail`. On earlier versions, trust the status and body over the `hint`.
 
   ## Integrations
 
@@ -31,6 +31,7 @@ meta:
   ## Reference
 
   - **Canonical v1 trace contract:** [Trace contract](/reference/trace-contract) now documents the canonical `schema_version: 1` wire format with schema-generated field tables and fixture examples, transport headers (`User-Agent`, `Content-Encoding: gzip`), size caps (32&nbsp;MiB request, 5&nbsp;MiB span, 65,536-character string, `[binary N bytes]`), all 7 span kinds, `tool_call_id` deduplication, `finish_reason`, `time_to_first_token_ms`, payload shaping hooks (`before_send`, `max_payload_bytes`), and TypeScript, Python, and Go SDK field mappings. [Analytics telemetry](/reference/analytics-telemetry) aligns its signal and upgrade tables with `v1`.
+  - **Python values:** [Values the Python SDK replaces](/reference/trace-contract#values-the-python-sdk-replaces) says which values become `[unserializable: <type>]`, that `NaN` and infinities are sent as `null`, and how a pydantic model, a dataclass, a LangChain message or document, a datetime, an enum, a set, and any other object is sent.
   - **Reserved keys:** [Reserved keys](/reference/trace-contract#reserved-keys) says Lemma reserves `lemma` and keys starting with `lemma.` in metadata and attributes, lists the keys Lemma sets, and explains why Lemma reads such a key of yours as its own.
   - **Provenance attributes:** [Provenance attributes](/reference/analytics-telemetry#provenance-attributes) says the SDKs set `lemma.sdk.language` and `lemma.sdk.integration` on child spans, and lists `coding-agent` as an integration value. [Client fields vs ingest normalization](/reference/trace-contract#client-fields-vs-ingest-normalization) maps `trace.release` to `lemma.release`.
   - **Cancelled runs in analytics:** [Cancelled runs](/reference/analytics-query#cancelled-runs) lists the `cancelled` measure on `trace.processed`, `generation.completed`, `tool.called`, and `span.errored`, and the `run_status` dimension on `trace.processed`. [Error rates in preset views](/reference/analytics-query#error-rates-in-preset-views) gives the formulas that leave cancelled runs out.
