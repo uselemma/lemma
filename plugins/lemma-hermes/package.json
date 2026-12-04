@@ -1,6 +1,6 @@
 {
   "name": "@uselemma/hermes",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "Lemma SDK tracing for Hermes Agent sessions",
   "license": "MIT",
   "repository": {
