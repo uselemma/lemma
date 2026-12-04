@@ -2328,7 +2328,7 @@ wheels = [
 
 [[package]]
 name = "uselemma-tracing"
-version = "7.16.1"
+version = "7.16.2"
 source = { editable = "packages/py/tracing" }
 
 [package.optional-dependencies]
