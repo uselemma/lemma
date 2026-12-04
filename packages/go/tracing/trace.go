@@ -525,12 +525,10 @@ func (t *Trace) sealLocked(output rawJSON, failure string, status Status, endedA
 	// when timestamps match. Because spans is already parent-before-child and
 	// temporal containment ensures parent.startedAt <= child.startedAt, a
 	// stable sort by startedAt preserves parent-before-child order as well as
-	// call order for siblings with matching timestamps. The trailing
-	// normalizeSpanTree is an O(N) fast-path check guaranteeing the invariant.
+	// call order for siblings with matching timestamps.
 	sort.SliceStable(spans, func(i, j int) bool {
 		return spans[i].startedAt.Before(spans[j].startedAt)
 	})
-	spans = normalizeSpanTree(spans)
 
 	resolvedStatus := t.status
 	resolvedOutput := t.output
