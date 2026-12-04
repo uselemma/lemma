@@ -25,6 +25,7 @@ langgraph = ["langchain>=0.3.0", "langgraph>=0.2.0"]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 pythonpath = ["tests"]
+norecursedirs = ["examples"]
 
 [tool.coverage.run]
 source = ["src/uselemma_tracing"]

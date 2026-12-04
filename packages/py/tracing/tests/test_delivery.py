@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+import io
 import json
+import urllib.error
+from unittest import mock
 
 import pytest
+
+from uselemma_tracing.client import Lemma
 
 from uselemma_tracing.delivery import (
     INGEST_BODY_SNIPPET_CHARS,
@@ -219,3 +224,56 @@ def test_failed_before_sending_names_the_build_error():
     assert failed_before_sending(error) == DeliveryFailure(
         error=error, cause="before sending: ValueError: redaction failed"
     )
+
+
+def test_urllib_transport_decodes_non_utf8_http_error_body() -> None:
+    raw_body = b"\xff\xfeGateway Error"
+    http_err = urllib.error.HTTPError(
+        url="https://api.uselemma.ai/traces/ingest",
+        code=502,
+        msg="Bad Gateway",
+        hdrs={"Retry-After": "1"},  # type: ignore[arg-type]
+        fp=io.BytesIO(raw_body),
+    )
+    fake_opener = mock.Mock()
+    fake_opener.open.side_effect = http_err
+
+    with mock.patch("urllib.request.build_opener", return_value=fake_opener):
+        status, text, headers = Lemma._urllib_transport(
+            "https://api.uselemma.ai/traces/ingest",
+            {"Content-Type": "application/json"},
+            b"{}",
+        )
+
+    assert status == 502
+    assert "Gateway Error" in text
+    assert headers["Retry-After"] == "1"
+
+
+@pytest.mark.parametrize("bad_url", ["file:///etc/passwd", "ftp://example.com/ingest"])
+def test_urllib_transport_rejects_non_http_schemes(bad_url: str) -> None:
+    with pytest.raises(ValueError, match="unsupported ingest URL scheme"):
+        Lemma._urllib_transport(bad_url, {}, b"{}")
+
+
+def test_urllib_transport_does_not_follow_redirects() -> None:
+    redirect_err = urllib.error.HTTPError(
+        url="https://api.uselemma.ai/traces/ingest",
+        code=307,
+        msg="Temporary Redirect",
+        hdrs={"Location": "https://evil.example.com/ingest"},  # type: ignore[arg-type]
+        fp=io.BytesIO(b"redirect"),
+    )
+    fake_opener = mock.Mock()
+    fake_opener.open.side_effect = redirect_err
+
+    with mock.patch("urllib.request.build_opener", return_value=fake_opener):
+        status, text, headers = Lemma._urllib_transport(
+            "https://api.uselemma.ai/traces/ingest",
+            {"Authorization": "Bearer secret"},
+            b"{}",
+        )
+
+    assert status == 307
+    assert text == "redirect"
+    assert headers["Location"] == "https://evil.example.com/ingest"
