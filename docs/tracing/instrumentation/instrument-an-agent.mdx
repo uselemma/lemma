@@ -17,7 +17,7 @@ One agent execution is one `lemma.trace()` call. Record model calls, tool calls,
 
 ```text
 support-agent                  <- trace root (input, output, agent name, thread, user)
-├── retrieve-context           <- span (retrieval work)
+├── retrieve-context           <- retrieval span (query, documents)
 ├── search_docs                <- tool call (query, docs)
 ├── lookup_order               <- tool call (user ID, order)
 └── answer                     <- generation (model, prompt, completion)
@@ -129,13 +129,13 @@ The client reads both variables from the environment. The examples assume you al
     </Tabs>
   </Step>
 
-  <Step title="Add a span around retrieval work">
-    Use a span for app work that is not itself a model call or tool call.
+  <Step title="Add a retrieval span">
+    Use a retrieval span for the search that finds context for the model. For other app work that is not a model call or tool call, use a [generic span](/tracing/instrumentation/spans).
 
     <Tabs>
       <Tab title="TypeScript">
         ```typescript
-        const retrieve = trace.startSpan({
+        const retrieve = trace.startRetrieval({
           name: "retrieve-context",
           input: { query: req.message },
         });
@@ -144,13 +144,14 @@ The client reads both variables from the environment. The examples assume you al
 
         retrieve.end({
           output: { count: docs.length },
+          retrievalDocuments: docs,
           durationMs: 120,
         });
         ```
       </Tab>
       <Tab title="Python">
         ```python
-        retrieve = trace.start_span(
+        retrieve = trace.start_retrieval(
             name="retrieve-context",
             input={"query": message},
         )
@@ -159,13 +160,14 @@ The client reads both variables from the environment. The examples assume you al
 
         retrieve.end(
             output={"count": len(docs)},
+            retrieval_documents=docs,
             duration_ms=120,
         )
         ```
       </Tab>
     </Tabs>
 
-    Pass `durationMs` / `duration_ms` when you already measured the retrieval time. If you omit it, the SDK records timestamps and Lemma can allocate missing child durations from the parent.
+    `retrievalDocuments` / `retrieval_documents` takes strings or objects with `content` and optional `id`, `score`, and `metadata`. Pass `durationMs` / `duration_ms` when you already measured the retrieval time. If you omit it, the SDK records timestamps and Lemma can allocate missing child durations from the parent.
   </Step>
 
   <Step title="Record each tool call">
