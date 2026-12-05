@@ -42,12 +42,12 @@ def test_default_urllib_transport_identifies_the_sdk(monkeypatch):
         def __exit__(self, *_args):
             return False
 
-    def urlopen(request, timeout=None):
+    def open_request(self, request, timeout=None):
         requests.append(request)
         timeouts.append(timeout)
         return Response()
 
-    monkeypatch.setattr("uselemma_tracing.client.urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("uselemma_tracing.client.urllib.request.OpenerDirector.open", open_request)
 
     lemma = Lemma(
         api_key="key",
@@ -1259,12 +1259,12 @@ def test_before_send_unchanged_uses_default_transport_user_agent(monkeypatch):
         def __exit__(self, *_args):
             return False
 
-    def urlopen(request, timeout=None):
+    def open_request(self, request, timeout=None):
         requests.append(request)
         timeouts.append(timeout)
         return Response()
 
-    monkeypatch.setattr("uselemma_tracing.client.urllib.request.urlopen", urlopen)
+    monkeypatch.setattr("uselemma_tracing.client.urllib.request.OpenerDirector.open", open_request)
 
     lemma = Lemma(
         api_key="key",

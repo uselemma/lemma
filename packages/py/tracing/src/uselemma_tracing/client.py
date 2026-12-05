@@ -8,6 +8,7 @@ import logging
 import math
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from collections.abc import Iterable, Mapping
@@ -1537,6 +1538,19 @@ class TraceHandle(TraceContext):
         self._sent = True
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(
+        self,
+        req: urllib.request.Request,
+        fp: Any,
+        code: int,
+        msg: str,
+        headers: Any,
+        newurl: str,
+    ) -> urllib.request.Request | None:
+        return None
+
+
 class Lemma:
     def __init__(
         self,
@@ -2134,20 +2148,30 @@ class Lemma:
     def _urllib_transport(
         url: str, headers: dict[str, str], body: bytes
     ) -> tuple[int, str, dict[str, str]]:
+        scheme = urllib.parse.urlsplit(url).scheme.lower()
+        if scheme not in {"http", "https"}:
+            raise ValueError(
+                f"uselemma-tracing: unsupported ingest URL scheme {scheme!r}; expected http or https"
+            )
         request = urllib.request.Request(
             url,
             data=body,
             headers=headers,
             method="POST",
         )
+        opener = urllib.request.build_opener(_NoRedirectHandler())
         try:
-            with urllib.request.urlopen(
+            with opener.open(
                 request, timeout=INGEST_REQUEST_TIMEOUT_SECONDS
             ) as response:
                 return (
                     response.status,
-                    response.read().decode(),
+                    response.read().decode("utf-8", errors="replace"),
                     dict(response.headers),
                 )
         except urllib.error.HTTPError as error:
-            return error.code, error.read().decode(), dict(error.headers)
+            return (
+                error.code,
+                error.read().decode("utf-8", errors="replace"),
+                dict(error.headers),
+            )
