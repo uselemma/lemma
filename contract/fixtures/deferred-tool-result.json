@@ -1,0 +1,122 @@
+{
+  "schema_version": 1,
+  "project_id": "12345678-1234-4234-8234-123456789012",
+  "trace": {
+    "id": "trace-deferred-tool-result-02",
+    "name": "support-agent",
+    "input": "[background result] search_codebase finished",
+    "output": "The retry limit is set in billing/retry.ts and defaults to 3.",
+    "status": "OK",
+    "thread_id": "thread-support-77",
+    "user_id": "user-7",
+    "environment": "production",
+    "started_at": "2026-12-04T18:00:41.000Z",
+    "ended_at": "2026-12-04T18:00:42.300Z",
+    "duration_ms": 1300,
+    "spans": [
+      {
+        "id": "tool-search-result",
+        "parent_id": null,
+        "name": "search_codebase",
+        "type": "tool",
+        "tool_name": "search_codebase",
+        "tool_call_id": "call_search_1",
+        "deferred_result": true,
+        "output": "billing/retry.ts sets MAX_RETRIES = 3.",
+        "started_at": "2026-12-04T18:00:41.000Z",
+        "ended_at": "2026-12-04T18:00:41.000Z",
+        "duration_ms": 0,
+        "status": "OK",
+        "attributes": {
+          "lemma.sdk.language": "go",
+          "lemma.sdk.integration": "manual"
+        }
+      },
+      {
+        "id": "tool-search-failed-result",
+        "parent_id": null,
+        "name": "search_docs",
+        "type": "tool",
+        "tool_name": "search_docs",
+        "tool_call_id": "call_docs_1",
+        "deferred_result": true,
+        "error": "search timed out after 30s",
+        "started_at": "2026-12-04T18:00:41.000Z",
+        "ended_at": "2026-12-04T18:00:41.000Z",
+        "duration_ms": 0,
+        "status": "ERROR",
+        "attributes": {
+          "lemma.sdk.language": "go",
+          "lemma.sdk.integration": "manual"
+        }
+      },
+      {
+        "id": "gen-1",
+        "parent_id": null,
+        "name": "chat gpt-4o",
+        "type": "generation",
+        "model": "gpt-4o",
+        "provider": "openai",
+        "llm_input_messages": [
+          {
+            "role": "system",
+            "content": "You are a support agent for Acme."
+          },
+          {
+            "role": "user",
+            "content": "Where is the retry limit configured?"
+          },
+          {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [
+              {
+                "id": "call_search_1",
+                "name": "search_codebase",
+                "arguments": "{\"query\":\"retry limit\"}"
+              },
+              {
+                "id": "call_docs_1",
+                "name": "search_docs",
+                "arguments": "{\"query\":\"retry limit\"}"
+              }
+            ]
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_search_1",
+            "name": "search_codebase",
+            "content": "billing/retry.ts sets MAX_RETRIES = 3.",
+            "is_error": false
+          },
+          {
+            "role": "tool",
+            "tool_call_id": "call_docs_1",
+            "name": "search_docs",
+            "content": "search timed out after 30s",
+            "is_error": true
+          }
+        ],
+        "llm_output_messages": [
+          {
+            "role": "assistant",
+            "content": "The retry limit is set in billing/retry.ts and defaults to 3."
+          }
+        ],
+        "usage": {
+          "input_tokens": 410,
+          "output_tokens": 22
+        },
+        "finish_reason": "stop",
+        "started_at": "2026-12-04T18:00:41.100Z",
+        "ended_at": "2026-12-04T18:00:42.300Z",
+        "duration_ms": 1200,
+        "status": "OK",
+        "attributes": {
+          "lemma.sdk.language": "go",
+          "lemma.sdk.integration": "manual"
+        }
+      }
+    ]
+  }
+}

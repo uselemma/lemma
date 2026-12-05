@@ -88,6 +88,13 @@ export const SDK_MAPPING_MANIFEST = [
     wire: "`tool_name`, `tool_call_id`, `tool_description`, `tool_parameters`, `user_facing_message`, `input`, `output`",
   },
   {
+    area: "Deferred tool result",
+    ts: "`trace.recordToolResult({ name, toolCallId, output })`",
+    py: "`trace.record_tool_result(name=…, tool_call_id=…, output=…)`",
+    go: "`trace.RecordToolResult(lemma.ToolResult{ Name, ToolCallID, Output })`",
+    wire: "`type: \"tool\"`, `deferred_result: true`, `tool_call_id`, `output` or `error`",
+  },
+  {
     area: "Retrieval, reranker, guardrail",
     ts: "`retrievalDocuments`, `rerankerInputDocuments`, `rerankerOutputDocuments`, `guardrailTriggered`",
     py: "`retrieval_documents`, `reranker_input_documents`, `reranker_output_documents`, `guardrail_triggered`",
@@ -102,6 +109,15 @@ export const SDK_MAPPING_MANIFEST = [
     wire: "`parent_id`, `error`, `status`",
   },
 ];
+
+/**
+ * Kind-specific wire fields that no SDK exposes as a span property: a
+ * dedicated method sets them. SDK_MAPPING_MANIFEST documents the method, so
+ * NATIVE_PROPS_MANIFEST has no row for them.
+ */
+export const METHOD_SET_WIRE_FIELDS = {
+  ToolSpanFields: ["deferred_result"],
+};
 
 export const NATIVE_PROPS_MANIFEST = [
   {
