@@ -35,12 +35,13 @@ The mental model transfers cleanly. What changes is that Lemma needs its childre
 | Generic child span | Lemma [child span](/reference/trace-contract#child-spans) | A typed entry in `spans[]` |
 | LLM span | Lemma [generation](/tracing/instrumentation/generations) (`type: "generation"`) | `model` plus the full per-call message history |
 | Tool span | Lemma [tool](/tracing/instrumentation/tool-calls) (`type: "tool"`) | Tool `name`, arguments, and result or error |
-| Retrieval, ranking, or app-logic span | Lemma [span](/tracing/instrumentation/spans) (`type: "span"`) | `input` and `output` (or `error`) |
+| Retrieval, embedding, reranking, or guardrail span | Lemma [typed span](/tracing/instrumentation/spans#record-retrieval-embedding-reranker-and-guardrail-spans) (`type: "retrieval"`, `"embedding"`, `"reranker"`, or `"guardrail"`) | `input` and `output` (or `error`), plus the documents, model, or `guardrail_triggered` |
+| App-logic span | Lemma [span](/tracing/instrumentation/spans) (`type: "span"`) | `input` and `output` (or `error`) |
 | Parent / child span nesting | `parent_id` nesting | Children under the step that caused them |
 | Span start / end timestamps | `started_at` / `ended_at` / `duration_ms` | Real measured bounds |
 
 <Note>
-  `type` is a discriminator. Setting a `model` on an untyped span does not make it a generation: you must set `type: "generation"`. The SDK typed helpers (`recordGeneration` / `recordTool` / `recordSpan`) do this for you.
+  `type` is a discriminator. Setting a `model` on an untyped span does not make it a generation: you must set `type: "generation"`. The SDK typed helpers (`recordGeneration` / `recordTool` / `recordSpan`, plus the [retrieval, embedding, reranker, and guardrail helpers](/tracing/instrumentation/spans#record-retrieval-embedding-reranker-and-guardrail-spans)) do this for you.
 </Note>
 
 ## What transfers and what does not

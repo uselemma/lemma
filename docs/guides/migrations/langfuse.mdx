@@ -35,14 +35,15 @@ The mental model transfers cleanly. What changes is that Lemma needs its childre
 | Langfuse observation (generic) | Lemma [child span](/reference/trace-contract#child-spans) | A typed entry in `spans[]` |
 | Langfuse generation | Lemma [generation](/tracing/instrumentation/generations) (`type: "generation"`) | `model` plus the full per-call message history |
 | Langfuse span wrapping a tool | Lemma [tool](/tracing/instrumentation/tool-calls) (`type: "tool"`) | Tool `name`, arguments, and result or error |
-| Langfuse span for retrieval, ranking, or app logic | Lemma [span](/tracing/instrumentation/spans) (`type: "span"`) | `input` and `output` (or `error`) |
+| Langfuse span for retrieval, embedding, reranking, or a guardrail check | Lemma [typed span](/tracing/instrumentation/spans#record-retrieval-embedding-reranker-and-guardrail-spans) (`type: "retrieval"`, `"embedding"`, `"reranker"`, or `"guardrail"`) | `input` and `output` (or `error`), plus the documents, model, or `guardrail_triggered` |
+| Langfuse span for app logic | Lemma [span](/tracing/instrumentation/spans) (`type: "span"`) | `input` and `output` (or `error`) |
 | Parent / child observation nesting | `parent_id` nesting | Children under the step that caused them |
 | Observation start / end timestamps | `started_at` / `ended_at` / `duration_ms` | Real measured bounds |
 | Session id | [Thread](/tracing/instrumentation/context) (`threadId` / `thread_id`) | Groups multi-turn conversation traces |
 | User id | [User](/tracing/instrumentation/context) (`userId` / `user_id`) | Per-user slicing |
 
 <Note>
-  `type` is a discriminator. Setting a `model` on an untyped span does not make it a generation: you must set `type: "generation"`. The SDK typed helpers (`recordGeneration` / `recordTool` / `recordSpan`) do this for you.
+  `type` is a discriminator. Setting a `model` on an untyped span does not make it a generation: you must set `type: "generation"`. The SDK typed helpers (`recordGeneration` / `recordTool` / `recordSpan`, plus the [retrieval, embedding, reranker, and guardrail helpers](/tracing/instrumentation/spans#record-retrieval-embedding-reranker-and-guardrail-spans)) do this for you.
 </Note>
 
 ## What transfers and what does not
