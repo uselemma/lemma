@@ -9,6 +9,31 @@ meta:
   audience: "People using the Lemma dashboard and API"
 ---
 
+<Update label="December 4, 2026" tags={["Bug fixes", "[Slack]", "[API]", "[Traces]", "[Dashboard]"]} rss={{ title: "Slack stops issue alerts, and older SDK traces ingest" }}>
+
+  ## Slack
+
+  - **Issue alerts:** [Slack](/connections/slack) doesn’t send issue alerts. A monitor’s own alerts are unchanged.
+
+  ## API
+
+  - **Omitted version:** `POST /traces/ingest` accepts a trace that omits `schema_version`. Any other value than `1` is HTTP 400. See [Trace contract](/reference/trace-contract).
+  - **Content type:** `application/json`, `text/plain`, and `application/x-www-form-urlencoded` ingest when the body is JSON. Omitting `Content-Type` still ingests. Any other type is HTTP 415.
+
+  ## Traces
+
+  - **Thread:** Opening a [trace](/platform/traces) that belongs to a thread shows that conversation once, already at the exchange you opened.
+  - **Retry:** If that read fails, the drawer shows the error and **Retry**.
+  - **Older tool results:** A trace from before December 2 that packed several tool results into one message shows each result’s text. A failed result shows as an error.
+
+  ## Dashboard
+
+  - **Session:** A page whose session token is rejected tries once with a new token. If you are signed out, it opens sign-in and brings you back to that page after you sign in.
+  - **Monitors panel:** The project dashboard’s Monitors panel stays loaded after the page arrives.
+  - **Delete:** Deleting a [monitor](/platform/monitors) stops its judging.
+
+</Update>
+
 <Update label="December 2, 2026" tags={["New releases", "[Slack]"]} rss={{ title: "Slack alerts reply with evidence in their thread" }}>
 
   ## Slack
