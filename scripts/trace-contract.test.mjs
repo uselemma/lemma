@@ -303,7 +303,7 @@ describe("Canonical SDK Trace Contract (v1)", () => {
       );
     });
 
-    it("requires tool_call_id and an output or error, and no input, on a deferred tool result", () => {
+    it("requires tool_call_id and an output or error, and neither input nor user_facing_message, on a deferred tool result", () => {
       const deferred = (fields) =>
         minimalPayload({
           trace: {
@@ -331,6 +331,11 @@ describe("Canonical SDK Trace Contract (v1)", () => {
         deferred({ tool_call_id: "call_1", output: "done", input: { q: "x" } }),
         /must NOT be valid|not/,
         "deferred result with input",
+      );
+      assertInvalid(
+        deferred({ tool_call_id: "call_1", output: "done", user_facing_message: "hi" }),
+        /must NOT be valid|not/,
+        "deferred result with user_facing_message",
       );
       assert.deepEqual(
         valid(

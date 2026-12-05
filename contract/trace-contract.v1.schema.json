@@ -603,7 +603,15 @@
       "then": {
         "properties": { "tool_call_id": {} },
         "required": ["tool_call_id"],
-        "not": { "properties": { "input": {} }, "required": ["input"] },
+        "allOf": [
+          { "not": { "properties": { "input": {} }, "required": ["input"] } },
+          {
+            "not": {
+              "properties": { "user_facing_message": {} },
+              "required": ["user_facing_message"]
+            }
+          }
+        ],
         "if": { "properties": { "error": {} }, "required": ["error"] },
         "else": { "properties": { "output": {} }, "required": ["output"] }
       }
