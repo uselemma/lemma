@@ -492,6 +492,86 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
       expect(payload.trace.spans[0].status).toBe("ERROR");
       expect(payload.trace.spans[0]).not.toHaveProperty("output");
     });
+
+    it("records deferred tool results with deferred_result, the call id, and no input", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemma = new Lemma({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+
+      await lemma.trace(
+        { name: "support-agent", input: "[background result] search finished" },
+        async (trace) => {
+          trace.recordToolResult({
+            name: "search_codebase",
+            toolCallId: "call_search_1",
+            output: { matches: 3 },
+          });
+          trace.recordToolResult({
+            name: "search_docs",
+            toolCallId: "call_docs_1",
+            error: "search timed out",
+          });
+          const parent = trace.startSpan({ name: "handle-result" });
+          parent.recordToolResult({
+            name: "ask_expert",
+            toolCallId: "call_ask_1",
+            output: "answer",
+          });
+          parent.end();
+          // Neither can be a deferred result on the wire: each goes out as an
+          // ordinary tool span so ingest keeps the trace.
+          trace.recordToolResult({
+            name: "no_call_id",
+            toolCallId: "  ",
+            output: "answer",
+          });
+          trace.recordToolResult({ name: "no_result", toolCallId: "call_empty_1" });
+          trace.recordTool({
+            name: "ordinary_tool",
+            toolCallId: "call_ordinary_1",
+            input: { q: "x" },
+            output: "ok",
+          });
+          return "done";
+        },
+      );
+
+      const payload = ingestBody(fetchMock);
+      assertValidV1TracePayload(payload, "manual deferred tool result");
+      assertValidV1TraceBehavior(payload, "manual deferred tool result");
+      const byName = Object.fromEntries(
+        payload.trace.spans.map((span: { name: string }) => [span.name, span]),
+      );
+
+      expect(byName.search_codebase).toMatchObject({
+        type: "tool",
+        tool_name: "search_codebase",
+        tool_call_id: "call_search_1",
+        deferred_result: true,
+        output: { matches: 3 },
+      });
+      expect(byName.search_codebase).not.toHaveProperty("input");
+
+      expect(byName.search_docs).toMatchObject({
+        deferred_result: true,
+        status: "ERROR",
+        error: "search timed out",
+      });
+      expect(byName.search_docs).not.toHaveProperty("output");
+
+      expect(byName.ask_expert).toMatchObject({
+        deferred_result: true,
+        parent_id: byName["handle-result"].id,
+      });
+
+      for (const name of ["no_call_id", "no_result", "ordinary_tool"]) {
+        expect(byName[name].type).toBe("tool");
+        expect(byName[name]).not.toHaveProperty("deferred_result");
+      }
+    });
   });
 
   describe("shared canonical message normalizer", () => {

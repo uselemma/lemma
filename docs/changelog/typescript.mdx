@@ -9,6 +9,14 @@ meta:
   audience: "Engineers using the TypeScript tracing SDK"
 ---
 
+<Update label="7.17.0" description="December 4, 2026" tags={["New releases", "[Tracing]"]} rss={{ title: "Record a background tool result that arrives in a later run" }}>
+
+  ## Tracing
+
+  - **Deferred tool results:** `trace.recordToolResult({ name, toolCallId, output })` records the answer of a background tool call in a later trace than the call. It takes the original call's `toolCallId` and an `output` or `error`, and no `input`, because the arguments are on the call. Lemma doesn't count it as a second tool call or report it as a tool call with missing input. A span handle has the same method. Use it only when the call was recorded with its arguments. See [Record a result that arrives in a later run](/tracing/instrumentation/tool-calls#record-a-result-that-arrives-in-a-later-run).
+
+</Update>
+
 <Update label="7.15.3" description="December 2, 2026" tags={["Improvements", "[Debug]"]} rss={{ title: "Drop warnings name the real cause" }}>
 
   ## Debug

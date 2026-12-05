@@ -285,6 +285,8 @@ retrieve-context
 
 Record each completed tool with `trace.recordTool({ name, input, output })` / `trace.record_tool(name=..., input=..., output=...)`, or use live tool handles when you want measured duration. See [Tool calls](/tracing/instrumentation/tool-calls).
 
+A background tool that answers after its trace has ended is the one case where a tool span has no arguments. Record the call with its arguments in the first trace, then record the answer with `trace.recordToolResult()` / `trace.record_tool_result()` in the later one. See [Record a result that arrives in a later run](/tracing/instrumentation/tool-calls#record-a-result-that-arrives-in-a-later-run).
+
 ## Happy-path example
 
 Use live handles so start → end establishes timing. Put the **current user message** on the root, and the **full model message list** on the generation.

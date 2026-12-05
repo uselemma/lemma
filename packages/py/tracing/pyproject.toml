@@ -1,6 +1,6 @@
 [project]
 name = "uselemma-tracing"
-version = "7.16.1"
+version = "7.17.0"
 description = "HTTP tracing SDK for Lemma"
 readme = "README.md"
 license = "MIT"

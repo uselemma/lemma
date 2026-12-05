@@ -234,6 +234,55 @@ func (t *Trace) RecordGeneration(opts SpanOptions) *Span { return t.record(opts,
 // [Trace.StartTool]; see [Trace.RecordSpan] for timing.
 func (t *Trace) RecordTool(opts SpanOptions) *Span { return t.record(opts, SpanTypeTool) }
 
+// ToolResult is the result of a background tool call that an earlier trace
+// recorded with its arguments. It has no input field: the arguments are on
+// that earlier tool span.
+type ToolResult struct {
+	// Name is the tool identifier, the same one the original call used.
+	Name string
+	// ToolCallID is the ID of the original call. Required.
+	ToolCallID string
+	// Output is what the tool returned. Omit it when Error is set.
+	Output any
+	// Error marks the result as a failure.
+	Error error
+	// ID identifies the span. Defaults to a random UUID.
+	ID string
+	// ParentID nests the span under another span of the same trace.
+	ParentID string
+	// Metadata is arbitrary JSON attached to the span.
+	Metadata map[string]any
+}
+
+// RecordToolResult records the result of a background tool call that arrives
+// after the trace that made the call has ended. Record the call itself with
+// [Trace.RecordTool] or [Trace.StartTool] in the trace where the model
+// requested it, with its arguments, and pass the same ToolCallID here.
+//
+// Use it only for such results. A tool that starts and finishes inside one
+// trace is a single tool span with both input and output.
+//
+// A result with a blank ToolCallID, or with neither Output nor Error, is
+// recorded as an ordinary tool span.
+func (t *Trace) RecordToolResult(result ToolResult) *Span {
+	if t == nil {
+		return nil
+	}
+	startedAt, endedAt, measured := recordedTiming(SpanOptions{}, t.client.now())
+	opts := SpanOptions{
+		ID:         result.ID,
+		ParentID:   result.ParentID,
+		Name:       result.Name,
+		ToolName:   result.Name,
+		ToolCallID: result.ToolCallID,
+		Output:     result.Output,
+		Error:      result.Error,
+		Metadata:   result.Metadata,
+		StartedAt:  startedAt,
+	}
+	return t.addSpan(opts, SpanTypeTool, true, func(span *Span) { span.finish(endedAt, measured) })
+}
+
 // RecordRetrieval records a retrieval span whose work already happened.
 func (t *Trace) RecordRetrieval(opts SpanOptions) *Span { return t.record(opts, SpanTypeRetrieval) }
 
@@ -278,6 +327,12 @@ func (t *Trace) record(opts SpanOptions, spanType SpanType) *Span {
 // the trace has ended: the first End fixes the request every send uses, so a
 // later child could never be delivered.
 func (t *Trace) add(opts SpanOptions, spanType SpanType, seal func(*Span)) *Span {
+	return t.addSpan(opts, spanType, false, seal)
+}
+
+// addSpan is add with the deferred-result marker, which only
+// [Trace.RecordToolResult] sets.
+func (t *Trace) addSpan(opts SpanOptions, spanType SpanType, deferredResult bool, seal func(*Span)) *Span {
 	span := &Span{
 		trace:     t,
 		id:        firstNonEmpty(normalizeNonBlank(opts.ID), t.client.newID()),
@@ -287,6 +342,7 @@ func (t *Trace) add(opts SpanOptions, spanType SpanType, seal func(*Span)) *Span
 		startedAt: opts.StartedAt,
 		data:      normalizeOptions(opts),
 	}
+	span.data.deferredResult = deferredResult
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.delivery != deliveryUnsent {

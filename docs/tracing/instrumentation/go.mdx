@@ -149,6 +149,18 @@ trace.RecordTool(lemma.SpanOptions{
 })
 ```
 
+A background tool that answers after its trace has ended is a separate case. Record the call with its arguments in the first trace, then record the answer in the later trace with the same tool call ID:
+
+```go
+trace.RecordToolResult(lemma.ToolResult{
+	Name:       "search_codebase",
+	ToolCallID: call.ID,
+	Output:     results,
+})
+```
+
+`ToolResult` has no `Input`, because the arguments are on the call. Set `Error` instead of `Output` when the tool failed. See [Record a result that arrives in a later run](/tracing/instrumentation/tool-calls#record-a-result-that-arrives-in-a-later-run).
+
 ## Avoid these mistakes
 
 Each of these produces a trace that Lemma accepts but can’t analyze correctly:
