@@ -14,6 +14,7 @@ import addFormats from "ajv-formats";
 
 import {
   loadStructuralPayloadKeys,
+  METHOD_SET_WIRE_FIELDS,
   NATIVE_PROPS_MANIFEST,
   renderNativePropsTabs,
   renderSdkMappingTabs,
@@ -24,6 +25,7 @@ import {
 
 export {
   loadStructuralPayloadKeys,
+  METHOD_SET_WIRE_FIELDS,
   NATIVE_PROPS_MANIFEST,
   SDK_MAPPING_MANIFEST,
   TS_PAYLOAD_PATH,
