@@ -26,7 +26,7 @@
 | `tool_description` | `string` | Human-readable description of the tool. |
 | `tool_parameters` | `Record<string, JsonValue>` | JSON Schema object describing the tool parameters. |
 | `user_facing_message` | `string` | Exact text this tool delivered directly to the end user. |
-| `deferred_result` | `boolean` | True when this span is the result of a tool call that an earlier trace recorded, delivered after that trace ended. The span carries the tool_call_id of that call and its output or error; the arguments stay on the original call's span. Not a second tool call. |
+| `deferred_result` | `boolean` | True when this span is the result of a tool call that an earlier trace recorded, delivered after that trace ended. The span carries the tool_call_id of that call and its output or error, and no input; the arguments stay on the original call's span. Not a second tool call. |
 
 #### Retrieval fields (`type: "retrieval"`)
 

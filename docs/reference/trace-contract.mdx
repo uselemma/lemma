@@ -543,7 +543,7 @@ SDKs emit only the top-level `usage` object on the wire; ingest projects those c
 
 Executed tool invocations are `type: "tool"` spans linked to model tool calls through `tool_call_id`.
 
-Include these fields on every executed tool span:
+Include these fields on every executed tool span. A [deferred result](#deferred-tool-results) omits `input`:
 
 - **`tool_name`**: trimmed non-blank tool identifier (defaults to `name` at ingest when omitted)
 - **`tool_call_id`**: trimmed non-blank ID matching the assistant’s `tool_calls[].id` and any replayed `role: "tool"` message; omit when unavailable
@@ -569,7 +569,7 @@ A background tool returns its answer after the trace that called it has ended. R
 1. **The call**, in the trace where the model requested the tool: a normal tool span with `input` and whatever the tool returned at the time, such as an acknowledgement.
 2. **The result**, in the later trace where the answer arrives: a tool span with `deferred_result: true`, the same `tool_call_id`, and `output` or `error`.
 
-A deferred result requires `tool_call_id` and either `output` or `error`. It has no `input`, because the arguments are on the call. Lemma does not count it as a second tool call, and its `tool_call_id` still pairs with a replayed `role: "tool"` message in the same trace.
+A deferred result requires `tool_call_id` and either `output` or `error`. It must not carry `input`, because the arguments are on the call. Lemma does not count it as a second tool call, and its `tool_call_id` still pairs with a replayed `role: "tool"` message in the same trace.
 
 Use `deferred_result` only when the call was recorded with its arguments. A tool that starts and finishes inside one trace is a single tool span with both `input` and `output`.
 

@@ -683,6 +683,17 @@ function renderFixtureExamples(fixturesByName) {
     ],
   );
 
+  const [deferredResult] = selectFixtureSpans(
+    fixturesByName,
+    "deferred-tool-result.json",
+    [
+      {
+        predicate: (s) => s.deferred_result === true && s.error === undefined,
+        label: "deferred_result === true without error",
+      },
+    ],
+  );
+
   const blocks = [
     "### Canonical generation span with replayed tool results",
     "",
@@ -698,6 +709,14 @@ function renderFixtureExamples(fixturesByName) {
     "",
     "```json",
     JSON.stringify(failedTool, null, 2),
+    "```",
+    "",
+    "### Canonical deferred tool result",
+    "",
+    "This example from `contract/fixtures/deferred-tool-result.json` shows the result of a background tool call that an earlier trace recorded: `deferred_result: true`, the call's `tool_call_id`, `output`, and no `input`.",
+    "",
+    "```json",
+    JSON.stringify(deferredResult, null, 2),
     "```",
     "",
     "### Canonical retrieval and guardrail spans",

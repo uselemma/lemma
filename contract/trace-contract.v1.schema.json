@@ -593,7 +593,7 @@
         },
         "deferred_result": {
           "type": "boolean",
-          "description": "True when this span is the result of a tool call that an earlier trace recorded, delivered after that trace ended. The span carries the tool_call_id of that call and its output or error; the arguments stay on the original call's span. Not a second tool call."
+          "description": "True when this span is the result of a tool call that an earlier trace recorded, delivered after that trace ended. The span carries the tool_call_id of that call and its output or error, and no input; the arguments stay on the original call's span. Not a second tool call."
         }
       },
       "if": {
@@ -603,6 +603,7 @@
       "then": {
         "properties": { "tool_call_id": {} },
         "required": ["tool_call_id"],
+        "not": { "properties": { "input": {} }, "required": ["input"] },
         "if": { "properties": { "error": {} }, "required": ["error"] },
         "else": { "properties": { "output": {} }, "required": ["output"] }
       }
