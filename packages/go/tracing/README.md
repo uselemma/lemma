@@ -214,6 +214,7 @@ trace.RecordTool(lemma.SpanOptions{
 | `StartSpan`, `StartGeneration`, `StartTool`, `StartRetrieval`, `StartEmbedding`, `StartReranker`, `StartGuardrail` | Live handles, from a context, a trace, or a parent span |
 | `span.End(SpanEnd)` | Record the end time, output or error, messages, usage, finish reason, TTFT, documents, or guardrail flag |
 | `RecordSpan`, `RecordGeneration`, `RecordTool`, `RecordRetrieval`, `RecordEmbedding`, `RecordReranker`, `RecordGuardrail` | Work that already happened, from a trace or a parent span |
+| `RecordToolResult(ToolResult)` | The result of a background tool call that an earlier trace recorded, from a trace or a parent span |
 | `LLMMessage`, `LLMToolCall`, `ContentBlock`, `LLMToolDefinition`, `Document`, `FinishReason`, `SpanType`, `Status` | Canonical v1 trace contract types |
 | `TraceFromContext`, `SpanFromContext`, `ContextWithTrace`, `ContextWithSpan` | Read or set the current trace and span |
 | `Usage`, `Tokens(n)`, `Bool(v)`, `Float64(v)` | Pointer-typed optional fields preserving explicit zeros and booleans |

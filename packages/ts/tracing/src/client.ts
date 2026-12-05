@@ -292,6 +292,23 @@ export type ToolOptions = Omit<SpanOptions, "type" | "model"> & {
   /** Exact text this tool delivered to the end user. */
   userFacingMessage?: string;
 };
+/**
+ * The result of a background tool call that an earlier trace recorded with
+ * its arguments. It has no `input`: the arguments are on that earlier span.
+ */
+export type ToolResultOptions = {
+  /** Tool identifier, the same one the original call used. */
+  name: string;
+  /** ID of the original call. Required. */
+  toolCallId: string;
+  /** What the tool returned. Omit it when `error` is set. */
+  output?: unknown;
+  /** Marks the result as a failure. */
+  error?: unknown;
+  id?: string;
+  parentId?: string | null;
+  metadata?: Record<string, unknown>;
+};
 export type RetrievalOptions = Omit<SpanOptions, "type" | "toolName" | "toolCallId">;
 export type EmbeddingOptions = Omit<SpanOptions, "type" | "toolName" | "toolCallId">;
 export type RerankerOptions = Omit<SpanOptions, "type" | "toolName" | "toolCallId">;
@@ -342,6 +359,7 @@ export type SdkTraceSpanPayload = {
   tool_description?: string;
   tool_parameters?: Record<string, unknown>;
   user_facing_message?: string;
+  deferred_result?: boolean;
   // Retrieval
   retrieval_documents?: CanonicalDocument[];
   // Reranker
@@ -1109,6 +1127,14 @@ export class SpanHandle {
     });
   }
 
+  /** Records a deferred tool result under this span. See {@link TraceContext.recordToolResult}. */
+  recordToolResult(options: ToolResultOptions) {
+    this.trace.recordToolResult({
+      ...options,
+      parentId: options.parentId ?? this.id,
+    });
+  }
+
   recordRetrieval(options: string | RetrievalOptions) {
     const retrievalOptions =
       typeof options === "string" ? { name: options } : options;
@@ -1210,6 +1236,8 @@ export class NoopSpanHandle {
   recordGeneration() {}
 
   recordTool() {}
+
+  recordToolResult() {}
 
   recordRetrieval() {}
 
@@ -1412,6 +1440,44 @@ export class TraceContext {
     const toolOptions =
       typeof options === "string" ? { name: options } : options;
     const span = normalizeSpan({ ...toolOptions, type: "tool" }, "tool");
+    this.spans.push(span);
+    this.debugSpan("span recorded", span);
+    this.changed();
+  }
+
+  /**
+   * Records the result of a background tool call that arrives after the trace
+   * that made the call has ended. Record the call itself with `recordTool()`
+   * or `startTool()` in the trace where the model requested it, with its
+   * arguments, and pass the same `toolCallId` here.
+   *
+   * Use it only for such results. A tool that starts and finishes inside one
+   * trace is a single tool span with both input and output.
+   *
+   * A result with a blank `toolCallId`, or with neither `output` nor `error`,
+   * is recorded as an ordinary tool span.
+   */
+  recordToolResult(options: ToolResultOptions) {
+    const span = normalizeSpan(
+      {
+        id: options.id,
+        parentId: options.parentId,
+        name: options.name,
+        toolName: options.name,
+        toolCallId: options.toolCallId,
+        output: options.output,
+        error: options.error,
+        metadata: options.metadata,
+        type: "tool",
+      },
+      "tool",
+    );
+    if (
+      span.tool_call_id !== undefined &&
+      (span.output !== undefined || span.error !== undefined)
+    ) {
+      span.deferred_result = true;
+    }
     this.spans.push(span);
     this.debugSpan("span recorded", span);
     this.changed();
