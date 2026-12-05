@@ -302,6 +302,53 @@ describe("Canonical SDK Trace Contract (v1)", () => {
       );
     });
 
+    it("requires tool_call_id and an output or error on a deferred tool result", () => {
+      const deferred = (fields) =>
+        minimalPayload({
+          trace: {
+            name: "agent",
+            spans: [{ name: "t", type: "tool", deferred_result: true, ...fields }],
+          },
+        });
+      const valid = (payload) => validator.validate(payload).errors;
+      assert.deepEqual(valid(deferred({ tool_call_id: "call_1", output: "done" })), []);
+      assert.deepEqual(
+        valid(deferred({ tool_call_id: "call_1", error: "timed out", status: "ERROR" })),
+        [],
+      );
+      assertInvalid(
+        deferred({ output: "done" }),
+        /tool_call_id/,
+        "deferred result without tool_call_id",
+      );
+      assertInvalid(
+        deferred({ tool_call_id: "call_1" }),
+        /output/,
+        "deferred result without output or error",
+      );
+      assert.deepEqual(
+        valid(
+          minimalPayload({
+            trace: {
+              name: "agent",
+              spans: [{ name: "t", type: "tool", deferred_result: false }],
+            },
+          }),
+        ),
+        [],
+      );
+      assertInvalid(
+        minimalPayload({
+          trace: {
+            name: "agent",
+            spans: [{ name: "g", type: "generation", deferred_result: true }],
+          },
+        }),
+        /unevaluated.*deferred_result/,
+        "deferred_result on generation span",
+      );
+    });
+
     it("rejects invalid role: tool messages (missing tool_call_id, missing is_error, blank name, non-string content)", () => {
       const wrapMsg = (message) =>
         minimalPayload({

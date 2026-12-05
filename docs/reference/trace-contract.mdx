@@ -385,7 +385,7 @@ The `type` field uses a closed 7-kind discriminator so each operation kind carri
 | `type` | Use for | Type-specific wire fields |
 | --- | --- | --- |
 | `"generation"` | Single LLM call | `model`, `provider`, `invocation_parameters`, `tools`, `llm_input_messages`, `llm_output_messages`, `usage`, `finish_reason`, `time_to_first_token_ms`, `prompt_template`, `prompt_template_variables`, `prompt_template_version` |
-| `"tool"` | Single tool invocation | `tool_name`, `tool_call_id`, `tool_description`, `tool_parameters`, `user_facing_message` |
+| `"tool"` | Single tool invocation | `tool_name`, `tool_call_id`, `tool_description`, `tool_parameters`, `user_facing_message`, `deferred_result` |
 | `"retrieval"` | Vector, BM25, or document lookup | `retrieval_documents` |
 | `"embedding"` | Embedding model call | `model`, `provider`, `invocation_parameters`, `usage` |
 | `"reranker"` | Document reranking step | `model`, `provider`, `reranker_input_documents`, `reranker_output_documents` |
@@ -551,6 +551,7 @@ Include these fields on every executed tool span:
 - **`output` or `error`**: return value on success, or `status: "ERROR"` and a non-empty `error` with `output` omitted on hard throws and SDK-detected soft failures
 - **`tool_description` and `tool_parameters`**: optional tool description and JSON Schema
 - **`user_facing_message`**: optional exact text the tool delivered directly to the end user
+- **`deferred_result`**: optional; `true` only on a deferred result (see [Deferred tool results](#deferred-tool-results))
 
 ### Tool call linking and deduplication
 
@@ -560,6 +561,17 @@ Multi-step agents both execute tool spans and replay those tool results inside l
 2. **Executed spans take precedence**: when both an executed tool span and a replayed `role: "tool"` message share a `tool_call_id`, the executed span always wins regardless of order.
 3. **Repeated replays count once**: when a multi-step conversation replays the same `tool_call_id` across `gen-2`, `gen-3`, and later generations, Lemma counts it once and preserves `is_error`.
 4. **Missing IDs count separately**: tool spans or replayed results without a `tool_call_id` can’t be matched, so each counts separately.
+
+### Deferred tool results
+
+A background tool returns its answer after the trace that called it has ended. Record it as two tool spans that share one `tool_call_id`:
+
+1. **The call**, in the trace where the model requested the tool: a normal tool span with `input` and whatever the tool returned at the time, such as an acknowledgement.
+2. **The result**, in the later trace where the answer arrives: a tool span with `deferred_result: true`, the same `tool_call_id`, and `output` or `error`.
+
+A deferred result requires `tool_call_id` and either `output` or `error`. It has no `input`, because the arguments are on the call. Lemma does not count it as a second tool call, and its `tool_call_id` still pairs with a replayed `role: "tool"` message in the same trace.
+
+Use `deferred_result` only when the call was recorded with its arguments. A tool that starts and finishes inside one trace is a single tool span with both `input` and `output`.
 
 ## Canonical v1 wire examples
 
@@ -673,6 +685,7 @@ Clients send canonical top-level `v1` JSON fields. Ingest runs a single server-s
 | `tool_name` / `tool_call_id` | `tool.name`, `gen_ai.tool.call.id` |
 | `tool` `input` / `output` | `input.value`, `output.value`, `ai.toolCall.args`, `ai.toolCall.result` |
 | `user_facing_message` | `lemma.tool.kind`, `lemma.tool.message` |
+| `deferred_result` | `lemma.tool.deferred_result` |
 | `retrieval_documents` | `retrieval.documents.{i}.document.*` |
 | `error` / `status` | `error.message`, `status_code` (`OK`, `ERROR`, or unset); non-empty `error` forces `ERROR` |
 
@@ -720,6 +733,7 @@ Lemma sets these reserved keys:
 | `lemma.sdk.language`, `lemma.sdk.integration` | Child spans; `lemma.sdk.integration` also on the root of coding-agent traces | SDK provenance |
 | `lemma.generation.ttft_ms` | Generation spans | `time_to_first_token_ms` |
 | `lemma.tool.kind`, `lemma.tool.message` | Tool spans | `user_facing_message` |
+| `lemma.tool.deferred_result` | Tool spans | `deferred_result` |
 | `lemma.duration_inferred` | Child spans | Ingest when allocating remaining parent duration ([Measure duration](#measure-duration)) |
 | `lemma.harness.*` | Root and spans of coding-agent traces | Coding-agent harness integrations and plugins |
 
