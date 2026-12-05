@@ -14,6 +14,7 @@ import {
   loadFixtures,
   loadSchema,
   loadStructuralPayloadKeys,
+  METHOD_SET_WIRE_FIELDS,
   NATIVE_PROPS_MANIFEST,
   pickInlineSections,
   renderContractDocSections,
@@ -704,13 +705,16 @@ describe("Canonical SDK Trace Contract (v1)", () => {
       assert.deepEqual(goKeys, tsKeys);
     });
 
-    it("covers every kind-specific wire field in NATIVE_PROPS_MANIFEST", () => {
+    it("covers every kind-specific wire field in NATIVE_PROPS_MANIFEST or METHOD_SET_WIRE_FIELDS", () => {
       for (const group of NATIVE_PROPS_MANIFEST) {
         if (group.schemaDef === "Span") continue;
         const schemaKeys = Object.keys(
           schema.$defs[group.schemaDef].properties,
         ).sort();
-        const manifestKeys = group.rows.map((row) => row.wire).sort();
+        const manifestKeys = [
+          ...group.rows.map((row) => row.wire),
+          ...(METHOD_SET_WIRE_FIELDS[group.schemaDef] ?? []),
+        ].sort();
         assert.deepEqual(
           manifestKeys,
           schemaKeys,

@@ -110,6 +110,15 @@ export const SDK_MAPPING_MANIFEST = [
   },
 ];
 
+/**
+ * Kind-specific wire fields that no SDK exposes as a span property: a
+ * dedicated method sets them. SDK_MAPPING_MANIFEST documents the method, so
+ * NATIVE_PROPS_MANIFEST has no row for them.
+ */
+export const METHOD_SET_WIRE_FIELDS = {
+  ToolSpanFields: ["deferred_result"],
+};
+
 export const NATIVE_PROPS_MANIFEST = [
   {
     tab: "Common",
@@ -146,7 +155,6 @@ export const NATIVE_PROPS_MANIFEST = [
       { ts: "`toolDescription`", py: "`tool_description`", go: "`ToolDescription`", wire: "tool_description" },
       { ts: "`toolParameters`", py: "`tool_parameters`", go: "`ToolParameters`", wire: "tool_parameters" },
       { ts: "`userFacingMessage`", py: "`user_facing_message`", go: "`UserFacingMessage`", wire: "user_facing_message" },
-      { ts: "`recordToolResult()`", py: "`record_tool_result()`", go: "`RecordToolResult()`", wire: "deferred_result" },
     ],
   },
   {
