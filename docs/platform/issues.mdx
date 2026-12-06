@@ -60,7 +60,7 @@ A merge moves every occurrence to one surviving issue and retires the others. Th
 - **Linear**: an open ticket follows the survivor; see [Linear](/connections/linear#how-ticket-status-stays-in-sync)
 - **Webhooks**: each retired issue sends `issue.merged`; see [Webhooks](/connections/webhooks)
 
-You can also merge issues yourself. Select them in the issues table and pick the one that survives.
+You can also merge issues yourself. Select them in the issues table and pick the one that survives. Issues you merge by hand are dismissed as duplicates, not retired: their links still open them, and they send `issue.dismissed`.
 
 ## Investigating an issue
 
