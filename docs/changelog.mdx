@@ -14,8 +14,8 @@ meta:
   ## Issues
 
   - **Grouping:** An [issue](/platform/issues) is one problem with one likely cause, so a project has fewer, broader issues. Lemma files each occurrence as it arrives, then reviews the list every few hours and merges issues that describe the same problem.
-  - **Summary:** Each issue and each occurrence has a summary: a title and ordered steps, with the step where things went wrong marked. `list_issues`, `get_issue`, and `list_issue_occurrences` return it as `display_title` and `abstract`.
-  - **Merged issues:** A link to a merged issue opens the issue it was merged into. That issue keeps the furthest status, the oldest assignee, and every tag. `get_issue` answers a merged ID with `not_found` and a `retirement` object that holds `merged_into`, the ID to read instead. See [What happens when issues merge](/platform/issues#what-happens-when-issues-merge).
+  - **Summary:** Each issue and each occurrence has a summary: a title and ordered steps, with the step where things went wrong marked. `list_issues`, `get_issue`, `list_issue_occurrences`, `list_trace_occurrences`, `list_thread_occurrences`, and `list_thread_issue_summaries` return it as `display_title` and `abstract`. The `list_issues` `query` matches the summary title too.
+  - **Merged issues:** A link to a merged issue opens the issue it was merged into. That issue keeps the furthest status, the oldest assignee, and every tag. Every issue operation answers a merged ID with `not_found` and a `retirement` object that holds `merged_into`, the ID to use instead. See [What happens when issues merge](/platform/issues#what-happens-when-issues-merge).
   - **Triage:** You can still dismiss, resolve, assign, tag, and merge issues yourself.
   - **Linear tickets:** When issues merge, one open ticket stays on the surviving issue, and Lemma marks the others as duplicates of it. See [Linear](/connections/linear#how-ticket-status-stays-in-sync).
   - **Insights:** The Insights beta is part of Issues. The **Insights** tab is gone, and `list_insights` and `get_insight` return nothing.
