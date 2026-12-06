@@ -366,6 +366,18 @@ func (s *Span) RecordGeneration(opts SpanOptions) *Span {
 // [Trace.RecordSpan].
 func (s *Span) RecordTool(opts SpanOptions) *Span { return s.child(opts, SpanTypeTool, true) }
 
+// RecordToolResult records a deferred tool result nested under s. See
+// [Trace.RecordToolResult].
+func (s *Span) RecordToolResult(result ToolResult) *Span {
+	if s == nil {
+		return nil
+	}
+	if normalizeNonBlank(result.ParentID) == "" {
+		result.ParentID = s.id
+	}
+	return s.trace.RecordToolResult(result)
+}
+
 // RecordRetrieval records a completed retrieval span nested under s.
 func (s *Span) RecordRetrieval(opts SpanOptions) *Span {
 	return s.child(opts, SpanTypeRetrieval, true)

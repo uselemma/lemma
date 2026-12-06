@@ -182,6 +182,7 @@ Use `startTool()` / `start_tool()` when you want a handle before the tool finish
 | Tool name | span `name` | `tool.name` |
 | Arguments | `input` | `input.value`, `ai.toolCall.args` |
 | Result | `output` | `output.value`, `ai.toolCall.result` |
+| Deferred result | `recordToolResult()` / `record_tool_result()` | `lemma.tool.deferred_result: true` |
 | User-facing message | `userFacingMessage` / `user_facing_message` | `lemma.tool.kind: "user_message"`, `lemma.tool.message` |
 | Contract props | Native props such as `toolDescription` and `toolParameters`; raw `attributes` for escape-hatch keys | Flattened OpenInference-style attributes |
 
@@ -228,6 +229,76 @@ See [Native contract props](/reference/trace-contract#native-contract-props) and
     ```
   </Tab>
 </Tabs>
+
+## Record a result that arrives in a later run
+
+A background tool returns its answer after the trace that called it has ended. Record it in two parts that share one tool call ID:
+
+1. **The call.** In the trace where the model requested the tool, record a normal tool call with its arguments. Use whatever the tool returned at the time, such as an acknowledgement, as the output.
+2. **The result.** In the later trace where the answer arrives, call `trace.recordToolResult()` / `trace.record_tool_result()` with the same tool call ID.
+
+<Tabs>
+  <Tab title="TypeScript">
+    ```typescript
+    // First trace: the model requests the search.
+    trace.recordTool({
+      name: "search_codebase",
+      toolCallId: call.id,
+      input: { query },
+      output: { status: "started" },
+    });
+
+    // Later trace: the search finished.
+    trace.recordToolResult({
+      name: "search_codebase",
+      toolCallId: call.id,
+      output: results,
+    });
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    # First trace: the model requests the search.
+    trace.record_tool(
+        name="search_codebase",
+        tool_call_id=call.id,
+        input={"query": query},
+        output={"status": "started"},
+    )
+
+    # Later trace: the search finished.
+    trace.record_tool_result(
+        name="search_codebase",
+        tool_call_id=call.id,
+        output=results,
+    )
+    ```
+  </Tab>
+  <Tab title="Go">
+    ```go
+    // First trace: the model requests the search.
+    trace.RecordTool(lemma.SpanOptions{
+    	Name:       "search_codebase",
+    	ToolCallID: call.ID,
+    	Input:      map[string]any{"query": query},
+    	Output:     map[string]any{"status": "started"},
+    })
+
+    // Later trace: the search finished.
+    trace.RecordToolResult(lemma.ToolResult{
+    	Name:       "search_codebase",
+    	ToolCallID: call.ID,
+    	Output:     results,
+    })
+    ```
+  </Tab>
+</Tabs>
+
+A result takes no arguments, because they are on the call. Pass `error` instead of `output` when the background tool failed. Lemma doesn’t count the result as a second tool call.
+
+<Note>
+  Use this only for a result whose call you recorded with its arguments in an earlier trace. A tool that starts and finishes inside one trace is a single tool call with both `input` and `output`. A tool call recorded without arguments still shows up in your instrumentation check-up.
+</Note>
 
 <Warning>
   Capture arguments and results only when safe. Redact secrets, credentials, and sensitive user data before passing them to traced tools.

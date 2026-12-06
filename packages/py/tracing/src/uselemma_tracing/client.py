@@ -206,6 +206,21 @@ def _normalize_span_type(value: Any) -> SpanType:
     return "span"
 
 
+def _meets_deferred_result_contract(span: dict[str, Any]) -> bool:
+    """The contract's conditions for ``deferred_result`` on a tool span.
+
+    A call id, an output or error, and neither input nor user-facing message.
+    A span that misses one is sent as an ordinary tool span, so ingest keeps
+    the trace.
+    """
+    return (
+        span.get("tool_call_id") is not None
+        and (span.get("output") is not None or span.get("error") is not None)
+        and span.get("input") is None
+        and span.get("user_facing_message") is None
+    )
+
+
 def _debug_span_summary(
     span: dict[str, Any], index: int | None = None
 ) -> dict[str, Any]:
@@ -996,6 +1011,47 @@ class TraceContext:
         )
 
     record_tool = tool
+
+    def record_tool_result(
+        self,
+        *,
+        name: str,
+        tool_call_id: str,
+        output: Any = None,
+        error: Any = None,
+        metadata: dict[str, Any] | None = None,
+        id: str | None = None,
+        parent_id: str | None = None,
+    ) -> None:
+        """Record the result of a background tool call from an earlier trace.
+
+        Use it when a tool returns its answer after the trace that called it
+        has ended. Record the call itself with ``tool()`` or ``start_tool()``
+        in the trace where the model requested it, with its arguments, and
+        pass the same ``tool_call_id`` here. There is no ``input``: the
+        arguments are on that earlier span.
+
+        Use it only for such results. A tool that starts and finishes inside
+        one trace is a single tool span with both input and output.
+
+        A result with a blank ``tool_call_id``, or with neither ``output`` nor
+        ``error``, is recorded as an ordinary tool span.
+        """
+        span = self._build_span(
+            name=name,
+            type="tool",
+            tool_name=name,
+            tool_call_id=tool_call_id,
+            output=output,
+            error=error,
+            metadata=metadata,
+            id=id,
+            parent_id=parent_id,
+        )
+        if _meets_deferred_result_contract(span):
+            span["deferred_result"] = True
+        self.spans.append(span)
+        self._debug_span("span recorded", span)
 
     def retrieval(
         self,
