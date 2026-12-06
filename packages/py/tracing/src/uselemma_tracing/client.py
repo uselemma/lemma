@@ -206,6 +206,21 @@ def _normalize_span_type(value: Any) -> SpanType:
     return "span"
 
 
+def _meets_deferred_result_contract(span: dict[str, Any]) -> bool:
+    """The contract's conditions for ``deferred_result`` on a tool span.
+
+    A call id, an output or error, and neither input nor user-facing message.
+    A span that misses one is sent as an ordinary tool span, so ingest keeps
+    the trace.
+    """
+    return (
+        span.get("tool_call_id") is not None
+        and (span.get("output") is not None or span.get("error") is not None)
+        and span.get("input") is None
+        and span.get("user_facing_message") is None
+    )
+
+
 def _debug_span_summary(
     span: dict[str, Any], index: int | None = None
 ) -> dict[str, Any]:
@@ -1033,9 +1048,7 @@ class TraceContext:
             id=id,
             parent_id=parent_id,
         )
-        if span.get("tool_call_id") is not None and (
-            span.get("output") is not None or span.get("error") is not None
-        ):
+        if _meets_deferred_result_contract(span):
             span["deferred_result"] = True
         self.spans.append(span)
         self._debug_span("span recorded", span)

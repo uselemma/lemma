@@ -625,6 +625,20 @@ function isRedundantGenerationOutput(
   return false;
 }
 
+/**
+ * The contract's conditions for `deferred_result` on a tool span: a call id,
+ * an output or error, and neither input nor user-facing message. A span that
+ * misses one is sent as an ordinary tool span, so ingest keeps the trace.
+ */
+function meetsDeferredResultContract(span: SdkTraceSpanPayload): boolean {
+  return (
+    span.tool_call_id !== undefined &&
+    (span.output !== undefined || span.error !== undefined) &&
+    span.input === undefined &&
+    span.user_facing_message === undefined
+  );
+}
+
 function normalizeSpan(
   options: SpanOptions,
   fallbackType: SpanType,
@@ -1472,12 +1486,7 @@ export class TraceContext {
       },
       "tool",
     );
-    if (
-      span.tool_call_id !== undefined &&
-      (span.output !== undefined || span.error !== undefined)
-    ) {
-      span.deferred_result = true;
-    }
+    if (meetsDeferredResultContract(span)) span.deferred_result = true;
     this.spans.push(span);
     this.debugSpan("span recorded", span);
     this.changed();
