@@ -7,7 +7,7 @@ meta:
   audience: "People taking a Lemma issue to a code change"
 ---
 
-Lemma groups repeated [trace](/platform/concepts#trace) evidence into an [issue](/platform/concepts#issue). This how-to takes that finding to a code change you can prove. Triage first. Then find the mechanism. Then change the code and verify. Do not start a patch until you can point at the supporting traces that show the defect.
+Lemma files each failure it finds in a [trace](/platform/concepts#trace) into an [issue](/platform/concepts#issue). This how-to takes that finding to a code change you can prove. Triage first. Then find the mechanism. Then change the code and verify. Do not start a patch until you can point at the supporting traces that show the defect.
 
 <Note>
   You need a project with [ready traces](/platform/traces) and at least one issue. [Inspect](/platform/inspect) and a coding agent on the [Lemma Model Context Protocol (MCP) server](/connections/mcp) are optional. A coding agent signs in to Lemma with OAuth and can do what your organization role allows. A machine that connects with an organization API key needs the **Admin** scope to change an issue; see [Connect a machine with an API key](/connections/mcp#connect-a-machine-with-an-api-key).
@@ -33,7 +33,7 @@ Lemma groups repeated [trace](/platform/concepts#trace) evidence into an [issue]
     Decide whether the finding is a real defect. Do not write code in this step.
 
     <Info>
-      Start from an open issue in the Issues table, a [Slack](/connections/slack) alert, or an Issue Brief.
+      Start from an open issue in the Issues table, or an [Issue Brief](/connections/slack).
     </Info>
 
     <Frame>
@@ -44,7 +44,7 @@ Lemma groups repeated [trace](/platform/concepts#trace) evidence into an [issue]
 
     1. Open **Issues** in the project in the [Lemma dashboard](https://platform.uselemma.ai).
     2. Filter by status, agent, assignee, or search if you are choosing what to work next.
-    3. Open the issue and read why Lemma flagged it: rationale, category, priority, first seen, last seen, and supporting-trace count.
+    3. Open the issue and read why Lemma flagged it: the summary and its marked failure step, then rationale, category, priority, first seen, last seen, and supporting-trace count.
     4. Dismiss it, or accept it and work it. From a coding agent, dismiss with `dismiss_issue`, which takes a reason and a note, or accept with `review_issue`, which moves an open issue to `in_progress` and assigns it to you if it is unassigned.
 
     <Check>
@@ -52,12 +52,12 @@ Lemma groups repeated [trace](/platform/concepts#trace) evidence into an [issue]
     </Check>
 
     <Warning>
-      Assignment inside Lemma does not create a Linear ticket. Create that link later only if your team files tickets. See [Linear](/connections/linear). Dismiss when the behavior is working as intended, synthetic traffic, or a false grouping. Do not dismiss a real defect because you plan to fix it. That status is `resolved` after the change ships.
+      Assignment inside Lemma does not create a Linear ticket. Create that link later only if your team files tickets. See [Linear](/connections/linear). Dismiss when the behavior is working as intended or synthetic traffic. Do not dismiss a real defect because you plan to fix it. That status is `resolved` after the change ships.
     </Warning>
   </Step>
 
   <Step title="Inspect the supporting traces">
-    Start from the runs Lemma grouped, not from the issue title.
+    Start from the runs Lemma grouped, not from the issue title. Each occurrence has its own summary of that run, which tells you where to look in the trace.
 
     <Info>
       You need an accepted issue with at least one supporting trace.
@@ -162,7 +162,7 @@ Lemma groups repeated [trace](/platform/concepts#trace) evidence into an [issue]
     2. Confirm the new conversation no longer produces the bad assistant text.
     3. Confirm the execution tree still records the tool or span you relied on. A “fix” that skips the lookup hides the defect.
     4. Send that run to Lemma and open the new [ready trace](/platform/traces).
-    5. Confirm Lemma does not group the new run into the same issue.
+    5. Confirm Lemma does not group the new run into the same issue. If the issue’s link now opens a different issue, Lemma merged it: check against that one.
 
     <Check>
       You have at least one new ready trace for the same scenario that does not match the original failure. If it still matches, the mechanism is not fixed. Return to naming the root cause.
@@ -181,11 +181,11 @@ Lemma groups repeated [trace](/platform/concepts#trace) evidence into an [issue]
     1. Ship through your usual release path.
     2. Keep the issue `in_progress` until new production traces for that agent and scenario do not match the original failure.
     3. Resolve the issue and note the fix, including a pull request link when you have one. From a coding agent, use `resolve_issue`. It requires resolution evidence: a deployment reference URL, or a statement that the fix is verified.
-    4. Check whether the issue reopens: subscribe to the `issue.reopened` [webhook](/connections/webhooks), or open **Issues** in the dashboard. Matching evidence can reopen a `resolved` issue. It never reopens a `dismissed` one.
+    4. Check whether the issue reopens: subscribe to the `issue.reopened` [webhook](/connections/webhooks), or open **Issues** in the dashboard. Subscribe to `issue.merged` too, because a reopen after a merge reports the surviving issue’s ID. Matching evidence can reopen a `resolved` issue. It never reopens a `dismissed` one.
     5. If it reopens, treat that as failed verification. Inspect the new supporting traces.
 
     <Check>
-      The issue is `resolved`, or it reopened and you are investigating again with fresh traces. [Webhooks](/connections/webhooks) send `issue.resolved` and `issue.reopened`. Slack alerts work differently: see [when Slack alerts](/connections/slack#set-up-issue-alerts-in-your-workspace). A reopen from matching evidence adds one comment to the linked [Linear](/connections/linear) ticket instead of creating a new one.
+      The issue is `resolved`, or it reopened and you are investigating again with fresh traces. [Webhooks](/connections/webhooks) send `issue.resolved` and `issue.reopened`. A reopen from matching evidence adds one comment to the linked [Linear](/connections/linear) ticket instead of creating a new one.
     </Check>
 
     <Note>

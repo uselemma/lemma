@@ -7,17 +7,23 @@ meta:
   audience: "People working production agent failures"
 ---
 
-An **issue** is a durable grouped failure pattern that Lemma infers from trace evidence. Say the issue was observed in a trace. Open **Issues** in a project in the [Lemma dashboard](https://platform.uselemma.ai) to triage them. See [Concepts](/platform/concepts) for how these nouns relate.
+An **issue** is one problem with one likely cause that Lemma infers from trace evidence. Say the issue was observed in a trace. Open **Issues** in a project in the [Lemma dashboard](https://platform.uselemma.ai) to triage them. See [Concepts](/platform/concepts) for how these nouns relate.
 
 <Frame>
   <img src="/images/platform/issues-workspace.png" alt="Issues table grouped by agent, showing signals, supporting-trace counts, assignee, status, and last seen" />
 </Frame>
 
-You don’t write assertions for this to work. Lemma analyzes traces and groups repeated evidence into issues on its own. Detection and grouping are probabilistic: always open supporting traces before you treat a title as a confirmed bug. See [Workflow connections](#workflow-connections) for how Slack and webhooks report on issues. See [Product boundaries](/platform/concepts#product-boundaries) for what Lemma does not ship.
+You don’t write assertions for this to work. Lemma analyzes traces and files each failure it finds into an issue on its own. Detection and grouping are probabilistic: always open supporting traces before you treat a title as a confirmed bug. See [Workflow connections](#workflow-connections) for how Slack and webhooks report on issues. See [Product boundaries](/platform/concepts#product-boundaries) for what Lemma does not ship.
 
 ## Issues and supporting traces
 
-One issue can have many supporting traces. Opening an issue shows the rationale behind it, its category, priority signals, linked traces, and available actions. Opening a trace instead shows you whether Lemma observed one or more issues in that run.
+One issue can have many supporting traces. Opening an issue shows its summary, the rationale behind it, its category, priority signals, linked traces, and available actions. Opening a trace instead shows you whether Lemma observed one or more issues in that run.
+
+## Read the issue summary
+
+Each issue has a summary: a title and a short ordered list of steps that describe what happened, with the step where things went wrong marked. Read it for the shape of the problem before you open a trace. Each occurrence has its own summary of that one run.
+
+Some issues have no summary, such as the ones a [behavior monitor](/platform/monitors) writes. They show a title only. Over the API and MCP, the summary is the `display_title` and `abstract` fields.
 
 ## Open an occurrence
 
@@ -42,7 +48,19 @@ Priority comes from recurrence and impact measured across your whole population 
 
 A [behavior monitor](/platform/monitors) writes its own issues when a trace fits that monitor. See [Workflow connections](#workflow-connections) for what each connection reports.
 
-Grouping aims for one issue per underlying defect, but it isn’t perfect. If two issues look like the same bug, check their supporting traces rather than assuming Lemma missed an obvious merge. Grouping gets revised as more traces arrive.
+Lemma groups by problem. Each new occurrence joins the issue that describes it, or starts a new one. Every few hours, Lemma reviews each agent’s issues and merges the ones that describe the same problem. The list changes as your agent’s failures change, and a review can leave you with fewer issues than before.
+
+## What happens when issues merge
+
+A merge moves every occurrence to one surviving issue and retires the others. The survivor can be a new issue with a new ID, titled and summarized to cover everything it now holds. After a merge:
+
+- **Links**: a link to a retired issue opens the survivor
+- **Status**: the survivor takes the furthest status among the merged issues, in the order open, in progress, resolved, dismissed. A resolved result reopens when an occurrence arrived after the resolution
+- **Assignee, tags, and flag**: the survivor keeps the oldest assignee, every tag, and the flag if any merged issue had one
+- **Linear**: an open ticket follows the survivor; see [Linear](/connections/linear#how-ticket-status-stays-in-sync)
+- **Webhooks**: each retired issue sends `issue.merged`; see [Webhooks](/connections/webhooks)
+
+You can also merge issues yourself. Select them in the issues table and pick the one that survives.
 
 ## Investigating an issue
 
@@ -54,10 +72,10 @@ Do not resolve from the issue title, an Inspect answer, or an open pull request.
 
 Each connection reports on issues in a different way:
 
-- **[Slack](/connections/slack)**: priority alerts and Issue Briefs sent to a project channel; see [when Slack alerts](/connections/slack#set-up-issue-alerts-in-your-workspace)
+- **[Slack](/connections/slack)**: Issue Briefs sent to a project channel
 - **[Linear](/connections/linear)**: an optional one-to-one ticket link that you create, exact-link, or unlink explicitly
 - **[Lemma MCP server](/connections/mcp)**: lets coding agents list and act on issues, signed in as you or with an organization API key
-- **[Webhooks](/connections/webhooks)**: `issue.created`, `issue.resolved`, `issue.dismissed`, and `issue.reopened` events
+- **[Webhooks](/connections/webhooks)**: `issue.created`, `issue.resolved`, `issue.dismissed`, `issue.reopened`, and `issue.merged` events
 
 Connecting Slack or Linear never auto-creates a ticket, and recurrence never creates a new one either.
 
@@ -83,6 +101,6 @@ Connecting Slack or Linear never auto-creates a ticket, and recurrence never cre
     Agent context that can sharpen detection.
   </Card>
   <Card title="Slack" href="/connections/slack">
-    Issue alerts and Issue Briefs in your workspace.
+    Issue Briefs in your workspace.
   </Card>
 </CardGroup>
