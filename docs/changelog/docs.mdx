@@ -9,6 +9,15 @@ meta:
   audience: "People reading the Lemma docs"
 ---
 
+<Update label="December 4, 2026" tags={["Improvements", "[Reference]"]} rss={{ title: "Trace contract documents deferred tool results" }}>
+
+  ## Reference
+
+  - **Deferred tool results:** [Deferred tool results](/reference/trace-contract#deferred-tool-results) shows a background tool that answers after its trace has ended as two tool spans with one `tool_call_id`. The later span sets `deferred_result` to true, carries `output` or `error`, and omits `input`.
+  - **SDK methods:** The mapping tables name `recordToolResult`, `record_tool_result`, and `RecordToolResult`. The published SDKs don’t include those methods.
+
+</Update>
+
 <Update label="December 2, 2026" tags={["Improvements", "Bug fixes", "[Connections]", "[Tracing]", "[Integrations]", "[Reference]", "[Guides]", "[Platform]"]} rss={{ title: "Slack alerts, reserved metadata keys, and cancelled runs in analytics" }}>
 
   ## Connections
