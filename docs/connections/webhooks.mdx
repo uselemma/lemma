@@ -145,10 +145,27 @@ The `issue` object describes the issue the event is about:
 
 ```json
 {
+  "id": "issue.merged:12345678-1234-4234-8234-123456789012:2026-12-06T16:00:00.000Z",
   "event": "issue.merged",
+  "occurred_at": "2026-12-06T16:00:00.000Z",
   "merge": {
     "merged_into": "34567890-3456-4456-8456-345678901234",
     "merge_kind": "synthesize"
+  },
+  "issue": {
+    "id": "12345678-1234-4234-8234-123456789012",
+    "name": "Agent reports an order as shipped while it is processing",
+    "agent_name": "support",
+    "locus": null,
+    "fault": null,
+    "param": null,
+    "status": "dismissed",
+    "close_feedback": null,
+    "created_at": "2026-12-06T12:00:00.000Z",
+    "project": {
+      "id": "23456789-2345-4345-8345-234567890123",
+      "name": "Support production"
+    }
   }
 }
 ```
