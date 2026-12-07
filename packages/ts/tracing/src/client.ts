@@ -25,7 +25,10 @@ import {
   STRICT_DELIVERY,
   withIngestTimeout,
 } from "./delivery";
-import { reportDroppedTrace } from "./dropped-traces";
+import {
+  reportDroppedTrace,
+  reportPendingDroppedTraces,
+} from "./dropped-traces";
 import { readEnv } from "./env";
 import { describeError, failureMessage } from "./error-message";
 import { normalizeSpanTree } from "./span-tree";
@@ -1829,6 +1832,7 @@ export class Lemma {
   /** Sends in flight, and callback traces held open by a returned stream. */
   private readonly pending = new Set<Promise<unknown>>();
   private configLogged = false;
+  private droppedTraces = 0;
 
   constructor(options: LemmaClientOptions = {}) {
     this.apiKey = required(
@@ -2037,10 +2041,36 @@ export class Lemma {
    * Wait until every trace this client has started sending is delivered or
    * dropped, including each callback trace whose returned stream is still
    * being read. Never rejects. A trace handle that hasn't been ended yet is
-   * not waited for.
+   * not waited for. Once the dropped-trace warning window has passed, also
+   * warn with the drops counted since the last warning, so they don't wait
+   * for the next drop.
    */
   async flush(): Promise<void> {
     await Promise.allSettled(Array.from(this.pending));
+    Lemma.reportPendingDroppedTraceWarnings({ force: false });
+  }
+
+  /**
+   * How many traces this client's automatic delivery has dropped since it
+   * was created, after every attempt failed or before sending: traces from
+   * `trace()`, trace handles, and integrations that send with this client.
+   * `ingest()` failures, which it throws, and traces `beforeSend` drops are
+   * not counted. It never resets; read it after `await flush()` to include
+   * every trace the flush waited for. Dropped-trace warnings and the counts
+   * they log cover every client in the process.
+   */
+  droppedTraceCount(): number {
+    return this.droppedTraces;
+  }
+
+  /**
+   * Count a trace this client's automatic delivery dropped, and warn.
+   *
+   * @internal
+   */
+  recordDroppedTrace(traceId: string, cause: string): void {
+    this.droppedTraces += 1;
+    reportDroppedTrace(traceId, cause);
   }
 
   /**
@@ -2052,11 +2082,27 @@ export class Lemma {
    * without an error and its metadata gets `lemma.cancelled: true`, unless
    * `fail()` was called on it, which sends it as failed. That includes the
    * handles of framework integrations given this client. A callback trace
-   * whose callback is still running isn't ended. The client keeps working
-   * afterwards, and calling this again is safe.
+   * whose callback is still running isn't ended. It then logs the count of
+   * dropped traces still pending at once, without waiting out the warning
+   * window. The client keeps working afterwards, and calling this again is
+   * safe.
    */
   async shutdown(): Promise<void> {
     await shutdownTraces(this.traces.values(), () => this.flush());
+    Lemma.reportPendingDroppedTraceWarnings({ force: true });
+  }
+
+  /**
+   * Warn with the drops counted since the last warning, for a flush or a
+   * shutdown once its sends have settled. Without `force` it waits out the
+   * warning window. Static, because the window and its count are
+   * process-wide: an integration whose runs send through a caller's trace
+   * handle, or that hasn't sent yet, has no client of its own.
+   *
+   * @internal
+   */
+  static reportPendingDroppedTraceWarnings(options: { force: boolean }): void {
+    reportPendingDroppedTraces(options);
   }
 
   private track<T>(promise: Promise<T>): Promise<T> {
@@ -2316,7 +2362,7 @@ export class Lemma {
     const sending = this.sendTrace(context, startedAt, endedAt, budget);
     context.markPayloadFinal();
     const failure = await sending;
-    if (failure) reportDroppedTrace(context.id, failure.cause);
+    if (failure) this.recordDroppedTrace(context.id, failure.cause);
   }
 
   /** {@link Lemma.buildAndSend}, tracked so `flush()` waits for it. */

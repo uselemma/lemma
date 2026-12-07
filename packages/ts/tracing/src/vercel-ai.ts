@@ -1,3 +1,4 @@
+import { Lemma } from "./client";
 import { integrationClientGetter } from "./integration-client";
 import {
   isCallerStop,
@@ -358,11 +359,13 @@ export function vercelAI(
     // recordResult(); flushing early would send other requests' runs first.
     async flush() {
       await Promise.all(Array.from(pending));
+      Lemma.reportPendingDroppedTraceWarnings({ force: false });
     },
 
     async shutdown() {
       for (const run of [...runs.values()]) run.close();
       await integration.flush();
+      Lemma.reportPendingDroppedTraceWarnings({ force: true });
     },
 
     withAbortSignal(signal) {

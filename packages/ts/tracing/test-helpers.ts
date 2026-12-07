@@ -172,3 +172,26 @@ export function spanLimitIngestFetchMock() {
       : new Response(null, { status: 201 });
   });
 }
+
+/**
+ * Runs `run` with no `process` global, as on a runtime that has none.
+ * Synchronous, so the global is back before the test runner runs again.
+ */
+export function withoutProcessGlobal<T>(run: () => T): T {
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "process");
+  delete (globalThis as { process?: unknown }).process;
+  try {
+    return run();
+  } finally {
+    Object.defineProperty(globalThis, "process", descriptor!);
+  }
+}
+
+/** The `process` exit listeners added since `before` was read. */
+export function exitListenersAddedSince(
+  before: readonly unknown[],
+): Array<() => void> {
+  return process
+    .listeners("exit")
+    .filter((listener) => !before.includes(listener)) as Array<() => void>;
+}

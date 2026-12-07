@@ -45,7 +45,7 @@ describe("LemmaMastraExporter when a trace can't be sent", () => {
     expect(warnings).not.toHaveBeenCalled();
   });
 
-  it("reports a trace it fails to build as dropped", async () => {
+  it("reports and counts a trace it fails to build as dropped", async () => {
     const warnings = captureWarnings();
     const lemma = new Lemma({ apiKey: "key", projectId: LEMMA_PROJECT_ID });
     vi.spyOn(lemma, "startTrace").mockImplementation(() => {
@@ -59,5 +59,6 @@ describe("LemmaMastraExporter when a trace can't be sent", () => {
     expect(warnings.mock.calls[0][0]).toContain(
       "dropped trace trace_root_build before sending: TypeError: crypto is not defined.",
     );
+    expect(lemma.droppedTraceCount()).toBe(1);
   });
 });
