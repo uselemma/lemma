@@ -333,15 +333,22 @@ export type EmbeddingOptions = Omit<SpanOptions, "type" | "toolName" | "toolCall
 export type RerankerOptions = Omit<SpanOptions, "type" | "toolName" | "toolCallId">;
 export type GuardrailOptions = Omit<SpanOptions, "type" | "toolName" | "toolCallId">;
 
-export type DetachedSpanOptions = Partial<SpanOptions> & { traceId?: string };
-export type DetachedGenerationOptions = Partial<GenerationOptions> & {
-  traceId?: string;
+/** Where a span recorded through the client by trace ID goes. */
+type DetachedTarget = {
+  /**
+   * ID of a trace this client started and hasn't ended. The key is required
+   * because a call without it records nothing; an `undefined` or unknown ID
+   * warns and skips the call.
+   */
+  traceId: string | undefined;
+  /** Parent span ID. When unset, `parentId` is the parent. */
   parentSpanId?: string | null;
 };
-export type DetachedToolOptions = Partial<ToolOptions> & {
-  traceId?: string;
-  parentSpanId?: string | null;
-};
+
+export type DetachedSpanOptions = Partial<SpanOptions> & DetachedTarget;
+export type DetachedGenerationOptions = Partial<GenerationOptions> &
+  DetachedTarget;
+export type DetachedToolOptions = Partial<ToolOptions> & DetachedTarget;
 
 export type SdkTraceSpanPayload = {
   id?: string;

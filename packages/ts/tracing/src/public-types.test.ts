@@ -1,6 +1,12 @@
 import path from "node:path";
 import ts from "typescript";
-import { describe, expect, it } from "vitest";
+import { assertType, describe, expect, it } from "vitest";
+import type {
+  DetachedGenerationOptions,
+  DetachedSpanOptions,
+  DetachedToolOptions,
+  SpanOptions,
+} from "./client";
 
 const packageDir = path.resolve(__dirname, "..");
 
@@ -65,4 +71,29 @@ describe("published declarations", () => {
       }
     },
   );
+});
+
+describe("detached option types", () => {
+  // Checked by `tsc -p tsconfig.test.json`; assertType is a no-op at runtime.
+  it("require the traceId key, which a call without it would skip", () => {
+    // @ts-expect-error the traceId key is required
+    assertType<DetachedSpanOptions>({ name: "orphan" });
+    // @ts-expect-error the traceId key is required
+    assertType<DetachedGenerationOptions>({ name: "orphan" });
+    // @ts-expect-error the traceId key is required
+    assertType<DetachedToolOptions>({ name: "orphan" });
+  });
+
+  it("accept a traceId typed string | undefined and a spread of SpanOptions", () => {
+    const traceId = undefined as string | undefined;
+    const shared = { name: "shared" } as SpanOptions;
+    assertType<DetachedSpanOptions>({ traceId, name: "maybe" });
+    assertType<DetachedSpanOptions>({ ...shared, traceId: "trace-1" });
+    assertType<DetachedToolOptions>({
+      traceId: "trace-1",
+      parentId: "span-1",
+      parentSpanId: null,
+      name: "child",
+    });
+  });
 });

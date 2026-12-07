@@ -792,11 +792,16 @@ describe("Lemma", () => {
       fetch: fetchMock as typeof fetch,
     });
 
+    // @ts-expect-error the traceId key is required
     const span = lemma.recordSpan({ name: "orphan" });
+    // @ts-expect-error the traceId key is required
     lemma.recordTool({ name: "orphan tool" });
+    // @ts-expect-error the traceId key is required
     lemma.recordGeneration({ name: "orphan generation" });
+    const unset = lemma.startSpan({ traceId: undefined, name: "unset" });
 
     expect(span.id).toBe("");
+    expect(unset.id).toBe("");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith(
       "@uselemma/tracing: span handle requires traceId; skipping span",
