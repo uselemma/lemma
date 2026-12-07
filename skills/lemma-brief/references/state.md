@@ -10,7 +10,7 @@ One model for both ways of running.
 
 After every run, write `.lemma/brief.json`. This file is the skill's own record and is the one write outside the scratch folder that the procedure's "write only to your scratch folder" rule does not cover. Create `.lemma/` and add it to `.gitignore` if the user has not said otherwise. Write the file even when the user decided nothing, because the next run needs to know what was already shown and checked. Per finding keep:
 
-- the insight and issue ids, and any earlier ids it was merged from;
+- the issue ids, and any earlier ids it was merged from;
 - when Lemma first and last saw it;
 - every date it was shown in full, every date it had only a one-line mention, and the priority you gave it the first time;
 - the decision, if there is one: the choice, who made it, the date, the condition for Watch or the date for Not now, any ticket id, and the facts at that moment (occurrence count, daily count, last seen, newest release);

@@ -87,7 +87,7 @@ Do this on scratch, not in the output. If you cannot answer one, that is informa
 | Where it appears | Shape | Length |
 |---|---|---|
 | Issue | Who did what to whom, with the number | One or two short sentences, up to 16 words together |
-| Insight (one cause behind several issues) | The shared thing that goes wrong and who it touches | One or two short sentences, up to 18 words together |
+| One cause behind several issues | The shared thing that goes wrong and who it touches | One or two short sentences, up to 18 words together |
 | Brief, report or Slack headline | Sentence 1: what happened to people (or "Nothing went wrong", if checked). Then the scale or the wrong and right values. Last: what we do not know | Two or three short sentences, up to 26 words together |
 | Ticket for engineering | The issue title, unchanged | Same as the issue |
 
@@ -124,7 +124,7 @@ Plain (headline): `Nothing went wrong. 6 people asked for help with a salary off
 
 **One cause behind several issues.** Job listings get labels for seniority and remote or on-site. 4 listings were labelled wrong. People filter by those labels. Nobody has checked whether anyone's list was affected.
 Detector: `Classification output unsupported by source`
-Plain (insight): `The assistant puts the wrong remote or seniority label on some job listings, so filters can hide them`
+Plain (one cause, several issues): `The assistant puts the wrong remote or seniority label on some job listings, so filters can hide them`
 Plain (headline): `The assistant put the wrong label on 4 job listings. People who filter by remote or junior can miss them.`
 
 **Small.** A background step writes notes longer than it should. Nothing uses or shows them.
@@ -144,5 +144,7 @@ Read it aloud as if to someone outside the team.
 - Does each sentence say who did it, in a simple tense, with no -ing verb, no contraction and one number?
 
 ## What to return
+
+This section applies when you are asked for a single title on its own. A brief follows the layout in [report.md](report.md) instead.
 
 The title. Then one line starting "Based on:" in plain words. Then, only if something is unknown, one line starting "Not known:". Technical detail (field names, ids, revisions) may appear in those two lines, never in the title. When asked for options, give at most three and say which one you would use.

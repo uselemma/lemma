@@ -8,7 +8,7 @@ The verification procedure in [verify.md](verify.md) names no tool. This file sa
 - The raw trace: `get_trace`, `query_trace_spans`. Other traces of the same kind: `query_traces`.
 - Large results fail or are saved to a file by the client, sometimes well below 100,000 characters. Ask for one occurrence at a time and give a time window. A result your own call saved to a file is yours to read, in slices, wherever the client put it.
 - Lemma's `priority` on an issue is a number, 0 the most urgent and 3 the least.
-- Scope dates: use `first_seen_at` and `last_seen_at`. `created_at` moves when Lemma regroups issues, so ignore it. "Marked as back" is `regressed_at`.
+- Scope dates: use `first_seen_at` and `last_seen_at`. `created_at` moves when Lemma regroups issues, so do not use it for scope. It is used in one place only: the "new" rule in [triage.md](triage.md), together with `last_seen_at`. "Marked as back" is `regressed_at`.
 - Lemma's title, summary, category, severity and priority are the "detector's claims" of the procedure.
 
 ## The code version
