@@ -52,7 +52,7 @@ Lemma groups by problem. Each new occurrence joins the issue that describes it, 
 
 ## What happens when issues merge
 
-A merge moves every occurrence to one surviving issue and retires the others. The survivor can be a new issue with a new ID, titled and summarized to cover everything it now holds. After a merge:
+A merge moves every occurrence to one surviving issue and retires the others. The survivor is one of the merged issues, usually the one with the most occurrences. It keeps its ID and can take a new title and summary that cover everything it now holds. After a merge:
 
 - **Links**: a link to a retired issue opens the survivor
 - **Status**: the survivor takes the furthest status among the merged issues, in the order open, in progress, resolved, dismissed. A resolved result reopens when an occurrence arrived after the resolution
