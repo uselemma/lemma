@@ -9,6 +9,15 @@ meta:
   audience: "Engineers using the TypeScript tracing SDK"
 ---
 
+<Update label="7.18.1" description="December 7, 2026" tags={["Bug fixes", "[Tracing]", "[Generations]"]} rss={{ title: "A long generation no longer drops the whole trace" }}>
+
+  ## Tracing
+
+  - **Per-span budget (behavior change):** The SDK now keeps each span under 2&nbsp;MiB as sent. A larger span has its largest content fields trimmed until it fits, earliest messages first among equal sizes, each marked with a `span_cap` sentinel or `…[truncated N chars]`. Before, a generation with about 2.5&nbsp;MiB of messages was stored at over ingest’s 5&nbsp;MiB per-span limit, because ingest stores message text twice, and ingest rejected the whole trace with `413`. See [Size caps and serialization](/reference/trace-contract#size-caps-and-serialization).
+  - **`maxPayloadBytes`:** The cap now also trims `prompt_template_variables` and `tool_parameters`, as the Python and Go SDKs do. It measures the payload as sent, so it can’t keep a span under ingest’s per-span limit on its own.
+
+</Update>
+
 <Update label="7.18.0" description="December 7, 2026" tags={["New releases", "[Tracing]"]} rss={{ title: "lemma.shutdown() sends open traces when a server stops" }}>
 
   ## Tracing
