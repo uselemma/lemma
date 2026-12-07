@@ -21,7 +21,7 @@ On a long-running server that’s stopping, await `lemma.shutdown()` instead: it
 
 A flush can wait up to about 31 seconds when Lemma doesn’t respond, since each send it waits for keeps its own timeout. Leave that headroom under the runtime’s own limit.
 
-Dropped traces in the minute after a `dropped trace` warning are counted, not logged, and a flush after that minute logs the count. When the runtime freezes or stops the process, the SDK can’t log a count still pending, so to check delivery in code, read `lemma.droppedTraceCount()` after the flush: it counts every trace the client has dropped since you created it.
+Dropped traces in the minute after a `dropped trace` warning are counted, not logged, and a flush after that minute logs the count. When the runtime freezes or stops the process, the SDK can’t log a count still pending, so to check delivery in code, read `lemma.droppedTraceCount()` after the flush: it counts every trace this client has dropped since you created it, while the logged count covers every client in the process.
 
 The flush waits only for what has started by the time you call it: `ctx.waitUntil(lemma.flush())` before `trace.end()` waits for nothing. Call it after the trace ends, or inside `after()`, which runs once the response is sent.
 

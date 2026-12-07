@@ -197,7 +197,7 @@ after(() => lemma.flush()); // Next.js, `after` from "next/server"
 await lemma.flush(); // AWS Lambda, last thing before returning
 ```
 
-`lemma.droppedTraceCount()` returns how many traces the client's automatic delivery has dropped since you created it; read it after `await lemma.flush()` to check delivery in code. It doesn't count `ingest()` failures, which throw, or traces `beforeSend` drops. An integration you create without a `lemma` option builds its own client, which you can't read, so pass `lemma` to count its drops.
+`lemma.droppedTraceCount()` returns how many traces the client's automatic delivery has dropped since you created it; read it after `await lemma.flush()` to check delivery in code. It counts that one client, while the dropped-trace warnings and their "more traces dropped" counts cover every client in the process, so the two numbers can differ. It doesn't count `ingest()` failures, which throw, or traces `beforeSend` drops. An integration you create without a `lemma` option builds its own client, which you can't read, so pass `lemma` to count its drops.
 
 See [Send traces from serverless and edge runtimes](https://docs.uselemma.ai/tracing/instrumentation/serverless-and-edge).
 
