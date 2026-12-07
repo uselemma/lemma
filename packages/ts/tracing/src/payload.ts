@@ -6,7 +6,7 @@
  * `trace-contract.v1.schema.json`.
  */
 import { lemmaDebug } from "./debug-mode";
-import { stringifyTraceJson } from "./serialize";
+import { stringifyTraceJson, traceJsonData } from "./serialize";
 
 export const STRUCTURAL_PAYLOAD_KEYS: ReadonlySet<string> = new Set([
   "schema_version",
@@ -528,10 +528,7 @@ export type CappedSpan = {
 };
 
 function jsonCopy(value: Record<string, unknown>): Record<string, unknown> {
-  return JSON.parse(stringifyTraceJson(value) ?? "{}") as Record<
-    string,
-    unknown
-  >;
+  return (traceJsonData(value) ?? {}) as Record<string, unknown>;
 }
 
 /**
@@ -577,9 +574,9 @@ function capSpanIfOversized(
 /**
  * Trim each span whose {@link spanMeasuredBytes} is over `maxSpanBytes`,
  * replacing its largest content fields as {@link applyPayloadCap} does until
- * it fits. An oversized span is swapped for a trimmed copy parsed from its
- * trace JSON, so nothing in `payload`, the live trace, or caller-owned values
- * is mutated, and no user `toJSON` or getter runs outside the serializer.
+ * it fits. An oversized span is swapped for a trimmed copy of its trace JSON
+ * data, so nothing in `payload`, the live trace, or caller-owned values is
+ * mutated, and no user `toJSON` or getter runs outside the serializer.
  * Returns `payload` itself when no span is over the budget.
  */
 export function applySpanCap<T extends Record<string, unknown>>(

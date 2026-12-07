@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
+  applyPayloadCap,
   applySpanCap,
   encodedByteLength,
+  payloadBody,
   serializeWithSpanCap,
   spanMeasuredBytes,
   TRUNCATION_MARKER_KEY,
@@ -238,5 +240,37 @@ describe("serializeWithSpanCap", () => {
     expect(result.payload).not.toBe(payload);
     expect(JSON.parse(result.body)).toEqual(result.payload);
     expect(result.body).toContain('"kind":"span_cap"');
+  });
+
+  it("cuts a long message short once, counting the chars it drops", () => {
+    const generation = () => ({
+      id: "s1",
+      name: "llm",
+      type: "generation",
+      llm_input_messages: messages(6, 100_000),
+    });
+    const budget = 300_000;
+    const markers = (body: string) =>
+      (
+        JSON.parse(body).trace.spans[0].llm_input_messages as {
+          content: string;
+        }[]
+      ).map(({ content }) => content.slice(content.lastIndexOf("…")));
+
+    const sent = serializeWithSpanCap(payloadWith({}, [generation()]), budget);
+    const payloadCapped = applyPayloadCap(
+      payloadWith({}, [generation()]),
+      budget,
+    );
+
+    expect(markers(sent.body)).toEqual([
+      "…[truncated 99744 chars]",
+      "…[truncated 99744 chars]",
+      "…[truncated 34464 chars]",
+      "…[truncated 34464 chars]",
+      "…[truncated 34464 chars]",
+      "…[truncated 34464 chars]",
+    ]);
+    expect(markers(sent.body)).toEqual(markers(payloadBody(payloadCapped)));
   });
 });
