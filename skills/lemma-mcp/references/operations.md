@@ -49,7 +49,8 @@ The project's frequency cutoff and how many issues sit below it.
 
 Read one known issue: triage, summary (`display_title` and `abstract`), fix
 references, and occurrence aggregates. An id Lemma merged away answers
-`not_found` with a `retirement` object; read its `merged_into` issue.
+`not_found` with a `retirement` object; read its `merged_into` issue. The other
+issue operations answer the same way.
 
 ```json
 {

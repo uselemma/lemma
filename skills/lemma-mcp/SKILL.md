@@ -8,7 +8,7 @@ description: >-
   and lemma-artifacts), or standalone aggregate analytics questions
   (lemma-analytics).
 metadata:
-  version: 1.3.1
+  version: 1.3.2
 ---
 
 # Lemma MCP

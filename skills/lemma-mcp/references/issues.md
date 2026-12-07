@@ -10,10 +10,12 @@ lifecycle state. Do not send a guessed urgency or semantic search filter.
 
 Lemma reviews each agent's issues every few hours and merges the ones that
 describe the same problem, so a later read can return fewer issues than an
-earlier one. `get_issue` on an id Lemma merged away answers `not_found` with a
-`retirement` object: for `status: "merged"`, read the `merged_into` issue
-instead and report that the id changed. Other issue operations answer a plain
-`not_found` for a merged id, so call `get_issue` to find where it went.
+earlier one. Every issue operation answers an id Lemma merged away with
+`not_found` and a `retirement` object: for `status: "merged"`, use the
+`merged_into` issue instead and report that the id changed.
+`batch_update_issues` carries the `retirement` on that id's result.
+`merge_issues` merges nothing when any id is missing, and lists each one under
+`missing_issues`, with its `retirement` when it has one.
 
 `list_issues` returns every matching issue that still has occurrences, rare ones
 included. `get_issue_frequency_cutoff` reports the project's frequency cutoff
