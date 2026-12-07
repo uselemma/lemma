@@ -261,7 +261,7 @@ try {
 }
 ```
 
-The example creates its integration per request, so `shutdown()` ends only that request’s run. On an integration shared across requests, call `shutdown()` only at process teardown: it ends every run still in flight, including the run of an AI SDK v7 stream that never ended, as described in [Streaming](#streaming).
+The example creates its integration per request, so `shutdown()` ends only that request’s run. On an integration shared across requests, call `shutdown()` only at process teardown: it ends every run still in flight, including the run of an AI SDK v7 stream that never ended, as described in [Streaming](#streaming). Call it before `lemma.shutdown()`, so the integration ends its own runs first. See [Stop a long-running server](/tracing/instrumentation/traces#stop-a-long-running-server).
 
 ## How Lemma records a stopped run
 

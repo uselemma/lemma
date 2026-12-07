@@ -199,6 +199,40 @@ await lemma.flush(); // AWS Lambda, last thing before returning
 
 See [Send traces from serverless and edge runtimes](https://docs.uselemma.ai/tracing/instrumentation/serverless-and-edge).
 
+## Long-running servers
+
+A server can lose traces when it stops. Node.js ends the process at once on `SIGTERM` or `SIGINT` unless your app listens for the signal. `process.exit()` also stops it without waiting for a send in flight. The SDK never sends a trace handle that hasn't ended when the process stops.
+
+When the process gets a stop signal, stop taking work, then await `lemma.shutdown()` before you exit. It ends every trace handle still open and sends each as a partial trace, then waits up to 5 seconds for every send to finish. It never rejects, and the client keeps working afterwards.
+
+A partial trace's open spans close without an error, and its metadata gets `lemma.cancelled: true`, so Lemma doesn't judge it as an agent failure. `shutdown()` sends a handle you called `fail()` on as failed instead.
+
+Here `server` is your `http.Server`. Closing it first lets requests in flight end their traces:
+
+```typescript
+async function stop() {
+  await new Promise((resolve) => server.close(resolve));
+  await lemma.shutdown();
+  process.exit(0);
+}
+process.once("SIGTERM", stop);
+process.once("SIGINT", stop);
+```
+
+Listening for a signal replaces Node's default exit, so your handler has to exit. Before any other `process.exit()`, await `lemma.flush()`: `exit` listeners can't wait for a send.
+
+The SDK doesn't listen for signals or crashes itself. To send open traces when the process crashes, listen for `uncaughtException`. That listener replaces Node's default print and exit, so log the error and exit yourself:
+
+```typescript
+process.on("uncaughtException", async (error) => {
+  console.error(error);
+  await lemma.shutdown();
+  process.exit(1);
+});
+```
+
+`lemma.shutdown()` doesn't end a callback trace whose callback is still running, or reach an integration that built its own client. Call each framework integration's `shutdown()` first, so it ends its own runs, then `lemma.shutdown()`.
+
 ## Cross-process turns
 
 When a user turn spans a host and a sandbox such as E2B, record one trace. Export a context token on the host. The child records a journal with no API key. The host applies the journal and `ingest()`s once.

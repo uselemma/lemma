@@ -1,6 +1,13 @@
 import { describe, expect, it, vi } from "vitest";
-import { LEMMA_PROJECT_ID } from "../test-helpers";
-import { Lemma, TraceContext, TraceHandle } from "./client";
+import { ingestFetchMock, jsonBody, LEMMA_PROJECT_ID } from "../test-helpers";
+import {
+  CANCELLED_METADATA_KEY,
+  Lemma,
+  startBackgroundTrace,
+  TraceContext,
+  TraceHandle,
+} from "./client";
+import { SHUTDOWN_TIMEOUT_MS } from "./delivery";
 import { startTurn } from "./turn";
 
 /** An ingest fetch whose responses wait until `respond()` is called. */
@@ -129,6 +136,118 @@ describe("Lemma.flush()", () => {
     respond();
 
     await expect(flushed).resolves.toBeUndefined();
+  });
+});
+
+/** A client whose ingest answers 201 at once, and the traces it sent. */
+function sentTraces() {
+  const fetchMock = ingestFetchMock();
+  const lemma = new Lemma({
+    apiKey: "key",
+    projectId: LEMMA_PROJECT_ID,
+    fetch: fetchMock,
+  });
+  const traces = () => fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+  return { lemma, fetchMock, traces };
+}
+
+describe("Lemma.shutdown()", () => {
+  it("sends an open trace handle as cancelled, with its open spans closed", async () => {
+    const { lemma, traces } = sentTraces();
+    const trace = lemma.trace({
+      name: "support-agent",
+      input: "refund?",
+      metadata: { plan: "pro" },
+    });
+    trace.recordTool({ name: "lookup_order", output: "found" });
+    const tool = trace.startTool({ name: "issue_refund" });
+
+    await lemma.shutdown();
+
+    const [sent] = traces();
+    expect(traces()).toHaveLength(1);
+    expect(sent.metadata).toEqual({
+      plan: "pro",
+      [CANCELLED_METADATA_KEY]: true,
+    });
+    expect(sent).not.toHaveProperty("status");
+    expect(sent).not.toHaveProperty("error");
+    const open = sent.spans.find((span: { id: string }) => span.id === tool.id);
+    expect(open.ended_at).toEqual(expect.any(String));
+    expect(open).not.toHaveProperty("status");
+    expect(open).not.toHaveProperty("error");
+    expect(trace.isEnded).toBe(true);
+  });
+
+  it("sends a handle that called fail() as failed, not cancelled", async () => {
+    const { lemma, traces } = sentTraces();
+    lemma.trace("support-agent").fail(new Error("tool crashed"));
+
+    await lemma.shutdown();
+
+    const [sent] = traces();
+    expect(sent.status).toBe("ERROR");
+    expect(sent.error).toContain("tool crashed");
+    expect(sent.metadata ?? {}).not.toHaveProperty(CANCELLED_METADATA_KEY);
+  });
+
+  it("also ends a framework integration's handle on this client", async () => {
+    const { lemma, traces } = sentTraces();
+    startBackgroundTrace(lemma, { name: "langgraph-agent" });
+
+    await lemma.shutdown();
+
+    expect(traces()).toEqual([
+      expect.objectContaining({
+        name: "langgraph-agent",
+        metadata: { [CANCELLED_METADATA_KEY]: true },
+      }),
+    ]);
+  });
+
+  it("waits for the sends it starts", async () => {
+    const { lemma, fetchMock, respond } = heldFetch();
+    lemma.trace("support-agent");
+
+    const shutDown = lemma.shutdown();
+    await vi.waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1));
+    expect(await settled(shutDown)).toBe(false);
+
+    respond();
+    expect(await settled(shutDown)).toBe(true);
+  });
+
+  it("returns at its deadline while a returned stream is unread", async () => {
+    vi.useFakeTimers();
+    try {
+      const { lemma } = sentTraces();
+      await lemma.trace("chat", async () => ReadableStream.from(["Hel", "lo"]));
+
+      let done = false;
+      void lemma.shutdown().then(() => (done = true));
+      await vi.advanceTimersByTimeAsync(SHUTDOWN_TIMEOUT_MS - 1);
+      expect(done).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(done).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("is safe to call again, and the client keeps sending afterwards", async () => {
+    const { lemma, traces } = sentTraces();
+    lemma.trace("before-shutdown");
+
+    await lemma.shutdown();
+    await lemma.shutdown();
+    expect(traces()).toHaveLength(1);
+
+    await lemma.trace("after-shutdown").end({ output: "ok" });
+    await lemma.shutdown();
+
+    expect(traces()).toHaveLength(2);
+    expect(traces()[1]).toMatchObject({ name: "after-shutdown", output: "ok" });
+    expect(traces()[1]).not.toHaveProperty("metadata");
   });
 });
 

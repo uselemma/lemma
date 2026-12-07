@@ -303,6 +303,7 @@ Automatic delivery fails open, so a Lemma outage can’t fail your application o
 - **Waiting for delivery**: `trace()` and `async_trace()` wait for delivery, retries included, before they return your callback’s result. A TypeScript callback that returns a plain `ReadableStream` or a native async generator is the exception: `trace()` returns a wrapper of the same type at once, and sends the trace when the stream ends, with the 10-second timeout per send. Python has no such exception: a callback that returns a generator sends its trace when it returns, before the stream is read. See [Streaming in Python](#streaming-in-python). If your own timeout or cancellation ends the call while delivery runs, that call’s result is lost, though the trace is still delivered. In Python, up to `min(32, CPU count + 4)` of those `async_trace()` deliveries run at once; during an outage, more queue, and each is still delivered or reported.
 - **Flushes**: in TypeScript, `lemma.flush()` or an integration flush such as `forceFlush()` waits for every send already started, so it can wait about 31 seconds when Lemma doesn’t respond.
 - **Serverless and edge runtimes**: in TypeScript, once your traces have ended, pass `lemma.flush()` to `ctx.waitUntil()` on Cloudflare Workers, call it inside `after()` in Next.js, or await it last in an AWS Lambda handler, so delivery finishes before the runtime stops. See [Send traces from serverless and edge runtimes](/tracing/instrumentation/serverless-and-edge).
+- **Long-running servers**: in TypeScript, once the process stops taking work, await `lemma.shutdown()` before it exits. It ends every trace handle still open, then waits up to 5 seconds for delivery. See [Stop a long-running server](#stop-a-long-running-server).
 - **Event loop**: in Python, `async_trace()` awaits delivery on the SDK’s own worker threads. The OpenAI Agents and LangChain integrations hand delivery to a worker pool when an event loop is running, LangChain’s `ainvoke()` included, and return without waiting for it, so retries don’t block your loop. OpenAI Agents’ `Runner.run_sync()` is the exception: it waits up to 34 seconds for its trace’s delivery before it returns, and that delivery runs on the same worker threads as `async_trace()`. In async code, a serverless handler awaits `aforce_flush()` or LangChain’s `aflush()` before it returns: each waits like `force_flush()` and `flush()` without blocking the loop.
 
 Use `ingest()` when you need a failed send to raise so you can retry: it sends once and does not retry.
@@ -326,6 +327,40 @@ async function sendTurn(context: TraceContext, startedAt: Date) {
 ```
 
 In Python, `TraceHandle.end()` delivers through `ingest()`, so it also sends once and raises on a non-2xx response or a network error. Call `end()` again to resend the same trace; once a send succeeds, later calls do nothing.
+
+### Stop a long-running server
+
+In TypeScript, a server can lose traces when it stops. Node.js ends the process at once on `SIGTERM` or `SIGINT` unless your app listens for the signal. `process.exit()` also stops it without waiting for a send in flight. The SDK never sends a trace handle that hasn’t ended when the process stops.
+
+When the process gets a stop signal, stop taking work, then await `lemma.shutdown()` before you exit. It ends every trace handle still open and sends each as a partial trace, then waits up to 5 seconds for every send to finish. It never rejects, and the client keeps working afterwards.
+
+A partial trace’s open spans close without an error, and its metadata gets `lemma.cancelled: true`, so Lemma doesn’t judge it as an agent failure. `shutdown()` sends a handle you called `fail()` on as failed instead.
+
+Here `server` is your `http.Server`. Closing it first lets requests in flight end their traces:
+
+```typescript
+async function stop() {
+  await new Promise((resolve) => server.close(resolve));
+  await lemma.shutdown();
+  process.exit(0);
+}
+process.once("SIGTERM", stop);
+process.once("SIGINT", stop);
+```
+
+Listening for a signal replaces Node’s default exit, so your handler has to exit. Before any other `process.exit()`, await `lemma.flush()`: `exit` listeners can’t wait for a send.
+
+The SDK doesn’t listen for signals or crashes itself. To send open traces when the process crashes, listen for `uncaughtException`. That listener replaces Node’s default print and exit, so log the error and exit yourself:
+
+```typescript
+process.on("uncaughtException", async (error) => {
+  console.error(error);
+  await lemma.shutdown();
+  process.exit(1);
+});
+```
+
+`lemma.shutdown()` doesn’t end a callback trace whose callback is still running, or reach an integration that built its own client. Call each framework integration’s `shutdown()` first, so it ends its own runs, then `lemma.shutdown()`.
 
 ### Python timeouts on serverless runtimes
 

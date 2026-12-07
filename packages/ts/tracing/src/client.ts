@@ -56,6 +56,7 @@ import {
   normalizeTags,
 } from "./release";
 import { stringifyTraceJson } from "./serialize";
+import { shutdownTraces } from "./shutdown";
 import { holdTraceForStream } from "./stream-result";
 import {
   normalizeSingleLineTrimmed,
@@ -116,6 +117,14 @@ export type JsonValue =
   | { [key: string]: JsonValue };
 
 export const TRACE_CONTRACT_SCHEMA_VERSION = 1 as const;
+
+/**
+ * Trace metadata key set to `true` on a run that was stopped before it ended:
+ * by its caller, or by `Lemma.shutdown()`. A stopped run keeps its status
+ * unset so it doesn't count as an agent failure. Namespaced so an
+ * application's own `cancelled` metadata is never read as the marker.
+ */
+export const CANCELLED_METADATA_KEY = "lemma.cancelled";
 
 export type BeforeSend = (payload: SdkTracePayload) => SdkTracePayload | null;
 
@@ -963,19 +972,44 @@ export class SpanHandle {
   }
 
   /**
-   * Close this span as failed if it is still open. A no-op once ended, so a
-   * completed span is never rewritten. The end is never before the start.
+   * Close this span as failed if it is still open.
    *
    * @internal
    */
   failUnfinished(error: string, endedAt: Date) {
+    this.endUnfinished(endedAt, error);
+  }
+
+  /**
+   * Close this span without an error if it is still open, for a trace sent
+   * before its run ended: the stop says nothing about how the call would
+   * have ended.
+   *
+   * @internal
+   */
+  closeUnfinished(endedAt: Date) {
+    this.endUnfinished(endedAt);
+  }
+
+  /**
+   * End this span if it is still open, as failed when `error` is given. A
+   * no-op once ended, so a completed span is never rewritten. The end is
+   * never before the start.
+   *
+   * @internal
+   */
+  private endUnfinished(endedAt: Date, error?: string) {
     if (this.ended) return;
     const startedMs = timestampMs(this.payload.started_at);
     const closedAt =
       startedMs != null && startedMs > endedAt.getTime()
         ? new Date(startedMs)
         : endedAt;
-    this.end({ status: "ERROR", error, endedAt: closedAt });
+    this.end(
+      error === undefined
+        ? { endedAt: closedAt }
+        : { status: "ERROR", error, endedAt: closedAt },
+    );
   }
 
   /**
@@ -1213,6 +1247,9 @@ export class NoopSpanHandle {
   /** @internal */
   failUnfinished(_error: string, _endedAt: Date) {}
 
+  /** @internal */
+  closeUnfinished(_endedAt: Date) {}
+
   ensureEndedAt(_endedAt: Date | string) {}
 
   startSpan(): NoopSpanHandle {
@@ -1345,6 +1382,25 @@ export class TraceContext {
 
   fail(error: unknown) {
     this.traceError = failureMessage(error) ?? undefined;
+    this.changed();
+  }
+
+  /**
+   * Close the spans still open and, unless the trace failed, mark it
+   * cancelled, so a run stopped before it ended is sent without counting as
+   * an agent failure.
+   *
+   * @internal
+   */
+  interrupt(endedAt: Date) {
+    for (const handle of this.spanHandles.values()) {
+      handle.closeUnfinished(endedAt);
+    }
+    if (this.traceError !== undefined || this.traceStatus === "ERROR") return;
+    this.options.metadata = {
+      ...asPlainObject(this.options.metadata),
+      [CANCELLED_METADATA_KEY]: true,
+    };
     this.changed();
   }
 
@@ -1985,6 +2041,22 @@ export class Lemma {
    */
   async flush(): Promise<void> {
     await Promise.allSettled(Array.from(this.pending));
+  }
+
+  /**
+   * Stop a long-running process's tracing: end every trace handle still open,
+   * then wait up to `SHUTDOWN_TIMEOUT_MS` until every trace this client has
+   * started sending is delivered or dropped. Never rejects.
+   *
+   * Each open handle is sent at once as a partial trace: its open spans close
+   * without an error and its metadata gets `lemma.cancelled: true`, unless
+   * `fail()` was called on it, which sends it as failed. That includes the
+   * handles of framework integrations given this client. A callback trace
+   * whose callback is still running isn't ended. The client keeps working
+   * afterwards, and calling this again is safe.
+   */
+  async shutdown(): Promise<void> {
+    await shutdownTraces(this.traces.values(), () => this.flush());
   }
 
   private track<T>(promise: Promise<T>): Promise<T> {

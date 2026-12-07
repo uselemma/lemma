@@ -406,6 +406,12 @@ When a trace ends after the response, such as a streamed response or a handle yo
 
 **Debug with Debug mode:** check whether the ingest log appears before the function returns. If it appears after the response is sent, or never appears, await the trace and avoid detached background recording unless you explicitly end the trace handle.
 
+## Traces are missing after a server stops or restarts
+
+**Cause:** in TypeScript, a deploy or restart sends `SIGTERM`, and Node.js ends the process at once unless your app listens for it. `process.exit()` also stops the process without waiting for a send in flight. The SDK never sends a trace handle that hasn’t ended when the process stops.
+
+**Fix:** listen for the signal, stop taking work, and await `lemma.shutdown()` before you exit. It ends every trace handle still open, then waits up to 5 seconds for delivery. Before any other `process.exit()`, await `lemma.flush()`. See [Stop a long-running server](/tracing/instrumentation/traces#stop-a-long-running-server).
+
 ## Cloudflare Workers drop every trace with “Illegal invocation”
 
 **Cause:** `@uselemma/tracing` 7.14.0 and earlier call the Worker’s `fetch` in a way the Workers runtime rejects. Every send fails with `TypeError: Illegal invocation`, and the SDK logs `dropped trace … after 3 attempts`. Node accepts the same call, so tests and scripts pass.

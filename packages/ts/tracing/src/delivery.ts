@@ -33,6 +33,13 @@ export const AWAITED_INGEST_REQUEST_TIMEOUT_MS = 4_000;
  */
 export const AWAITED_INGEST_TOTAL_TIMEOUT_MS = 10_000;
 /**
+ * How long `Lemma.shutdown()` waits for deliveries. Fits inside the shortest
+ * common stop grace period (10 seconds for `docker stop` and Cloud Run) with
+ * room for the application's own drain, and covers a healthy send plus a
+ * retry after a fast failure.
+ */
+export const SHUTDOWN_TIMEOUT_MS = 5_000;
+/**
  * Delay before the first retry; each later retry doubles it. Jitter keeps
  * clients that failed together from retrying in lockstep.
  */
