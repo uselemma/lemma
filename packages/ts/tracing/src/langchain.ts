@@ -6,6 +6,7 @@ import {
   startBackgroundTrace,
   type TraceHandle,
 } from "./client";
+import { reportPendingDroppedTraces } from "./dropped-traces";
 import { describeError, failOpenGenerations } from "./error-message";
 import { ensureLangChainAsyncContext } from "./langchain-context";
 import { IdleTraceSweeper, type IdleTraceOptions } from "./langchain-eviction";
@@ -1819,6 +1820,7 @@ export class LemmaLangChainCallbackHandler {
    */
   async flush(): Promise<void> {
     await Promise.all(this.pending);
+    reportPendingDroppedTraces({ force: false });
   }
 
   /** Finalize and send every trace, open ones included, and reset state. */
@@ -1831,6 +1833,7 @@ export class LemmaLangChainCallbackHandler {
     ]);
     this.runs.clear();
     this.traces.clear();
+    reportPendingDroppedTraces({ force: true });
   }
 }
 

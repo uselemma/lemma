@@ -1,7 +1,16 @@
 import { describe, expect, it, vi } from "vitest";
-import { captureWarnings, timed, withFakeTimers } from "../test-helpers";
+import {
+  captureWarnings,
+  exitListenersAddedSince,
+  timed,
+  withFakeTimers,
+} from "../test-helpers";
 import { Lemma, TraceContext } from "./client";
 import { disableDebugMode, enableDebugMode } from "./debug-mode";
+import {
+  DROPPED_TRACE_WARNING_WINDOW_MS,
+  reportDroppedTrace,
+} from "./dropped-traces";
 import { langChain } from "./langchain";
 import { mastra } from "./mastra";
 import { openAIAgents } from "./openai-agents";
@@ -254,8 +263,9 @@ describe("automatic trace delivery", () => {
     }
   });
 
-  it("counts every rate-limited drop of a long thread toward a warning", async () => {
+  it("reports every rate-limited drop of a long thread by the time it exits", async () => {
     const warn = captureWarnings();
+    const exitListeners = process.listeners("exit");
     const rateLimited = (turn: number) =>
       (turn >= 61 && turn <= 86) || turn >= 177;
     const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
@@ -286,21 +296,138 @@ describe("automatic trace delivery", () => {
       // 200 turns two seconds apart: 50 dropped, 26 of them in the first
       // burst and 24 in a last burst shorter than the window.
       for (let turn = 1; turn <= 200; turn += 1) await runTurn(turn);
-      // The last burst's 23 later drops fall in the window its warning
-      // opened; the first drop after that window reports them.
-      await runTurn(231);
+      await lemma.flush();
     } finally {
       vi.useRealTimers();
     }
+    // The last burst's 23 later drops fall in the window its warning opened,
+    // so the flush leaves them to the exit.
+    for (const listener of exitListenersAddedSince(exitListeners)) listener();
 
-    // 150 delivered; 51 dropped: 3 warnings, plus 25 and 23 counted.
-    expect(fetchMock).toHaveBeenCalledTimes(150 + 51 * INGEST_MAX_ATTEMPTS);
+    expect(fetchMock).toHaveBeenCalledTimes(150 + 50 * INGEST_MAX_ATTEMPTS);
+    expect(lemma.droppedTraceCount()).toBe(50);
+    // 2 warnings, plus 25 and 23 counted.
     expect(warn.mock.calls.map((call) => call[0])).toEqual([
       `@uselemma/tracing: dropped trace turn-61 ${cause}. ${next}`,
       `@uselemma/tracing: dropped trace turn-177 ${cause}. 25 more dropped since the last warning. ${next}`,
-      `@uselemma/tracing: dropped trace turn-231 ${cause}. 23 more dropped since the last warning. ${next}`,
+      "@uselemma/tracing: 23 more traces dropped since the last warning; set LEMMA_DEBUG=1 to log each one.",
     ]);
   });
+
+  it("counts each client's dropped traces, its integrations' included", async () => {
+    captureWarnings();
+    const rejecting = () =>
+      vi.fn(async () => new Response('{"detail":"invalid"}', { status: 400 }));
+    const lemma = lemmaWith(rejecting());
+    const other = lemmaWith(rejecting());
+    vi.spyOn(TraceContext.prototype, "toPayload").mockImplementationOnce(() => {
+      throw new Error("unserializable output");
+    });
+
+    await lemma.trace("before-sending", async () => "ok");
+    await lemma.trace("callback", async () => "ok");
+    await lemma.trace("handle").end("ok");
+    const integration = vercelAI({ lemma });
+    integration.onStart?.({
+      functionId: "agent",
+      model: { provider: "openai", modelId: "gpt-4o" },
+      prompt: "hi",
+    });
+    await integration.onEnd?.({ text: "hi" });
+    await integration.flush();
+    await other.trace("callback", async () => "ok");
+
+    expect(lemma.droppedTraceCount()).toBe(4);
+    expect(other.droppedTraceCount()).toBe(1);
+  });
+
+  it("doesn't count ingest() failures, beforeSend drops or delivered traces", async () => {
+    captureWarnings();
+    const lemma = new Lemma({
+      apiKey: "key",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      fetch: (async (_url: string, init: RequestInit) =>
+        String(init.body).includes('"name":"delivered"')
+          ? new Response("{}", { status: 201 })
+          : new Response('{"detail":"invalid"}', {
+              status: 400,
+            })) as unknown as typeof fetch,
+      beforeSend: (payload) =>
+        payload.trace.name === "redacted" ? null : payload,
+    });
+
+    await expect(
+      lemma.ingest(new TraceContext({ name: "assembled" }), {
+        startedAt: new Date(),
+      }),
+    ).rejects.toBeInstanceOf(IngestError);
+    await lemma.trace("redacted", async () => "ok");
+    await lemma.trace("delivered", async () => "ok");
+
+    expect(lemma.droppedTraceCount()).toBe(0);
+  });
+
+  it.each([
+    [
+      "vercelAI()",
+      () => {
+        const integration = vercelAI(settings);
+        return { flush: integration.flush, shutdown: integration.shutdown };
+      },
+    ],
+    [
+      "langChain()",
+      () => {
+        const handler = langChain(settings);
+        return {
+          flush: () => handler.flush(),
+          shutdown: () => handler.shutdown(),
+        };
+      },
+    ],
+    [
+      "openAIAgents()",
+      () => {
+        const processor = openAIAgents(settings);
+        return { flush: processor.forceFlush, shutdown: processor.shutdown };
+      },
+    ],
+    [
+      "mastra()",
+      () => {
+        const exporter = mastra(settings);
+        return {
+          flush: () => exporter.flush(),
+          shutdown: () => exporter.shutdown(),
+        };
+      },
+    ],
+  ])(
+    "reports counted drops from %s: its flush after the window, its shutdown at once",
+    async (_name, create) => {
+      vi.useFakeTimers({ toFake: ["Date"] });
+      const warn = captureWarnings();
+      const integration = create();
+      const cause = "after 3 attempts: ingest returned 503";
+      const pending =
+        "@uselemma/tracing: 1 more trace dropped since the last warning; set LEMMA_DEBUG=1 to log each one.";
+      reportDroppedTrace("trace-1", cause);
+      reportDroppedTrace("trace-2", cause);
+
+      await integration.flush();
+      expect(warn).toHaveBeenCalledTimes(1);
+      vi.setSystemTime(Date.now() + DROPPED_TRACE_WARNING_WINDOW_MS);
+      await integration.flush();
+      // Counted in the window the flush's warning opened.
+      reportDroppedTrace("trace-3", cause);
+      await integration.shutdown();
+
+      expect(warn.mock.calls.slice(1).map((call) => call[0])).toEqual([
+        pending,
+        pending,
+      ]);
+    },
+  );
 
   it("warns when the payload cannot be built, without sending", async () => {
     const warn = captureWarnings();

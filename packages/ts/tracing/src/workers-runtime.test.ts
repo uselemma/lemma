@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { captureWarnings, LEMMA_PROJECT_ID } from "../test-helpers";
+import {
+  captureWarnings,
+  LEMMA_PROJECT_ID,
+  withoutProcessGlobal,
+} from "../test-helpers";
 import { Lemma, type LemmaClientOptions, TraceContext } from "./client";
 import { isDebugModeEnabled, isDebugVerifyEnabled } from "./debug-mode";
 
@@ -23,20 +27,6 @@ function receiverCheckingFetch(urls: string[]) {
     urls.push(url);
     return Promise.resolve(new Response("{}", { status: 201 }));
   };
-}
-
-/**
- * Runs `run` with no `process` global, as on a runtime that has none.
- * Synchronous, so the global is back before the test runner runs again.
- */
-function withoutProcessGlobal<T>(run: () => T): T {
-  const descriptor = Object.getOwnPropertyDescriptor(globalThis, "process");
-  delete (globalThis as { process?: unknown }).process;
-  try {
-    return run();
-  } finally {
-    Object.defineProperty(globalThis, "process", descriptor!);
-  }
 }
 
 function lemmaWith(options: LemmaClientOptions = {}) {

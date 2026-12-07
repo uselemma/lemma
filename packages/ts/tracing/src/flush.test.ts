@@ -1,5 +1,10 @@
 import { describe, expect, it, vi } from "vitest";
-import { ingestFetchMock, jsonBody, LEMMA_PROJECT_ID } from "../test-helpers";
+import {
+  captureWarnings,
+  ingestFetchMock,
+  jsonBody,
+  LEMMA_PROJECT_ID,
+} from "../test-helpers";
 import {
   CANCELLED_METADATA_KEY,
   Lemma,
@@ -8,6 +13,7 @@ import {
   TraceHandle,
 } from "./client";
 import { SHUTDOWN_TIMEOUT_MS } from "./delivery";
+import { DROPPED_TRACE_WARNING_WINDOW_MS } from "./dropped-traces";
 import { startTurn } from "./turn";
 
 /** An ingest fetch whose responses wait until `respond()` is called. */
@@ -136,6 +142,32 @@ describe("Lemma.flush()", () => {
     respond();
 
     await expect(flushed).resolves.toBeUndefined();
+  });
+
+  it("reports drops counted since the last warning once its window has passed", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const warn = captureWarnings();
+    const lemma = new Lemma({
+      apiKey: "key",
+      projectId: LEMMA_PROJECT_ID,
+      fetch: (async () =>
+        new Response('{"detail":"invalid"}', { status: 400 })) as typeof fetch,
+    });
+    for (const id of ["trace-1", "trace-2", "trace-3"]) {
+      void lemma.trace({ id, name: "agent" }).end();
+    }
+
+    await lemma.flush();
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    vi.setSystemTime(Date.now() + DROPPED_TRACE_WARNING_WINDOW_MS);
+    await lemma.flush();
+    await lemma.flush();
+
+    expect(warn.mock.calls.map((call) => call[0])).toEqual([
+      "@uselemma/tracing: dropped trace trace-1 after 1 attempt: ingest returned 400 (invalid). Drops in the next 60s are counted, not logged; set LEMMA_DEBUG=1 to log each one.",
+      "@uselemma/tracing: 2 more traces dropped since the last warning; set LEMMA_DEBUG=1 to log each one.",
+    ]);
   });
 });
 

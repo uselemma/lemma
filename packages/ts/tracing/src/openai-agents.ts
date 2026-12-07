@@ -5,6 +5,7 @@ import {
   startBackgroundTrace,
   type TraceHandle,
 } from "./client";
+import { reportPendingDroppedTraces } from "./dropped-traces";
 import { describeError } from "./error-message";
 import { scheduleMacrotask } from "./schedule";
 import { toolResultError } from "./tool-result";
@@ -887,6 +888,7 @@ export function openAIAgents(
         ),
       );
       await Promise.all(pending);
+      reportPendingDroppedTraces({ force: true });
     },
     forceFlush: async () => {
       // agents-core resolves a streamed run's `result.completed` before it
@@ -897,6 +899,7 @@ export function openAIAgents(
       // default processor's onTraceEnd is a no-op).
       await new Promise<void>((resolve) => scheduleMacrotask(resolve));
       await Promise.all(pending);
+      reportPendingDroppedTraces({ force: false });
     },
   };
 }
