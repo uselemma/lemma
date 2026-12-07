@@ -9,6 +9,14 @@ meta:
   audience: "Engineers using the TypeScript tracing SDK"
 ---
 
+<Update label="7.18.0" description="December 7, 2026" tags={["New releases", "[Tracing]"]} rss={{ title: "lemma.shutdown() sends open traces when a server stops" }}>
+
+  ## Tracing
+
+  - **Shut down a long-running server:** `await lemma.shutdown()` ends every trace handle still open and sends each as a partial trace marked `lemma.cancelled`, so Lemma doesn't judge it as an agent failure. A handle you already failed is sent as failed. It then waits up to 5 seconds for every send to finish, and never rejects. The client keeps working afterwards. Call it from your `SIGTERM` or `uncaughtException` handler before the process exits. Before, a trace handle still open when the process stopped was never sent. See [Stop a long-running server](/tracing/instrumentation/traces#stop-a-long-running-server).
+
+</Update>
+
 <Update label="7.17.1" description="December 7, 2026" tags={["Bug fixes", "[Tracing]"]} rss={{ title: "Reused trace options no longer merge traces" }}>
 
   ## Tracing
