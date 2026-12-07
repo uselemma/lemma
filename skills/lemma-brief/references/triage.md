@@ -36,7 +36,7 @@ One definition, used by every rule in this file. The check set has four parts. A
 - **Rated:** it is below the line and Lemma rates it P2 or higher. Use the `priority` Lemma returns on the issue, as it is. Lemma returns a number: 0 is the most urgent and 3 the least, so 2 is P2. If it returns none, treat the issue as not rated and write `Lemma P-`. Lemma works that number out from how far the issue reaches and how severe its occurrences are, so an issue seen once only gets there when its severity is high. Do not map Lemma's categories to anything, and do not judge severity yourself to decide this: Lemma's number decides it.
 - **New:** it is below the line, Lemma created it since the last brief (`created_at`), and Lemma saw it in that time (`last_seen_at`). "The last brief" is defined in [state.md](state.md). On a first run, use the window for both. An issue Lemma made by regrouping older sightings, with nothing seen since the last brief, is not new. At most three new issues are in the check set: the three Lemma rates highest, the newest first among equals. Count the rest.
 
-Everything else below the line is outside the check set. "What to check" below says how to find the line and why the set is drawn this way.
+Everything else below the line is outside the check set. "What to check: walking the check set" below says how to find the line and why the set is drawn this way.
 
 ## When two rules claim the same issue
 
@@ -75,7 +75,7 @@ Other cases to handle, each in plain words in the report:
 - **A stored check in an older shape is redone,** and this rule wins over the reuse rule below. If the record holds a check that is not a verdict record from the procedure (older labels, no evidence levels, no "overturned by"), do the check again before the finding is shown in full, and keep the old one under `legacy_check`. A decided, unchanged finding keeps its old check until it comes back.
 - **Reuse a check, do not repeat it.** A stored check stands while the newest release and the occurrence count are unchanged. Check again when either moved. Never reuse an `Undetermined` or `Real if` result: check those again on every run until they settle.
 
-## What to check: the top of the Issues page first
+## What to check: walking the check set
 
 Lemma sorts issues by how often they happen and draws a line: issues at or above the frequency cutoff are the top of the Issues page, and the rest sit under "less common issues". The dashboard counts only the top. A Slack digest from Lemma can also show a new issue below the line and send the reader here, so the brief must have the issue they came for. Start from the same set, so the brief, the digest and the dashboard talk about the same issues. Call `get_issue_frequency_cutoff` for the line: it returns `cutoff.occurrence_count`, and an issue with at least that many occurrences is at or above the line (`below_cutoff_count` is how many are under it). If it gives nothing, treat an issue with one occurrence as below the line and say you did so.
 
