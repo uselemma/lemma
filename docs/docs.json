@@ -154,7 +154,8 @@
               "reference/monitor-contract",
               "reference/setup-command",
               "reference/analytics-telemetry",
-              "reference/analytics-query"
+              "reference/analytics-query",
+              "reference/brief-output"
             ]
           }
         ]
@@ -167,6 +168,7 @@
             "group": "Guides",
             "pages": [
               "guides/turning-issues-into-fixes",
+              "guides/checking-issues-against-your-code",
               "guides/building-high-quality-traces",
               "guides/instrumenting-multi-turn-agents",
               "guides/examples",

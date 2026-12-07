@@ -1,0 +1,66 @@
+---
+title: "Checking issues against your code"
+description: "Run the lemma-brief skill in your repository to learn which Lemma issues are real"
+meta:
+  contentType: "How-to"
+  goal: "Run the lemma-brief skill in a repository and decide what to do with each finding"
+  audience: "Engineers who own an agent that Lemma monitors and have its code checked out"
+---
+
+Lemma reads [traces](/platform/concepts#trace). It can’t read your code, so an [issue](/platform/concepts#issue) can describe a step that later code corrects, or a trace that leaves out what your app sent. The `lemma-brief` skill runs in your coding agent, inside your repository, and checks each issue against the code that produced it. This page shows how to install it, run it, and read what it reports.
+
+<Note>
+  You need a coding agent connected to the [Lemma Model Context Protocol (MCP) server](/connections/mcp), and the repository that holds your agent’s code. The skill is version 0.1.0. Read [the limits of version 0.1.0](/reference/brief-output#limits-of-this-version) before you act on a verdict.
+</Note>
+
+## Install the skill and run a brief
+
+Install once per machine, then run the brief from the repository whenever you want to know what needs you.
+
+<Steps>
+  <Step title="Install the skill">
+    Run this command in your terminal. Add `--agent cursor` or `--agent claude-code` to install for one agent.
+
+    ```bash
+    npx skills add uselemma/lemma --skill "lemma-brief"
+    ```
+  </Step>
+
+  <Step title="Open your coding agent in the repository">
+    Start the agent in the repository that holds your agent’s code. The skill reads the code at the [release](/tracing/instrumentation/instrument-an-agent#set-the-release) recorded on each trace, by commit, and never checks it out. If your traces carry no release, it reads the code as it is now and marks each verdict “version unverified”.
+  </Step>
+
+  <Step title="Ask for the brief">
+    Type `/lemma-brief`, or ask “what needs me?”. The skill loads your open issues, checks each one, and prints a brief. It asks once before it runs any of your code, and it runs that code only in a scratch copy with no network, database, or credentials.
+  </Step>
+
+  <Step title="Answer each finding">
+    Reply with the number and letter of a choice, such as `1a`. The skill writes to Lemma or to your tracker only after you answer. [Choices and what each one writes](/reference/brief-output#choices-and-what-each-one-writes) lists each action.
+  </Step>
+</Steps>
+
+## Read the brief and decide
+
+The brief lists what needs you first, then shows up to three findings in full. Each finding says what the person on the other end got, how far the check got, and a verdict: the issue is real, later code corrected it, the trace left something out, or the skill needs a fact or a decision from you. [Brief output](/reference/brief-output) specifies every tag, verdict, and choice.
+
+The skill can be wrong. Read [the limits of version 0.1.0](/reference/brief-output#limits-of-this-version), and open the quoted line before you act on a verdict or dismiss an issue.
+
+## Related pages
+
+<CardGroup cols={2}>
+  <Card title="Brief output" href="/reference/brief-output">
+    Every tag, verdict, and choice in a finding.
+  </Card>
+  <Card title="Turning issues into fixes" href="/guides/turning-issues-into-fixes">
+    Take one issue from evidence to a shipped change.
+  </Card>
+  <Card title="Issues" href="/platform/issues">
+    Status, priority, and how to open supporting traces.
+  </Card>
+  <Card title="Lemma MCP server" href="/connections/mcp">
+    Connect the coding agent the skill runs in.
+  </Card>
+  <Card title="Set the release" href="/tracing/instrumentation/instrument-an-agent#set-the-release">
+    Record the deployed version on each trace.
+  </Card>
+</CardGroup>
