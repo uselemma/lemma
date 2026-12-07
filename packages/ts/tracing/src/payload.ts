@@ -5,6 +5,7 @@
  * ingest's span limit. Matches Python SDK parity and
  * `trace-contract.v1.schema.json`.
  */
+import { lemmaDebug } from "./debug-mode";
 import { stringifyTraceJson } from "./serialize";
 
 export const STRUCTURAL_PAYLOAD_KEYS: ReadonlySet<string> = new Set([
@@ -615,6 +616,42 @@ export function applySpanCap<T extends Record<string, unknown>>(
   if (capped.length === 0) return { payload, capped };
   const nextTrace = { ...(root?.span ?? trace), spans: nextSpans ?? spans };
   return { payload: { ...payload, trace: nextTrace } as T, capped };
+}
+
+/**
+ * JSON for a built payload, which is a plain object and always serializes.
+ * @internal
+ */
+export function payloadBody(payload: Record<string, unknown>): string {
+  const body = stringifyTraceJson(payload);
+  if (body === undefined) throw new Error("trace payload is empty");
+  return body;
+}
+
+/**
+ * The ingest body for `payload`, after {@link applySpanCap} trims any span
+ * over `maxSpanBytes`. A span measures at most twice its own bytes, so a body
+ * under half the budget skips measuring each span. Returns `payload` itself
+ * when no span was trimmed.
+ * @internal
+ */
+export function serializeWithSpanCap<T extends Record<string, unknown>>(
+  payload: T,
+  maxSpanBytes = SPAN_MAX_BYTES,
+): { payload: T; body: string; capped: CappedSpan[] } {
+  const body = payloadBody(payload);
+  if (textEncoder.encode(body).length * 2 <= maxSpanBytes) {
+    return { payload, body, capped: [] };
+  }
+  const result = applySpanCap(payload, maxSpanBytes);
+  if (result.capped.length === 0) return { ...result, body };
+  lemmaDebug("client", "trimmed spans over the span size budget", {
+    traceId: (result.payload.trace as { id?: unknown }).id,
+    projectId: result.payload.project_id,
+    maxSpanBytes,
+    spans: result.capped,
+  });
+  return { ...result, body: payloadBody(result.payload) };
 }
 
 export function applyBeforeSend<T extends Record<string, unknown>>(

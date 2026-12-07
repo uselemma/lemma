@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   applySpanCap,
   encodedByteLength,
+  serializeWithSpanCap,
   spanMeasuredBytes,
   TRUNCATION_MARKER_KEY,
 } from "./payload";
@@ -201,5 +202,41 @@ describe("applySpanCap", () => {
     const trimmed = capped.trace.spans[0] as Record<string, unknown>;
     expect(spanMeasuredBytes(trimmed)).toBeLessThanOrEqual(budget);
     expect(JSON.stringify(trimmed)).toContain('"kind":"span_cap"');
+  });
+});
+
+describe("serializeWithSpanCap", () => {
+  it("serializes the payload itself when no span is over the budget", () => {
+    const payload = payloadWith({ input: "hi" }, [
+      {
+        id: "s1",
+        name: "step",
+        type: "span",
+        output: "x".repeat(BUDGET - 500),
+      },
+    ]);
+
+    const result = serializeWithSpanCap(payload, BUDGET);
+
+    expect(result.payload).toBe(payload);
+    expect(result.body).toBe(JSON.stringify(payload));
+    expect(result.capped).toEqual([]);
+  });
+
+  it("serializes the trimmed payload when a span is over the budget", () => {
+    const span = {
+      id: "s1",
+      name: "read_file",
+      type: "tool",
+      output: { contents: "y".repeat(BUDGET) },
+    };
+    const payload = payloadWith({}, [span]);
+
+    const result = serializeWithSpanCap(payload, BUDGET);
+
+    expect(result.capped.map((capped) => capped.id)).toEqual(["s1"]);
+    expect(result.payload).not.toBe(payload);
+    expect(JSON.parse(result.body)).toEqual(result.payload);
+    expect(result.body).toContain('"kind":"span_cap"');
   });
 });

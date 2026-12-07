@@ -45,10 +45,10 @@ import {
 import {
   applyBeforeSend,
   applyPayloadCap,
-  applySpanCap,
   applySpanContentDedup,
   type DeduplicationSentinel,
-  SPAN_MAX_BYTES,
+  payloadBody,
+  serializeWithSpanCap,
   STRUCTURAL_PAYLOAD_KEYS,
   type TruncationSentinel,
 } from "./payload";
@@ -869,13 +869,6 @@ function replaceSpanPayload(
     delete (target as Record<string, unknown>)[key];
   }
   Object.assign(target, source);
-}
-
-/** JSON for a built payload, which is a plain object and always serializes. */
-function payloadBody(payload: SdkTracePayload): string {
-  const body = stringifyTraceJson(payload);
-  if (body === undefined) throw new Error("trace payload is empty");
-  return body;
 }
 
 async function gzipString(body: string): Promise<Uint8Array> {
@@ -2413,22 +2406,8 @@ export class Lemma {
       if (this.maxPayloadBytes !== undefined) {
         payload = applyPayloadCap(payload, this.maxPayloadBytes);
       }
-      let body = payloadBody(payload);
-      // A span measures at most twice its own bytes, so a body under half
-      // the span budget skips measuring each span.
-      if (new TextEncoder().encode(body).length * 2 > SPAN_MAX_BYTES) {
-        const { payload: spanCapped, capped } = applySpanCap(payload);
-        if (capped.length > 0) {
-          payload = spanCapped;
-          body = payloadBody(payload);
-          lemmaDebug("client", "trimmed spans over the span size budget", {
-            traceId: payload.trace.id,
-            projectId: payload.project_id,
-            maxSpanBytes: SPAN_MAX_BYTES,
-            spans: capped,
-          });
-        }
-      }
+      let body: string;
+      ({ payload, body } = serializeWithSpanCap(payload));
       const wireBody = this.gzip ? await gzipString(body) : body;
       lemmaDebug("client", "sending trace", {
         traceId: payload.trace.id,
