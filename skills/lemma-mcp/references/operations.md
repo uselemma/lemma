@@ -47,8 +47,9 @@ The project's frequency cutoff and how many issues sit below it.
 
 ### `get_issue`
 
-Read one known issue: triage, assessment, fix references, and occurrence
-aggregates.
+Read one known issue: triage, summary (`display_title` and `abstract`), fix
+references, and occurrence aggregates. An id Lemma merged away answers
+`not_found` with a `retirement` object; read its `merged_into` issue.
 
 ```json
 {
@@ -62,8 +63,8 @@ aggregates.
 
 ### `list_issue_occurrences`
 
-The issue's evidence, newest first. Each row carries its stored citations and
-supporting trace and span ids. `get_issue_series` takes `issue_id` and
+The issue's evidence, newest first. Each row carries its summary of that run,
+its stored citations and supporting trace and span ids. `get_issue_series` takes `issue_id` and
 `project_id` and returns the daily counts.
 
 ```json

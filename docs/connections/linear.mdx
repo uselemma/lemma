@@ -63,6 +63,7 @@ Feature flags, open issues, and detection don’t auto-file tickets under any ci
 - **Reopen from matching evidence**: if a resolved issue reopens, Lemma comments once on the already-completed ticket instead of reopening it. Matching evidence never reopens a dismissed issue.
 - **Dismiss**: requests cancellation of the active ticket. A Linear `completed` status resolves the Lemma issue; `canceled` only updates the cached snapshot.
 - **Manual reopen**: reopening an issue in Lemma never alters the linked ticket.
+- **Merge**: when issues merge, one open ticket ends up on the surviving issue: its own if it has one, otherwise the oldest among the merged issues. Lemma comments once on a ticket that moves, with a link to the surviving issue, and marks every other open ticket as a duplicate of the kept one. A completed or canceled ticket stays with its retired issue. If the surviving issue ends up dismissed, Lemma requests cancellation of its ticket.
 
 ## Related pages
 
@@ -77,6 +78,6 @@ Feature flags, open issues, and detection don’t auto-file tickets under any ci
     The same create, link, and unlink capabilities through MCP where authorized.
   </Card>
   <Card title="Slack" href="/connections/slack">
-    Alerts for issues; Slack never creates Linear tickets.
+    Issue Briefs; Slack never creates Linear tickets.
   </Card>
 </CardGroup>

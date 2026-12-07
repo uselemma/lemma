@@ -24,11 +24,11 @@ A **trace** is one ready agent execution: the conversation, the execution tree o
 
 ## Issue
 
-An **issue** is a durable grouped failure pattern inferred from trace evidence. Say the issue was **observed in a trace**. Statuses are **open**, **in progress**, **resolved**, and **dismissed**.
+An **issue** is one problem with one likely cause, inferred from trace evidence. Say the issue was **observed in a trace**. Statuses are **open**, **in progress**, **resolved**, and **dismissed**.
 
-Lemma analyzes a trace after its conversation goes quiet, or immediately if the trace has no thread ID, then groups repeated evidence so the same bug accumulates supporting traces instead of spawning a new issue every time it recurs. Opening an issue shows you the pattern. Opening a supporting trace shows you the specific run. See [Issues](/platform/issues) for status, priority, and investigation.
+Lemma analyzes a trace after its conversation goes quiet, or immediately if the trace has no thread ID, then files each failure it finds into the issue that describes it, so the same problem accumulates supporting traces instead of a new issue every time it recurs. Every few hours, Lemma also reviews the issues and merges the ones that describe the same problem. Opening an issue shows you the pattern and a summary of what went wrong. Opening a supporting trace shows you the specific run. See [Issues](/platform/issues) for status, priority, and investigation.
 
-Detection and grouping are probabilistic. Treat an issue as a hypothesis backed by evidence, not a certainty, and open the supporting traces before you call it confirmed. Alerting comes from issues; see [Product boundaries](#product-boundaries).
+Detection and grouping are probabilistic. Treat an issue as a hypothesis backed by evidence, not a certainty, and open the supporting traces before you call it confirmed. See [Product boundaries](#product-boundaries) for what Lemma does not ship.
 
 ## Monitor
 
@@ -46,7 +46,7 @@ See [Monitors](/platform/monitors) for the dashboard workflow.
 
 Lemma evaluates **production usage** from real users. It does not offer offline evaluation. If someone asks about “online eval,” they mean evaluating actual production usage.
 
-Incidents and a standalone metrics product are not current surfaces. Failure alerting still comes from issues: [Slack](/connections/slack) sends priority alerts, and [webhooks](/connections/webhooks) send issue lifecycle events. See [Monitors](/platform/monitors).
+Incidents and a standalone metrics product are not current surfaces. Reporting still comes from issues: [webhooks](/connections/webhooks) send issue lifecycle events, and [Slack](/connections/slack) sends Issue Briefs. See [Monitors](/platform/monitors).
 
 ## Related pages
 

@@ -8,6 +8,13 @@ and literal case-insensitive title `query` when applicable. The omitted status
 selects open and in-review issues; use `status: "all"` when asked for every
 lifecycle state. Do not send a guessed urgency or semantic search filter.
 
+Lemma reviews each agent's issues every few hours and merges the ones that
+describe the same problem, so a later read can return fewer issues than an
+earlier one. `get_issue` on an id Lemma merged away answers `not_found` with a
+`retirement` object: for `status: "merged"`, read the `merged_into` issue
+instead and report that the id changed. Other issue operations answer a plain
+`not_found` for a merged id, so call `get_issue` to find where it went.
+
 `list_issues` returns every matching issue that still has occurrences, rare ones
 included. `get_issue_frequency_cutoff` reports the project's frequency cutoff
 and how many issues sit below it, which explains why the dashboard hides some
@@ -24,10 +31,13 @@ exhaustive semantic set.
 
 ## Assess known issues
 
-Read each known issue with `get_issue`: triage, assessment, fix references,
-occurrence aggregates and `updated_at`. Read its evidence with
-`list_issue_occurrences`, newest first; each row carries its stored citations
-and supporting trace and span ids. Follow `next_request` when the task requires
+Read each known issue with `get_issue`: triage, summary, fix references,
+occurrence aggregates and `updated_at`. The summary is `display_title` and
+`abstract`: `abstract.steps` says what happened in order, and
+`abstract.failure_step` is the 0-based index of the step where things went
+wrong. Both are omitted when the issue has no summary. Read its evidence with
+`list_issue_occurrences`, newest first; each row carries its own summary of
+that run, its stored citations and supporting trace and span ids. Follow `next_request` when the task requires
 older or rare outcomes. `get_issue_series` gives the daily occurrence counts.
 Keep the request order when reporting several issues, and surface per-issue
 failures.
@@ -81,8 +91,8 @@ user's reason with a fabricated explanation. An objective instruction such as
 "dismiss the synthetic tests" already supplies scope and rationale if the
 evidence establishes which records are synthetic.
 
-A request to group problems by one underlying fix does not authorize
-`merge_issues`. A request to investigate does not authorize dismissing based on
+Lemma merges issues that describe the same problem on its own. A request to
+group problems by one underlying fix does not authorize `merge_issues`. A request to investigate does not authorize dismissing based on
 your own judgment. Present a proposed action when authority is missing, but do
 not add another confirmation step to an already authorized action.
 

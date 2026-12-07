@@ -7,9 +7,9 @@ meta:
   audience: "People integrating Lemma issues into another system"
 ---
 
-Project webhooks send a signed HTTP POST request whenever an issue changes state. They are separate from both [Slack](/connections/slack) alerts and [Lemma MCP](/connections/mcp). Open the project’s **Settings → Webhooks** in the [Lemma dashboard](https://platform.uselemma.ai) to configure one.
+Project webhooks send a signed HTTP POST request whenever an issue changes state or merges into another issue. They are separate from both [Slack](/connections/slack) Issue Briefs and [Lemma MCP](/connections/mcp). Open the project’s **Settings → Webhooks** in the [Lemma dashboard](https://platform.uselemma.ai) to configure one.
 
-Lemma doesn’t emit `incident.*` events. Customer alerting follows issues instead. If you find incident-named events in older samples or docs, they’re stale.
+Lemma doesn’t emit `incident.*` events. Events follow issues instead. If you find incident-named events in older samples or docs, they’re stale.
 
 ## Webhook events
 
@@ -19,6 +19,7 @@ Lemma doesn’t emit `incident.*` events. Customer alerting follows issues inste
 | `issue.resolved` | The issue was marked resolved |
 | `issue.dismissed` | The issue was dismissed |
 | `issue.reopened` | A resolved issue reopened from matching evidence. Dismissed issues never reopen this way. |
+| `issue.merged` | The issue was merged into another issue and retired |
 
 ## Set up an endpoint
 
@@ -107,19 +108,66 @@ Every request carries three headers you’ll use to verify and route it:
 
 ## Payload shape
 
-The envelope always includes `event`, `timestamp`, `projectId`, and an `issue` object with the issue’s ID, status, and related fields. Don’t expect an `incident` object; that shape doesn’t exist anymore.
+Every body includes `id`, `event`, `occurred_at`, and an `issue` object. `id` is the same on every retry of one event, so use it to drop duplicates. Don’t expect an `incident` object; that shape doesn’t exist anymore.
 
 ```json
 {
+  "id": "issue.created:12345678-1234-4234-8234-123456789012:2026-12-06T12:00:00.000Z",
   "event": "issue.created",
-  "timestamp": "2026-08-28T12:00:00.000Z",
-  "projectId": "12345678-1234-1234-1234-123456789012",
+  "occurred_at": "2026-12-06T12:00:00.000Z",
   "issue": {
-    "id": "iss_1234567890123",
-    "status": "open"
+    "id": "12345678-1234-4234-8234-123456789012",
+    "name": "Agent reports an order as shipped while it is processing",
+    "agent_name": "support",
+    "locus": null,
+    "fault": null,
+    "param": null,
+    "status": "open",
+    "close_feedback": null,
+    "created_at": "2026-12-06T12:00:00.000Z",
+    "project": {
+      "id": "23456789-2345-4345-8345-234567890123",
+      "name": "Support production"
+    }
   }
 }
 ```
+
+The `issue` object describes the issue the event is about:
+
+- **`name`**: the issue’s title
+- **`locus`, `fault`, `param`**: where it failed, what failed, and the parameter involved, for an issue grouped by fingerprint; otherwise `null`
+- **`close_feedback`**: the `action`, `dismissal_reason`, and `dismissal_detail` of a resolve or dismiss; otherwise `null`
+
+### Merged issues
+
+`issue.merged` adds a `merge` object. Its `issue` is the one that was retired, with `status` set to `dismissed`, and `merge.merged_into` is the ID of the issue that now holds its occurrences. Move anything you keyed on the retired ID to that issue.
+
+This example shows only the fields that differ from the body above. The other fields are present and unchanged.
+
+```json
+{
+  "event": "issue.merged",
+  "merge": {
+    "merged_into": "34567890-3456-4456-8456-345678901234",
+    "merge_kind": "synthesize"
+  },
+  "issue": {
+    "id": "12345678-1234-4234-8234-123456789012",
+    "status": "dismissed"
+  }
+}
+```
+
+`merge_kind` says how the two relate:
+
+- **`duplicate`**: both issues described the same problem
+- **`contain`**: the surviving issue is a broader issue that already covered this one
+- **`synthesize`**: the surviving issue kept its ID and took a new title and summary, written to cover this issue and the others merged into it
+
+### Reopened issues
+
+`issue.reopened` adds a `recurrence` object with `recurred_at` and `linear_ticket`. `linear_ticket` is `null` when the issue has no linked ticket; otherwise it has the ticket’s `identifier`, `url`, and `state`.
 
 ## Delivery and retries
 
@@ -131,7 +179,7 @@ Lemma counts a `2xx` response within 10 seconds as a successful delivery and ret
 - Route on `X-Lemma-Event`
 - Use HTTPS endpoints only
 - Store the signing secret in an environment variable, never in source control
-- Remember this is distinct from Slack alerts and from Linear’s inbound webhooks to Lemma
+- Remember this is distinct from Slack Issue Briefs and from Linear’s inbound webhooks to Lemma
 
 ## Related pages
 
@@ -140,7 +188,7 @@ Lemma counts a `2xx` response within 10 seconds as a successful delivery and ret
     The lifecycle these events report.
   </Card>
   <Card title="Slack" href="/connections/slack">
-    Human-readable issue alerts in Slack instead of HTTP.
+    Issue Briefs in Slack instead of HTTP.
   </Card>
   <Card title="Connect your workflow" href="/connections/overview">
     When to use webhooks versus Slack, Linear, or MCP.

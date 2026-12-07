@@ -9,6 +9,24 @@ meta:
   audience: "People reading the Lemma docs"
 ---
 
+<Update label="December 7, 2026" tags={["Improvements", "Bug fixes", "[Platform]", "[Connections]", "[Guides]"]} rss={{ title: "Issue summaries, merged issues, and the webhook body" }}>
+
+  ## Platform
+
+  - **Issues:** [Issues](/platform/issues) explains the issue summary, how Lemma groups by problem, and [what happens when issues merge](/platform/issues#what-happens-when-issues-merge): links, status, assignee, tags, Linear tickets, and webhooks.
+
+  ## Connections
+
+  - **Webhook body:** [Payload shape](/connections/webhooks#payload-shape) corrects the body to the fields Lemma sends: `id`, `event`, `occurred_at`, and the full `issue` object. It adds the `merge` object on `issue.merged` and the `recurrence` object on `issue.reopened`.
+  - **Linear:** [How ticket status stays in sync](/connections/linear#how-ticket-status-stays-in-sync) says which ticket stays on the surviving issue after a merge.
+  - **Slack:** [Slack](/connections/slack) covers Issue Briefs and no longer describes issue alerts.
+
+  ## Guides
+
+  - **Turning issues into fixes:** [Turning issues into fixes](/guides/turning-issues-into-fixes) uses the summary in triage, and says what to check when an issue you are fixing is merged into another.
+
+</Update>
+
 <Update label="December 6, 2026" tags={["New releases", "[Guides]", "[Reference]"]} rss={{ title: "Check Lemma issues against your code from your coding agent" }}>
 
   ## Guides
