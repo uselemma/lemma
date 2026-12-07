@@ -9,6 +9,29 @@ meta:
   audience: "People using the Lemma dashboard and API"
 ---
 
+<Update label="December 6, 2026" tags={["Improvements", "Bug fixes", "[Issues]", "[Slack]", "[API]"]} rss={{ title: "Issues show priority and severity, and a merged link opens the surviving issue" }}>
+
+  ## Issues
+
+  - **Scores:** The [issues](/platform/issues) list shows **Priority** and **Severity** after **Impact**. On an issue, **Details** shows **Priority**, **Impact**, and **Severity**. **Priority** is `P0` to `P3`, and `P0` is the most urgent. It comes from severity and impact. **Severity** is **High**, **Medium**, or **Low**, from recent occurrences. **Impact** is the percent of recent threads affected. A missing value is a dash. You can’t sort or filter on **Priority** or **Severity**.
+  - **Filtered list:** Open the issue from a release-filtered list and **Priority** and **Severity** are a dash. Open it from a monitor’s issues and **Impact**, **Priority**, and **Severity** are a dash. Open the issue on its own and those rows use the unfiltered scores.
+  - **Issue read:** `GET /issues/{issue_id}` and `get_issue` return `impact_share`, `priority`, and `severity` for that unfiltered list. A write that returns the issue includes the same fields.
+  - **Summary title:** When an issue or occurrence has a summary, the list, the issue page, and the occurrence row use its title, and issue search matches that title. Without a summary, the original title stays.
+  - **Summary steps:** The issue page and an expanded occurrence show the summary’s steps, with the failing step marked. The Markdown download lists those steps under **What happened**.
+  - **Summary fields:** Issue and occurrence reads include `display_title` and `abstract`, including `list_trace_occurrences`, `list_thread_occurrences`, and `list_thread_issue_summaries`. Reads omit both when there is no summary.
+  - **Merged link:** A link to an issue Lemma merged into another opens the surviving issue, which says **The issue this link pointed to was merged into this one.**
+  - **Retired id:** A call that names an issue id Lemma merged away, or removed for retention, returns HTTP 404 `not_found` with `retirement`. `status` `merged` includes `merged_into`, the surviving issue. `status` `aged_out` does not. `merge_issues` merges nothing when an id is missing, and lists every missing id.
+
+  ## Slack
+
+  - **Download:** Downloading a merged issue from Slack says it was merged into another issue and that its occurrences moved there. Open the issue in Lemma to see the one it was merged into. See [Slack](/connections/slack).
+
+  ## API
+
+  - **Insights:** `GET /insights` and `GET /insights/{insight_id}` are no longer available, on REST or as `list_insights` and `get_insight`. `list_issues` and `get_issue` omit `insight` and `assessment`.
+
+</Update>
+
 <Update label="December 2, 2026" tags={["New releases", "[Slack]"]} rss={{ title: "Slack alerts reply with evidence in their thread" }}>
 
   ## Slack
