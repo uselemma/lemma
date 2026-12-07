@@ -29,8 +29,9 @@ The two piles that need a person, "no decision" and "changed after a decision", 
 
 ## The check set
 
-One definition, used by every rule in this file. An in-scope issue is in the check set when any of these holds:
+One definition, used by every rule in this file. The check set has four parts. An in-scope issue belongs to the first part it fits, and to that part only, so each issue is checked once:
 
+- **Named:** the user pasted or pointed to a Lemma message, such as a Slack digest, and it names this issue. It is in the check set wherever it sits against the line.
 - **At the line:** it is at or above Lemma's frequency line.
 - **Rated:** it is below the line and Lemma rates it P2 or higher. Use the `priority` Lemma returns on the issue, as it is. Lemma returns a number: 0 is the most urgent and 3 the least, so 2 is P2. If it returns none, treat the issue as not rated and write `Lemma P-`. Lemma works that number out from how far the issue reaches and how severe its occurrences are, so an issue seen once only gets there when its severity is high. Do not map Lemma's categories to anything, and do not judge severity yourself to decide this: Lemma's number decides it.
 - **New:** it is below the line, Lemma created it since the last brief (`created_at`), and Lemma saw it in that time (`last_seen_at`). "The last brief" is defined in [state.md](state.md). On a first run, use the window for both. An issue Lemma made by regrouping older sightings, with nothing seen since the last brief, is not new. At most three new issues are in the check set: the three Lemma rates highest, the newest first among equals. Count the rest.
@@ -78,7 +79,7 @@ Other cases to handle, each in plain words in the report:
 
 Lemma sorts issues by how often they happen and draws a line: issues at or above the frequency cutoff are the top of the Issues page, and the rest sit under "less common issues". The dashboard counts only the top. A Slack digest from Lemma can also show a new issue below the line and send the reader here, so the brief must have the issue they came for. Start from the same set, so the brief, the digest and the dashboard talk about the same issues. Call `get_issue_frequency_cutoff` for the line: it returns `cutoff.occurrence_count`, and an issue with at least that many occurrences is at or above the line (`below_cutoff_count` is how many are under it). If it gives nothing, treat an issue with one occurrence as below the line and say you did so.
 
-1. **Walk the check set in the order of its three parts: "At the line", then "Rated", then "New".** Finish each part before you start the next. If you run out of room, the unchecked issues of the part you were in, and of any part before it, go under "Not checked yet", and nothing from a later part is reported.
+1. **Walk the check set in the order of its four parts: "Named", then "At the line", then "Rated", then "New".** Finish each part before you start the next. If you run out of room, the unchecked issues of the part you were in, and of any part before it, go under "Not checked yet", and nothing from a later part is reported.
 2. **Check nothing outside the check set.**
 3. **Say so on the finding.** Under its headline write "Below Lemma's line: seen once." (or the count), so the user knows why it will not be in the dashboard's top list.
 4. **Everything else below the line is a count** in "Does not need you": "6 below Lemma's line, not raised". This applies to issues the brief has never shown in full; one it has shown stays in "Needs you" until decided (see "When two rules claim the same issue").
