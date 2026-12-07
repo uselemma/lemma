@@ -619,6 +619,103 @@ describe("Lemma", () => {
     expect(jsonBody(fetchMock.mock.calls[0]).trace.output).toBe("done");
   });
 
+  it("gives each callback trace its own id and root when one options object is reused", async () => {
+    const fetchMock = ingestFetchMock();
+    const lemma = new Lemma({
+      apiKey: "key",
+      projectId: LEMMA_PROJECT_ID,
+      fetch: fetchMock,
+    });
+    const metadata = { channel: "web" };
+    const options = { threadId: "thread-1", metadata };
+    const turns = ["turn 1", "turn 2", "turn 3"];
+
+    const traceIds: string[] = [];
+    for (const turn of turns) {
+      await lemma.trace(options, async (trace) => {
+        traceIds.push(trace.id);
+        trace.input(turn);
+        return `reply to ${turn}`;
+      });
+    }
+
+    const sent = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+    expect(new Set(sent.map((trace) => trace.id)).size).toBe(3);
+    expect(sent.map((trace) => trace.id)).toEqual(traceIds);
+    expect(
+      sent.map((trace) => ({ input: trace.input, output: trace.output })),
+    ).toEqual(
+      turns.map((turn) => ({ input: turn, output: `reply to ${turn}` })),
+    );
+    expect(sent.every((trace) => trace.thread_id === "thread-1")).toBe(true);
+    expect(options).toStrictEqual({ threadId: "thread-1", metadata });
+    expect(options.metadata).toBe(metadata);
+    expect(metadata).toStrictEqual({ channel: "web" });
+  });
+
+  it("gives each trace handle its own id and root when one options object is reused", async () => {
+    const fetchMock = ingestFetchMock();
+    const lemma = new Lemma({
+      apiKey: "key",
+      projectId: LEMMA_PROJECT_ID,
+      fetch: fetchMock,
+    });
+    const options = { threadId: "thread-1" };
+    const turns = ["turn 1", "turn 2", "turn 3"];
+
+    // All three are open at once, as with concurrent requests.
+    const handles = turns.map((turn) => {
+      const handle = lemma.trace(options);
+      handle.input(turn);
+      handle.userId(`user-${turn}`);
+      return handle;
+    });
+    expect(new Set(handles.map((handle) => handle.id)).size).toBe(3);
+    await Promise.all(
+      handles.map((handle, index) => handle.end(`reply to ${turns[index]}`)),
+    );
+
+    const sent = fetchMock.mock.calls.map((call) => jsonBody(call).trace);
+    const byId = new Map(sent.map((trace) => [trace.id, trace]));
+    expect(byId.size).toBe(3);
+    handles.forEach((handle, index) => {
+      expect(byId.get(handle.id)).toMatchObject({
+        name: "trace",
+        input: turns[index],
+        output: `reply to ${turns[index]}`,
+        thread_id: "thread-1",
+        user_id: `user-${turns[index]}`,
+      });
+    });
+    expect(options).toStrictEqual({ threadId: "thread-1" });
+  });
+
+  it("keeps an explicit trace id on a reused options object", async () => {
+    const fetchMock = ingestFetchMock();
+    const lemma = new Lemma({
+      apiKey: "key",
+      projectId: LEMMA_PROJECT_ID,
+      fetch: fetchMock,
+    });
+    const options = { id: "trace-explicit", name: "support-agent" };
+
+    const handle = lemma.trace(options);
+    await handle.end("done");
+    await lemma.trace(options, async (trace) => {
+      expect(trace.id).toBe("trace-explicit");
+      return "done";
+    });
+
+    expect(handle.id).toBe("trace-explicit");
+    expect(
+      fetchMock.mock.calls.map((call) => jsonBody(call).trace.id),
+    ).toEqual(["trace-explicit", "trace-explicit"]);
+    expect(options).toStrictEqual({
+      id: "trace-explicit",
+      name: "support-agent",
+    });
+  });
+
   it("releases ended trace handles from the client registry", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
