@@ -541,6 +541,25 @@ function capSpan(
 }
 
 /**
+ * A trimmed copy of `record` and its report when its
+ * {@link spanMeasuredBytes} is over `maxSpanBytes`; `undefined` otherwise.
+ */
+function capSpanIfOversized(
+  record: Record<string, unknown>,
+  maxSpanBytes: number,
+  root: boolean,
+): { span: Record<string, unknown>; report: CappedSpan } | undefined {
+  const bytes = spanMeasuredBytes(record);
+  if (bytes <= maxSpanBytes) return undefined;
+  const span = jsonCopy(record);
+  const cappedBytes = capSpan(span, bytes, maxSpanBytes);
+  return {
+    span,
+    report: { id: span.id, name: span.name, root, bytes, cappedBytes },
+  };
+}
+
+/**
  * Trim each span whose {@link spanMeasuredBytes} is over `maxSpanBytes`,
  * replacing its largest content fields as {@link applyPayloadCap} does until
  * it fits. An oversized span is swapped for a trimmed copy parsed from its
@@ -559,41 +578,28 @@ export function applySpanCap<T extends Record<string, unknown>>(
   }
   const { spans, ...rootFields } = trace as Record<string, unknown>;
 
-  let root: Record<string, unknown> | undefined;
-  const rootBytes = spanMeasuredBytes(rootFields);
-  if (rootBytes > maxSpanBytes) {
-    root = jsonCopy(rootFields);
-    capped.push({
-      id: root.id,
-      name: root.name,
-      root: true,
-      bytes: rootBytes,
-      cappedBytes: capSpan(root, rootBytes, maxSpanBytes),
-    });
-  }
+  const root = capSpanIfOversized(rootFields, maxSpanBytes, true);
+  if (root) capped.push(root.report);
 
   let nextSpans: unknown[] | undefined;
   if (Array.isArray(spans)) {
     for (let index = 0; index < spans.length; index += 1) {
       const span: unknown = spans[index];
       if (!span || typeof span !== "object" || Array.isArray(span)) continue;
-      const bytes = spanMeasuredBytes(span as Record<string, unknown>);
-      if (bytes <= maxSpanBytes) continue;
-      const copy = jsonCopy(span as Record<string, unknown>);
+      const result = capSpanIfOversized(
+        span as Record<string, unknown>,
+        maxSpanBytes,
+        false,
+      );
+      if (!result) continue;
       nextSpans ??= [...spans];
-      nextSpans[index] = copy;
-      capped.push({
-        id: copy.id,
-        name: copy.name,
-        root: false,
-        bytes,
-        cappedBytes: capSpan(copy, bytes, maxSpanBytes),
-      });
+      nextSpans[index] = result.span;
+      capped.push(result.report);
     }
   }
 
   if (capped.length === 0) return { payload, capped };
-  const nextTrace = { ...(root ?? trace), spans: nextSpans ?? spans };
+  const nextTrace = { ...(root?.span ?? trace), spans: nextSpans ?? spans };
   return { payload: { ...payload, trace: nextTrace } as T, capped };
 }
 
