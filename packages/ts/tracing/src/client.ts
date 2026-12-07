@@ -972,36 +972,44 @@ export class SpanHandle {
   }
 
   /**
-   * Close this span as failed if it is still open. A no-op once ended, so a
-   * completed span is never rewritten. The end is never before the start.
+   * Close this span as failed if it is still open.
    *
    * @internal
    */
   failUnfinished(error: string, endedAt: Date) {
-    if (this.ended) return;
-    const startedMs = timestampMs(this.payload.started_at);
-    const closedAt =
-      startedMs != null && startedMs > endedAt.getTime()
-        ? new Date(startedMs)
-        : endedAt;
-    this.end({ status: "ERROR", error, endedAt: closedAt });
+    this.endUnfinished(endedAt, error);
   }
 
   /**
    * Close this span without an error if it is still open, for a trace sent
    * before its run ended: the stop says nothing about how the call would
-   * have ended. The end is never before the start.
+   * have ended.
    *
    * @internal
    */
   closeUnfinished(endedAt: Date) {
+    this.endUnfinished(endedAt);
+  }
+
+  /**
+   * End this span if it is still open, as failed when `error` is given. A
+   * no-op once ended, so a completed span is never rewritten. The end is
+   * never before the start.
+   *
+   * @internal
+   */
+  private endUnfinished(endedAt: Date, error?: string) {
     if (this.ended) return;
     const startedMs = timestampMs(this.payload.started_at);
     const closedAt =
       startedMs != null && startedMs > endedAt.getTime()
         ? new Date(startedMs)
         : endedAt;
-    this.end({ endedAt: closedAt });
+    this.end(
+      error === undefined
+        ? { endedAt: closedAt }
+        : { status: "ERROR", error, endedAt: closedAt },
+    );
   }
 
   /**

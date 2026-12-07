@@ -61,6 +61,7 @@ describe("published declarations", () => {
         expect(members).toContain("end");
         expect(members).not.toContain("failUnfinished");
         expect(members).not.toContain("closeUnfinished");
+        expect(members).not.toContain("endUnfinished");
       }
     },
   );
