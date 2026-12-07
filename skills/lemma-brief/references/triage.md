@@ -27,15 +27,25 @@ The two piles that need a person, "no decision" and "changed after a decision", 
 - Each one after the third still appears in the list at the top of the brief, and gets one line after the details with its label and its choices by letter ("The top of the brief" in [report.md](report.md)). A finding never drops out of sight because three others ranked above it.
 - A finding that has had only a one-line mention on two runs in a row moves into the first three on the next run, whatever its priority, so it cannot wait forever.
 
+## The check set
+
+One definition, used by every rule in this file. An in-scope issue is in the check set when any of these holds:
+
+- **At the line:** it is at or above Lemma's frequency line.
+- **Rated:** it is below the line and Lemma rates it P2 or higher.
+- **New:** it is below the line, Lemma created it since the last brief (`created_at`), and Lemma saw it in that time (`last_seen_at`). On a first run, use the window for both. An issue Lemma made by regrouping older sightings, with nothing seen since the last brief, is not new. At most three new issues are in the check set: the three Lemma rates highest, the newest first among equals. Count the rest.
+
+Everything else below the line is outside the check set. "What to check" below says how to find the line and why the set is drawn this way.
+
 ## When two rules claim the same issue
 
 Apply these in order. The first that fits decides.
 
 1. **It has a decision.** It is "decided, unchanged" or "changed after a decision", by the table below. Nothing else applies.
 2. **It was shown in full on an earlier run and has no decision.** It stays in "Needs you" until the user decides, whatever else is true of it: below Lemma's line, not seen on the newest release, or quiet for weeks. The line and the bar choose what a run picks up for the first time; they never take away a finding the user has already been asked about.
-3. **It cannot be checked in this run** (a trace, a tool or a release is missing), and it is at or above the line, or it is one of the below-the-line issues "What to check" takes (Lemma rates it P2 or higher, or it is new). It goes in "Needs you" as `[P?]`, with choices, and "Not checked:" says what was missing. "Not checked yet" is only for issues you did not get to.
-4. **It came and went.** Only for an issue never shown in full. Below Lemma's line it is not checked, unless it is one of the new issues "What to check" takes. At or above the line it is checked once, like any top issue, so a real cause is never left unread: if the verdict clears it, it gets one came-and-went line with the verdict in a few words on this run, and from the next run it is only counted in "Does not need you"; if not, it moves to "Needs you". It is counted in "Does not need you" and gets its one line after the details. The two-runs rule in "Which three" does not apply to it.
-5. **It is below the line, Lemma rates it P3, and it is not one of the new issues "What to check" takes,** and was never shown in full. A count: "N below Lemma's line, not raised".
+3. **It cannot be checked in this run** (a trace, a tool or a release is missing), and it is in the check set. It goes in "Needs you" as `[P?]`, with choices, and "Not checked:" says what was missing. "Not checked yet" is only for issues you did not get to.
+4. **It came and went.** Only for an issue never shown in full. Outside the check set it is not checked. Inside the check set it is checked once, like any other issue in it, so a real cause is never left unread: if the verdict clears it, it gets one came-and-went line with the verdict in a few words on this run, and from the next run it is only counted in "Does not need you"; if not, it moves to "Needs you". It is counted in "Does not need you" and gets its one line after the details. The two-runs rule in "Which three" does not apply to it.
+5. **It is outside the check set,** and was never shown in full. A count: "N below Lemma's line, not raised".
 
 For the tie-break by verdict: `Undetermined` ranks first, then `Real if`, then the six what-happened labels in their order, then `Real` with no label, then `Needs a decision`, then `Trace only`, then `Caught`, then `As intended`, then `Misread`.
 
@@ -66,10 +76,10 @@ Other cases to handle, each in plain words in the report:
 
 ## What to check: the top of the Issues page first
 
-Lemma sorts issues by how often they happen and draws a line: issues at or above the frequency cutoff are the top of the Issues page, and the rest sit under "less common issues". The dashboard counts only the top. A Slack digest from Lemma can also show a new issue below the line. Start from the same set, so the brief, the digest and the dashboard talk about the same issues. Call `get_issue_frequency_cutoff` for the line: it returns `cutoff.occurrence_count`, and an issue with at least that many occurrences is at or above the line (`below_cutoff_count` is how many are under it). If it gives nothing, treat an issue with one occurrence as below the line and say you did so.
+Lemma sorts issues by how often they happen and draws a line: issues at or above the frequency cutoff are the top of the Issues page, and the rest sit under "less common issues". The dashboard counts only the top. A Slack digest from Lemma can also show a new issue below the line and send the reader here, so the brief must have the issue they came for. Start from the same set, so the brief, the digest and the dashboard talk about the same issues. Call `get_issue_frequency_cutoff` for the line: it returns `cutoff.occurrence_count`, and an issue with at least that many occurrences is at or above the line (`below_cutoff_count` is how many are under it). If it gives nothing, treat an issue with one occurrence as below the line and say you did so.
 
 1. **Check every in-scope issue at or above the line first.** Do not move on to anything below the line while a top issue is unchecked. If you run out of room, the unchecked top issues go under "Not checked yet", and nothing below the line is reported.
-2. **Take an issue below the line in two cases only: Lemma itself rates it P2 or higher, or the issue is new.** New means both: Lemma created the issue since the last brief (`created_at`), and Lemma saw it in that time (`last_seen_at`). On a first run, use the window for both. An issue Lemma made by regrouping older sightings, with nothing seen since the last brief, is not new. A Slack digest from Lemma can show a new issue whatever its count and send the reader here, so the brief must have the issue they came for. When more than three new issues sit below the line, take the three Lemma rates highest, the newest first among equals, and count the rest. For the first case: Use the `priority` Lemma returns on the issue, as it is. Lemma returns a number: 0 is the most urgent and 3 the least, so 2 is P2. If it returns none, treat the issue as below the bar and write `Lemma P-`. Lemma works that number out from how far the issue reaches and how severe its occurrences are, so an issue seen once only gets there when its severity is high. Do not map Lemma's categories to anything, and do not judge severity yourself to decide this: the bar is Lemma's number.
+2. **Below the line, check only what the check set names** (see "The check set" near the top of this file). For the P2 case: Use the `priority` Lemma returns on the issue, as it is. Lemma returns a number: 0 is the most urgent and 3 the least, so 2 is P2. If it returns none, treat the issue as below the bar and write `Lemma P-`. Lemma works that number out from how far the issue reaches and how severe its occurrences are, so an issue seen once only gets there when its severity is high. Do not map Lemma's categories to anything, and do not judge severity yourself to decide this: the bar is Lemma's number.
 3. **Say so on the finding.** Under its headline write "Below Lemma's line: seen once." (or the count), so the user knows why it will not be in the dashboard's top list.
 4. **Everything else below the line is a count** in "Does not need you": "6 below Lemma's line, not raised". This applies to issues the brief has never shown in full; one it has shown stays in "Needs you" until decided (see "When two rules claim the same issue").
 
