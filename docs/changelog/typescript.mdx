@@ -9,6 +9,14 @@ meta:
   audience: "Engineers using the TypeScript tracing SDK"
 ---
 
+<Update label="7.17.1" description="December 7, 2026" tags={["Bug fixes", "[Tracing]"]} rss={{ title: "Reused trace options no longer merge traces" }}>
+
+  ## Tracing
+
+  - **Reused trace options (behavior change):** Passing one options object to several `lemma.trace()` calls now gives each call its own trace. Before, the first trace wrote its generated `id` into your object, so later traces reused that id and merged into one trace, and handles open at the same time overwrote each other's input. `lemma.trace()` no longer writes to the object you pass. Read the generated ID from `trace.id`, not from your options object. See [The root trace](/tracing/instrumentation/traces#the-root-trace).
+
+</Update>
+
 <Update label="7.17.0" description="December 6, 2026" tags={["New releases", "[Tracing]"]} rss={{ title: "Record a background tool result that arrives in a later run" }}>
 
   ## Tracing
