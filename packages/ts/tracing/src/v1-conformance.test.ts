@@ -28,7 +28,11 @@ import {
 import { langChain } from "./langchain";
 import { LemmaMastraExporter } from "./mastra";
 import { disableDebugMode, enableDebugMode } from "./debug-mode";
-import { normalizeMessages, normalizeMessagesWithReport } from "./messages";
+import {
+  normalizeMessageList,
+  normalizeMessages,
+  normalizeMessagesWithReport,
+} from "./messages";
 import { openAIAgents } from "./openai-agents";
 import { DEDUP_MARKER_KEY, TRUNCATION_MARKER_KEY } from "./payload";
 import { applyTurnJournal, assembleTurn, attachTurn, startTurn } from "./turn";
@@ -817,6 +821,24 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
         droppedItems: 0,
         defaultedRoles: 0,
         madeUpToolCallIds: 0,
+      });
+    });
+
+    it("returns a message list's report only when asked for and only when normalizing changed it", () => {
+      const changed = [{ role: "bot", content: "hi" }, null];
+      const clean = [{ role: "user", content: "hi" }];
+      const messages = normalizeMessages(changed);
+
+      expect(normalizeMessageList("not a list", {}, true)).toBeUndefined();
+      expect(normalizeMessageList(changed, {}, false)).toStrictEqual({
+        messages,
+      });
+      expect(normalizeMessageList(clean, {}, true)).toStrictEqual({
+        messages: normalizeMessages(clean),
+      });
+      expect(normalizeMessageList(changed, {}, true)).toStrictEqual({
+        messages,
+        report: { droppedItems: 1, defaultedRoles: 1, madeUpToolCallIds: 0 },
       });
     });
   });
