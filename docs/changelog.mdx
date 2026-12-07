@@ -9,6 +9,40 @@ meta:
   audience: "People using the Lemma dashboard and API"
 ---
 
+<Update label="December 5, 2026" tags={["New releases", "Improvements", "Bug fixes", "[Issues]", "[Traces]", "[Analytics]", "[Dashboard]", "[Accounts]"]} rss={{ title: "Issue lists include priority, and a sign-in code needs an account" }}>
+
+  ## Issues
+
+  - **Priority:** `list_issues` includes `priority` from 0, most urgent, to 3, and `severity` of `high`, `medium`, or `low`. Both are scored over the last 7 days.
+  - **No recent occurrence:** An issue with no occurrence in those 7 days is priority 3 and has no severity.
+  - **Filters:** A release filter or `monitor_id` leaves `priority` and `severity` null. The list doesn’t sort or filter by them.
+  - **Resolved at:** `resolved_at` is set while the issue is resolved, and null after you reopen it.
+  - **Agent name:** On the [issues](/platform/issues) list, hovering a cut-off agent name shows the full name at once.
+
+  ## Traces
+
+  - **Stored stats:** `get_trace` and `get_trace_thread` can return `input_tokens`, `output_tokens`, `error_count`, `tool_call_count`, `estimated_cost_usd`, and `estimated_cost_basis`. Name them in `fields`. Lemma sets the cost amount only when the basis is `priced`. Counts and cost are null when the trace has no stored stats. A thread row can also name `root_span`.
+  - **Deferred result:** Ingest accepts `deferred_result` on a tool span whose answer arrives in a later trace. The span needs that call’s tool call id and an output or an error, and it has no input. Lemma doesn’t count it as another tool call. See [Deferred tool results](/reference/trace-contract#deferred-tool-results).
+  - **No monitors:** A [trace](/platform/traces) with no monitors no longer shows an empty monitors band under the header, or under the exchange in a thread.
+  - **Arrow keys:** In a thread, ← and → with ⌘, Ctrl, or Alt no longer change the exchange. Arrow keys while a control is focused stay with that control.
+
+  ## Analytics
+
+  - **Tables:** On [Analytics](/platform/analytics), a table with more than five rows scrolls in the card. Expand opens the full table.
+  - **Stats:** A headline stat shows the value and how it changed. Expand opens its chart.
+  - **Tooltips:** A chart tooltip shortens a long series name with an ellipsis.
+  - **Failed runs:** The ROI view’s daily series add `failed_runs` and `finished_runs`. `failed_runs` counts runs whose root span ended in error. `finished_runs` counts runs with a known root status that the caller did not stop. Read them with `get_project_analytics` and `view=roi`.
+
+  ## Dashboard
+
+  - **To-dos:** The to-do card no longer includes **Get the most out of Lemma**, **Review your first issue**, or **Add context about your agent**.
+
+  ## Accounts
+
+  - **Sign-in code:** **Email me a code instead** signs in an existing account. An email with no account still shows the code step, and Lemma sends no email. Create the account with sign-up, Google, GitHub, or SSO.
+
+</Update>
+
 <Update label="December 2, 2026" tags={["New releases", "[Slack]"]} rss={{ title: "Slack alerts reply with evidence in their thread" }}>
 
   ## Slack
