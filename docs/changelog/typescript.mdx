@@ -9,6 +9,19 @@ meta:
   audience: "Engineers using the TypeScript tracing SDK"
 ---
 
+<Update label="7.19.0" description="December 7, 2026" tags={["New releases", "Bug fixes", "[Tracing]", "[Debug]"]} rss={{ title: "Every dropped trace is reported, and droppedTraceCount() counts them" }}>
+
+  ## Tracing
+
+  - **Last minute’s drops reported:** Drops counted in the minute after a `dropped trace` warning were logged only by a later drop, so the last minute’s count was lost: in a 200-turn thread with 50 rate-limited turns, 23 drops were never logged. Now `lemma.flush()` logs the count once that minute has passed, and the SDK logs it when the Node.js process exits, such as `23 more traces dropped since the last warning`. A framework integration’s flush does the same, and its `shutdown()` logs the count at once. See [Delivery and retries](/tracing/instrumentation/traces#delivery-and-retries).
+  - **`lemma.droppedTraceCount()`:** Returns how many traces the client’s automatic delivery has dropped since you created it. Read it after `await lemma.flush()` to check delivery in code. `ingest()` failures, which throw, and traces `beforeSend` drops aren’t counted.
+
+  ## Debug
+
+  - **Drops before debug mode:** The first `dropped trace` line after you turn on debug mode now includes the drops counted before it.
+
+</Update>
+
 <Update label="7.18.1" description="December 7, 2026" tags={["Bug fixes", "[Tracing]", "[Generations]"]} rss={{ title: "A long generation no longer drops the whole trace" }}>
 
   ## Tracing
