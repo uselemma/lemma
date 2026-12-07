@@ -54,11 +54,13 @@ describe("published declarations", () => {
       expect(traceContext).toContain("output");
       expect(traceContext).not.toContain("hasOutput");
       expect(traceContext).not.toContain("markPayloadFinal");
+      expect(traceContext).not.toContain("interrupt");
 
       for (const handle of ["SpanHandle", "NoopSpanHandle"]) {
         const members = classMembers(file, handle);
         expect(members).toContain("end");
         expect(members).not.toContain("failUnfinished");
+        expect(members).not.toContain("closeUnfinished");
       }
     },
   );

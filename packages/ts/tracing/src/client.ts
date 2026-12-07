@@ -22,6 +22,7 @@ import {
   describeSendError,
   failedBeforeSending,
   ingestFailureHints,
+  SHUTDOWN_TIMEOUT_MS,
   STRICT_DELIVERY,
   withIngestTimeout,
 } from "./delivery";
@@ -116,6 +117,14 @@ export type JsonValue =
   | { [key: string]: JsonValue };
 
 export const TRACE_CONTRACT_SCHEMA_VERSION = 1 as const;
+
+/**
+ * Trace metadata key set to `true` on a run that was stopped before it ended:
+ * by its caller, or by `Lemma.shutdown()`. A stopped run keeps its status
+ * unset so it doesn't count as an agent failure. Namespaced so an
+ * application's own `cancelled` metadata is never read as the marker.
+ */
+export const CANCELLED_METADATA_KEY = "lemma.cancelled";
 
 export type BeforeSend = (payload: SdkTracePayload) => SdkTracePayload | null;
 
@@ -979,6 +988,23 @@ export class SpanHandle {
   }
 
   /**
+   * Close this span without an error if it is still open, for a trace sent
+   * before its run ended: the stop says nothing about how the call would
+   * have ended. The end is never before the start.
+   *
+   * @internal
+   */
+  closeUnfinished(endedAt: Date) {
+    if (this.ended) return;
+    const startedMs = timestampMs(this.payload.started_at);
+    const closedAt =
+      startedMs != null && startedMs > endedAt.getTime()
+        ? new Date(startedMs)
+        : endedAt;
+    this.end({ endedAt: closedAt });
+  }
+
+  /**
    * Fill input or output after end() when a child model call finishes later.
    * Input is written only while this span still has none. Output is replaced
    * when the span did not carry its own output and did not fail.
@@ -1213,6 +1239,9 @@ export class NoopSpanHandle {
   /** @internal */
   failUnfinished(_error: string, _endedAt: Date) {}
 
+  /** @internal */
+  closeUnfinished(_endedAt: Date) {}
+
   ensureEndedAt(_endedAt: Date | string) {}
 
   startSpan(): NoopSpanHandle {
@@ -1345,6 +1374,25 @@ export class TraceContext {
 
   fail(error: unknown) {
     this.traceError = failureMessage(error) ?? undefined;
+    this.changed();
+  }
+
+  /**
+   * Close the spans still open and, unless the trace failed, mark it
+   * cancelled, so a run stopped before it ended is sent without counting as
+   * an agent failure.
+   *
+   * @internal
+   */
+  interrupt(endedAt: Date) {
+    for (const handle of this.spanHandles.values()) {
+      handle.closeUnfinished(endedAt);
+    }
+    if (this.traceError !== undefined || this.traceStatus === "ERROR") return;
+    this.options.metadata = {
+      ...asPlainObject(this.options.metadata),
+      [CANCELLED_METADATA_KEY]: true,
+    };
     this.changed();
   }
 
@@ -1985,6 +2033,36 @@ export class Lemma {
    */
   async flush(): Promise<void> {
     await Promise.allSettled(Array.from(this.pending));
+  }
+
+  /**
+   * Stop a long-running process's tracing: end every trace handle still open,
+   * then wait up to `SHUTDOWN_TIMEOUT_MS` until every trace this client has
+   * started sending is delivered or dropped. Never rejects.
+   *
+   * Each open handle is sent at once as a partial trace: its open spans close
+   * without an error and its metadata gets `lemma.cancelled: true`, unless
+   * `fail()` was called on it, which sends it as failed. That includes the
+   * handles of framework integrations given this client. A callback trace
+   * whose callback is still running isn't ended. The client keeps working
+   * afterwards, and calling this again is safe.
+   */
+  async shutdown(): Promise<void> {
+    const endedAt = new Date();
+    for (const handle of this.traces.values()) {
+      if (handle.isEnded) continue;
+      handle.interrupt(endedAt);
+      void handle.end({ endedAt });
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const deadline = new Promise<void>((resolve) => {
+      timer = setTimeout(resolve, SHUTDOWN_TIMEOUT_MS);
+    });
+    try {
+      await Promise.race([this.flush(), deadline]);
+    } finally {
+      clearTimeout(timer);
+    }
   }
 
   private track<T>(promise: Promise<T>): Promise<T> {
