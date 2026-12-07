@@ -7,7 +7,7 @@ meta:
   audience: "Engineers who own an agent that Lemma monitors and have its code checked out"
 ---
 
-Lemma reads [traces](/platform/concepts#trace). It can’t read your code, so an [issue](/platform/concepts#issue) can describe a step that later code corrects, or a trace that leaves out what your app sent. The `lemma-brief` skill runs in your coding agent, inside your repository, and checks each issue against the code that produced it. This page shows how to install it, run it, and read what it reports.
+Lemma reads [traces](/platform/concepts#trace). It can’t read your code, so an [issue](/platform/concepts#issue) can describe a step that later code corrects, or a trace that leaves out what your app sent. The `lemma-brief` skill runs in your coding agent, inside your repository, and checks the issues most likely to need you against the code that produced them. This page shows how to install it, run it, and read what it reports.
 
 <Note>
   You need a coding agent connected to the [Lemma Model Context Protocol (MCP) server](/connections/mcp), and the repository that holds your agent’s code. The skill is version 0.1.1. Read [the limits of version 0.1.1](/reference/brief-output#limits-of-this-version) before you act on a verdict.
@@ -31,16 +31,7 @@ Install once per machine, then run the brief from the repository whenever you wa
   </Step>
 
   <Step title="Ask for the brief">
-    Type `/lemma-brief`, or ask “what needs me?”. If a Lemma message in Slack sent you here, such as a digest, paste it: the brief covers the same period and checks the issues it names first.
-
-    The skill then checks these issues, in this order:
-
-    - **Named**: issues in the Lemma message you pasted
-    - **At the line**: issues at or above Lemma’s frequency line, the top of the Issues page
-    - **Rated**: issues below the line that Lemma rates `P2` or higher
-    - **New**: up to three issues below the line that Lemma created and saw since the last brief
-
-    It counts every other issue below the line without checking it, then prints the brief. It asks once before it runs any of your code, and it runs that code only in a scratch copy with no network, database, or credentials.
+    Type `/lemma-brief`, or ask “what needs me?”. If a Lemma message in Slack sent you here, such as a digest, paste it: the brief covers the same period and checks the issues it names first. [Which issues the brief checks](/reference/brief-output#which-issues-the-brief-checks) lists the rest. The skill asks once before it runs any of your code, and it runs that code only in a scratch copy with no network, database, or credentials.
   </Step>
 
   <Step title="Answer each finding">

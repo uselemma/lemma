@@ -7,7 +7,18 @@ meta:
   audience: "Engineers reading a brief from the lemma-brief skill"
 ---
 
-The `lemma-brief` skill checks each Lemma [issue](/platform/concepts#issue) against your code and prints one finding per cause. This page specifies the parts of a finding, the verdicts, the choices, and the limits of version 0.1.1. For how to install and run the skill, see [Checking issues against your code](/guides/checking-issues-against-your-code).
+The `lemma-brief` skill checks Lemma [issues](/platform/concepts#issue) against your code and prints one finding per cause. This page specifies which issues it checks, the parts of a finding, the verdicts, the choices, and the limits of version 0.1.1. For how to install and run the skill, see [Checking issues against your code](/guides/checking-issues-against-your-code).
+
+## Which issues the brief checks
+
+The skill checks issues in four groups, in this order. Each issue belongs to the first group it fits:
+
+1. **Named**: issues in a Lemma message you pasted, such as a Slack digest
+2. **At the line**: issues at or above Lemma’s frequency line, the top of the Issues page
+3. **Rated**: issues below the line that Lemma rates `P2` or higher
+4. **New**: up to three issues below the line that Lemma created and saw since the last brief
+
+The brief counts every other issue below the line without checking it. An issue the brief showed in full on an earlier run stays in the brief until you decide.
 
 ## Parts of a finding
 
