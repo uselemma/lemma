@@ -9,6 +9,21 @@ meta:
   audience: "People reading the Lemma docs"
 ---
 
+<Update label="December 7, 2026" tags={["Improvements", "Bug fixes", "[Tracing]", "[Reference]"]} rss={{ title: "Name and error length caps in the trace contract" }}>
+
+  ## Tracing
+
+  - **Go payload size:** [Understand delivery](/tracing/instrumentation/go#understand-delivery) says the Go client sends names, IDs, `model`, and `provider` uncapped, and that Lemma cuts a trace or span name longer than 1,024 characters.
+
+  ## Reference
+
+  - **Name and error caps:** [Size caps and serialization](/reference/trace-contract#size-caps-and-serialization) gives the 1,024-character cap on trace and span `name` and the 131,072-character cap on trace and span `error`. Ingest keeps the start of a longer value, appends `…[truncated N chars]`, and stores the trace.
+  - **Oversized spans:** The same section says ingest truncates the largest content fields of a span over 5&nbsp;MiB until it fits, and stores the trace.
+  - **Go string cap:** The same section says the Go SDK’s 65,536-character cap doesn’t apply to names, IDs, `model`, or `provider`.
+  - **Ingest truncation sentinel:** [Payload shaping hooks and sentinels](/reference/trace-contract#payload-shaping-hooks-and-sentinels) lists the `ingest_span_cap` sentinel `kind`, which marks a value ingest truncated to fit a span under its 5&nbsp;MiB cap.
+
+</Update>
+
 <Update label="December 6, 2026" tags={["New releases", "[Guides]", "[Reference]"]} rss={{ title: "Check Lemma issues against your code from your coding agent" }}>
 
   ## Guides

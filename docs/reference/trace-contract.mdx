@@ -167,7 +167,7 @@ Ingest responds with these HTTP status codes:
 - **400 Bad Request**: invalid JSON, missing required fields, or an unknown `schema_version`
 - **401 Unauthorized**: missing or invalid API key
 - **404 Not Found**: unknown `project_id` or an API key without access to that project
-- **413 Payload Too Large**: request body exceeds 32&nbsp;MiB or any single span exceeds 5&nbsp;MiB
+- **413 Payload Too Large**: request body exceeds 32&nbsp;MiB, or a span still exceeds 5&nbsp;MiB after ingest truncates its content fields (see [Size caps and serialization](#size-caps-and-serialization))
 - **415 Unsupported Media Type**: unsupported `Content-Type` or `Content-Encoding`
 - **429 Too Many Requests** and **5xx**: transient failures that you can safely retry with the same span IDs
 
@@ -202,9 +202,11 @@ Ingest and the SDKs enforce these limits. The SDK caps stop one string or binary
 | Limit | Enforced by | Value and behavior |
 | --- | --- | --- |
 | **Request body cap** | Ingest (`POST /traces/ingest`) | 32&nbsp;MiB maximum request body; larger requests return `413` |
-| **Per-span cap** | Ingest (`POST /traces/ingest`) | 5&nbsp;MiB maximum size for any single span as ingest stores it; oversized spans reject the whole trace with `413` |
+| **Per-span cap** | Ingest (`POST /traces/ingest`) | 5&nbsp;MiB maximum size for any single span as ingest stores it; ingest truncates a larger span’s largest content fields until the span fits, and stores the trace; if the span still doesn’t fit after those cuts, ingest rejects the whole trace with `413` |
+| **Name cap** | Ingest (`POST /traces/ingest`) | 1,024 characters (UTF-16 code units) for `trace.name` and each `spans[].name`; ingest keeps the first 1,024 of a longer name, appends `…[truncated N chars]`, and stores the trace |
+| **Error cap** | Ingest (`POST /traces/ingest`) | 131,072 characters (UTF-16 code units) for `trace.error` and each `spans[].error`; ingest keeps the first 131,072 of a longer error, appends `…[truncated N chars]`, and stores the trace |
 | **Per-span budget** | TypeScript SDK | 2&nbsp;MiB per span as sent, counting the root without `spans` and counting `tools`, `invocation_parameters`, `prompt_template_variables`, and `tool_parameters` twice; a larger span has its largest content fields trimmed until it fits |
-| **Leaf string cap** | TypeScript, Python, and Go SDKs | 65,536 characters per string value (UTF-16 code units in TypeScript; Unicode code points in Python and Go), keeping the start and appending `…[truncated N chars]` |
+| **Leaf string cap** | TypeScript, Python, and Go SDKs | 65,536 characters per string value (UTF-16 code units in TypeScript; Unicode code points in Python and Go), keeping the start and appending `…[truncated N chars]`; the Go SDK doesn’t cap names, IDs, `model`, or `provider` |
 | **Binary replacement** | TypeScript, Python, and Go SDKs | Raw binary buffers become `"[binary N bytes]"` instead of serialized bytes or base64 |
 | **Unserializable / cycle replacement** | TypeScript, Python, and Go SDKs | Reference cycles and unserializable values become `"[unserializable: <type>]"` in their own field so the rest of the trace still sends |
 
@@ -230,7 +232,7 @@ The TypeScript SDK replaces binary data, such as an image buffer passed to a mod
 
 The TypeScript SDK caps each string value at 65,536 UTF-16 code units (about 64&nbsp;KB), keeping the start and appending `…[truncated N chars]`.
 
-The Python SDK applies the same 65,536-character cap in Unicode code points and sends `bytes`, `bytearray`, and `memoryview` values as `"[binary N bytes]"`. The Go SDK applies the same 65,536-code-point cap and sends `[]byte` values as `"[binary N bytes]"` when passed directly or nested inside `map[string]any` or `[]any`.
+The Python SDK applies the same 65,536-character cap in Unicode code points and sends `bytes`, `bytearray`, and `memoryview` values as `"[binary N bytes]"`. The Go SDK applies the same 65,536-code-point cap to content values, but not to names, IDs, `model`, or `provider`. It sends `[]byte` values as `"[binary N bytes]"` when passed directly or nested inside `map[string]any` or `[]any`.
 
 #### Values the Python SDK replaces
 
@@ -250,7 +252,7 @@ The SDKs shape each trace before encoding and sending it, in this exact order. A
 
 1. **Input deduplication** (`deduplicateSpanInputs` in TypeScript, `deduplicate_span_inputs` in Python, `DeduplicateSpanInputs` in Go): replaces any child span’s `input` that is byte-identical to its parent span’s `input` with a `DeduplicationSentinel`.
 2. **Redaction and drop hook** (`beforeSend` in TypeScript, `before_send` in Python, `BeforeSend` in Go): receives the canonical `v1` payload before delivery. Return the modified payload to redact or transform fields, or return `null` (`None` in Python, `nil` in Go) to drop the trace without sending it.
-3. **Payload byte cap** (`maxPayloadBytes` in TypeScript, `max_payload_bytes` in Python, `MaxPayloadBytes` in Go): trims the largest non-structural content fields until the serialized UTF-8 payload fits within your byte budget. Arbitrary JSON fields (`input`, `output`, `metadata`, `attributes`, `invocation_parameters`, `tool_parameters`, `prompt_template_variables`) receive a `TruncationSentinel`; schema string-only fields (message `content`, `text`, `tool_calls[].arguments`, document `content`, `prompt_template`, `error`) truncate in place to `…[truncated N chars]` so the payload stays schema-valid. The cap measures the payload as sent, so it can’t keep a span under ingest’s per-span cap, which measures each span as ingest stores it.
+3. **Payload byte cap** (`maxPayloadBytes` in TypeScript, `max_payload_bytes` in Python, `MaxPayloadBytes` in Go): trims the largest non-structural content fields until the serialized UTF-8 payload fits within your byte budget. Arbitrary JSON fields (`input`, `output`, `metadata`, `attributes`, `invocation_parameters`, `tool_parameters`, `prompt_template_variables`) receive a `TruncationSentinel`; schema string-only fields (message `content`, `text`, `tool_calls[].arguments`, document `content`, and `prompt_template`, plus `error` in Python and Go) truncate in place to `…[truncated N chars]` so the payload stays schema-valid. The cap measures the payload as sent, so it can’t keep a span under ingest’s per-span cap, which measures each span as ingest stores it.
 4. **Per-span budget** (TypeScript): trims each span over 2&nbsp;MiB as sent the same way, with `kind: "span_cap"` sentinels. See [Size caps and serialization](#size-caps-and-serialization).
 5. **Gzip compression** (`gzip` in TypeScript and Python, `Gzip` in Go): compresses the final JSON body and sets `Content-Encoding: gzip`.
 
@@ -294,7 +296,7 @@ Payload capping never replaces these structural keys (`STRUCTURAL_PAYLOAD_KEYS` 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `__lemma_truncated__` | `true` | Yes | Marker flag identifying a Lemma truncation sentinel. |
-| `kind` | `string` | Yes | Reason the field was truncated: payload_cap for the payload byte cap, span_cap for the per-span cap. |
+| `kind` | `string` | Yes | Reason the field was truncated: payload_cap for the payload byte cap, span_cap for the TypeScript SDK per-span budget, ingest_span_cap for the ingest per-span cap. |
 | `original_bytes` | `integer` | Yes | UTF-8 byte length of the serialized value before truncation. |
 | `preview` | `string` | No | Optional leading preview excerpt when the original value was a string. |
 | `item_count` | `integer` | No | Optional element count when the original value was an array. |
@@ -330,11 +332,11 @@ The root `trace` object records execution-level identity, input, final output or
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
 | `id` | `string` | No | Stable execution ID (UUID preferred), unique per turn; generated server-side if omitted. |
-| `name` | `string` | Yes | Non-empty agent or workflow name used for grouping and filtering. |
+| `name` | `string` | Yes | Non-empty agent or workflow name used for grouping and filtering. Ingest keeps the first 1,024 characters of a longer name and appends `…[truncated N chars]`. |
 | `input` | `JsonValue` | No | Current user turn or execution entry point. |
 | `output` | `JsonValue` | No | Final answer on success; omit on error. |
 | `status` | `"OK"` \| `"ERROR"` | No | Exact status literal (`"OK"` or `"ERROR"`); omit for unset. Non-empty error forces ERROR at ingest. |
-| `error` | `string` | No | Failure message when the root execution failed. Non-empty error forces ERROR at ingest. |
+| `error` | `string` | No | Failure message when the root execution failed. Non-empty error forces ERROR at ingest. Ingest keeps the first 131,072 characters of a longer error and appends `…[truncated N chars]`. |
 | `thread_id` | `string` | No | Canonical conversation ID grouping multi-turn traces (do not send a session_id alias). |
 | `user_id` | `string` | No | End-user identifier for per-user slicing. |
 | `release` | `string` | No | Deployed app version or commit SHA (trimmed, single-line, at most 200 characters). |
@@ -364,7 +366,7 @@ Every child operation is a named object in `trace.spans[]` with common identity,
 | --- | --- | --- | --- |
 | `id` | `string` | No | Stable span ID, unique within the payload; generated server-side when omitted. |
 | `parent_id` | `string` \| `null` | No | Parent span ID. Omit or pass null to attach under the synthetic root span {traceId}:root. |
-| `name` | `string` | Yes | Non-empty human-readable operation name. |
+| `name` | `string` | Yes | Non-empty human-readable operation name. Ingest keeps the first 1,024 characters of a longer name and appends `…[truncated N chars]`. |
 | `type` | `"generation"` \| `"tool"` \| `"retrieval"` \| `"embedding"` \| `"reranker"` \| `"guardrail"` \| `"span"` | No | Closed 7-kind span discriminator; defaults to `"span"` when omitted. |
 | `input` | `JsonValue` | No | Operation input payload. Optional on generation spans when llm_input_messages is supplied. |
 | `output` | `JsonValue` | No | Operation output payload on success; omit on error. Optional on generation spans when llm_output_messages is supplied. |
@@ -372,7 +374,7 @@ Every child operation is a named object in `trace.spans[]` with common identity,
 | `ended_at` | `string` (RFC 3339) | No | Wall-clock end time in RFC 3339 UTC format. |
 | `duration_ms` | `number` | No | Explicit measured duration in milliseconds; otherwise computed from ended_at - started_at or inferred from remaining parent duration. |
 | `status` | `"OK"` \| `"ERROR"` | No | Exact status literal (`"OK"` or `"ERROR"`); omit for unset. Non-empty error forces ERROR at ingest. |
-| `error` | `string` | No | Failure message when this span failed. Non-empty error forces ERROR at ingest. |
+| `error` | `string` | No | Failure message when this span failed. Non-empty error forces ERROR at ingest. Ingest keeps the first 131,072 characters of a longer error and appends `…[truncated N chars]`. |
 | `input_mime_type` | `string` | No | MIME type of input (for example application/json or text/plain). |
 | `output_mime_type` | `string` | No | MIME type of output (for example application/json or text/plain). |
 | `metadata` | `Record<string, JsonValue>` | No | Customer JSON metadata for this span. Keys named lemma or starting with lemma. are reserved. |

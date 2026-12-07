@@ -458,7 +458,7 @@
         },
         "kind": {
           "$ref": "#/$defs/SingleLineTrimmedString",
-          "description": "Reason the field was truncated: payload_cap for the payload byte cap, span_cap for the per-span cap."
+          "description": "Reason the field was truncated: payload_cap for the payload byte cap, span_cap for the TypeScript SDK per-span budget, ingest_span_cap for the ingest per-span cap."
         },
         "original_bytes": {
           "type": "integer",
@@ -707,7 +707,7 @@
         },
         "name": {
           "$ref": "#/$defs/NonBlankString",
-          "description": "Non-empty human-readable operation name."
+          "description": "Non-empty human-readable operation name. Ingest keeps the first 1,024 characters of a longer name and appends `…[truncated N chars]`."
         },
         "type": {
           "$ref": "#/$defs/SpanType",
@@ -742,7 +742,7 @@
         "error": {
           "type": "string",
           "minLength": 1,
-          "description": "Failure message when this span failed. Non-empty error forces ERROR at ingest."
+          "description": "Failure message when this span failed. Non-empty error forces ERROR at ingest. Ingest keeps the first 131,072 characters of a longer error and appends `…[truncated N chars]`."
         },
         "input_mime_type": {
           "$ref": "#/$defs/SingleLineTrimmedString",
@@ -843,7 +843,7 @@
         },
         "name": {
           "$ref": "#/$defs/NonBlankString",
-          "description": "Non-empty agent or workflow name used for grouping and filtering."
+          "description": "Non-empty agent or workflow name used for grouping and filtering. Ingest keeps the first 1,024 characters of a longer name and appends `…[truncated N chars]`."
         },
         "input": {
           "$ref": "#/$defs/JsonValue",
@@ -860,7 +860,7 @@
         "error": {
           "type": "string",
           "minLength": 1,
-          "description": "Failure message when the root execution failed. Non-empty error forces ERROR at ingest."
+          "description": "Failure message when the root execution failed. Non-empty error forces ERROR at ingest. Ingest keeps the first 131,072 characters of a longer error and appends `…[truncated N chars]`."
         },
         "thread_id": {
           "$ref": "#/$defs/NonBlankString",
