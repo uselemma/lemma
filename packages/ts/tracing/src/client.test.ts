@@ -1238,6 +1238,69 @@ describe("Lemma", () => {
     }
   });
 
+  it("debug mode logs each span moved under the trace root without changing the payload", () => {
+    const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const ctx = new TraceContext({ id: "trace-tree", name: "tree" });
+    const times = {
+      startedAt: "2026-09-03T00:00:01.000Z",
+      endedAt: "2026-09-03T00:00:02.000Z",
+    };
+    ctx.recordSpan({ id: "kept", name: "kept", ...times });
+    ctx.recordSpan({ id: "child", parentId: "kept", name: "child", ...times });
+    ctx.recordSpan({ id: "orphan", parentId: "gone", name: "orphan", ...times });
+    ctx.recordSpan({ id: "self", parentId: "self", name: "self", ...times });
+    ctx.recordSpan({ id: "cyc-a", parentId: "cyc-b", name: "a", ...times });
+    ctx.recordSpan({ id: "cyc-b", parentId: "cyc-a", name: "b", ...times });
+    const build = () =>
+      ctx.toPayload(
+        LEMMA_PROJECT_ID,
+        new Date("2026-09-03T00:00:00.000Z"),
+        new Date("2026-09-03T00:00:03.000Z"),
+      );
+    const moved = () =>
+      spy.mock.calls
+        .filter(
+          ([message]) => message === "[LEMMA:client] span moved under the trace root",
+        )
+        .map(([, data]) => data);
+
+    try {
+      const quiet = build();
+      expect(moved()).toEqual([]);
+
+      enableDebugMode();
+      const debugged = build();
+
+      expect(debugged).toEqual(quiet);
+      expect(moved()).toEqual([
+        {
+          traceId: "trace-tree",
+          spanId: "orphan",
+          name: "orphan",
+          parentId: "gone",
+          reason: "missing",
+        },
+        {
+          traceId: "trace-tree",
+          spanId: "self",
+          name: "self",
+          parentId: "self",
+          reason: "self",
+        },
+        {
+          traceId: "trace-tree",
+          spanId: "cyc-a",
+          name: "a",
+          parentId: "cyc-b",
+          reason: "cycle",
+        },
+      ]);
+    } finally {
+      disableDebugMode();
+      spy.mockRestore();
+    }
+  });
+
   it("debug mode logs live span handles when they start and end", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const spy = vi.spyOn(console, "log").mockImplementation(() => {});

@@ -38,16 +38,28 @@ export type SpanTreeNode = {
   parent_id?: string | null;
 };
 
+/** Why {@link normalizeSpanTree} removed a span's `parent_id`. */
+export type SpanParentRemovedReason = "self" | "missing" | "cycle";
+
 /**
  * Strip dangling, self-referential, and cyclic `parent_id` references and emit
  * spans in parent-before-child topological order, preserving original order
  * whenever spans are already valid. Does not mutate the input span objects.
+ * `onParentRemoved` is called with the copy whose `parent_id` was removed and
+ * the removed value.
  *
  * Mirrors `packages/py/tracing/src/uselemma_tracing/span_tree.py` and
  * `packages/go/tracing/trace.go`; cross-language conformance tests enforce
  * identical behavior.
  */
-export function normalizeSpanTree<T extends SpanTreeNode>(spans: T[]): T[] {
+export function normalizeSpanTree<T extends SpanTreeNode>(
+  spans: T[],
+  onParentRemoved?: (
+    span: T,
+    parentId: string,
+    reason: SpanParentRemovedReason,
+  ) => void,
+): T[] {
   if (spans.length === 0) return spans;
 
   const indexById = new Map<string, number>();
@@ -85,6 +97,11 @@ export function normalizeSpanTree<T extends SpanTreeNode>(spans: T[]): T[] {
     const parentIdx = indexById.get(parentId);
     if (parentId === span.id || parentIdx === undefined) {
       delete span.parent_id;
+      onParentRemoved?.(
+        span,
+        parentId,
+        parentId === span.id ? "self" : "missing",
+      );
       continue;
     }
     parentOf[i] = parentIdx;
@@ -119,7 +136,12 @@ export function normalizeSpanTree<T extends SpanTreeNode>(spans: T[]): T[] {
       for (let k = cycleStart + 1; k < path.length; k += 1) {
         if (path[k]! < breakIdx) breakIdx = path[k]!;
       }
-      delete copies[breakIdx]!.parent_id;
+      const broken = copies[breakIdx]!;
+      const brokenParentId = broken.parent_id;
+      delete broken.parent_id;
+      if (typeof brokenParentId === "string") {
+        onParentRemoved?.(broken, brokenParentId, "cycle");
+      }
       parentOf[breakIdx] = -1;
       inDegree[breakIdx] = 0;
       pushMinHeap(ready, breakIdx);

@@ -213,6 +213,12 @@ If a parent span exists but its children appear as siblings, debug the order of 
 
 The child call should happen before `retrieve.end(...)`. In TypeScript, make it from the parent span handle. In Python, pass the parent handle’s `id` as `parent_id` when starting the child.
 
+A span whose parent ID can’t be used is sent under the trace root. In TypeScript, debug mode logs `span moved under the trace root` for each one, with the span’s ID, the `parentId` it named, and a `reason`:
+
+- `missing`: no span in the trace has that ID
+- `self`: the span names itself as its parent
+- `cycle`: the parent IDs form a loop, so the SDK breaks it at the span recorded first
+
 ### Serverless or streaming handlers
 
 For a streamed response in Python, don't use a callback trace: `trace()` and `async_trace()` send when the callback returns, before a returned generator is read. Use a `TraceHandle` instead, as in [Streaming in Python](/tracing/instrumentation/traces#streaming-in-python).

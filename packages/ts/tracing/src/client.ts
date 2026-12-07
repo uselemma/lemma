@@ -1713,7 +1713,19 @@ export class TraceContext {
       name: nonBlankString(this.options.name) ?? "trace",
       started_at: startedAt.toISOString(),
       ended_at: endedAt.toISOString(),
-      spans: normalizeSpanTree(this.spans),
+      spans: normalizeSpanTree(
+        this.spans,
+        isDebugModeEnabled()
+          ? (span, parentId, reason) =>
+              lemmaDebug("client", "span moved under the trace root", {
+                traceId: this.id,
+                spanId: span.id,
+                name: span.name,
+                parentId,
+                reason,
+              })
+          : undefined,
+      ),
     };
 
     const id = nonBlankString(this.options.id);
