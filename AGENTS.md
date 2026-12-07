@@ -23,7 +23,7 @@ Version fields:
 - `uselemma-tracing` — `packages/py/tracing/pyproject.toml` and `uv.lock`
 - Go module `github.com/uselemma/lemma/packages/go/tracing` — `Version` in `packages/go/tracing/version.go` (the User-Agent version). Nothing publishes it on merge: after the bump is on `main`, a maintainer tags that commit `packages/go/tracing/v<Version>` and pushes the tag
 - Harness plugins (`@uselemma/opencode`, `@uselemma/pi`, `@uselemma/hermes`, `@uselemma/openclaw`, and the private `@uselemma/claude-code-plugin`, `@uselemma/codex-plugin`, `@uselemma/cursor-plugin`, which are not published but send their version in the User-Agent) — `plugins/lemma-<name>/package.json`, and the harness manifest where one exists: `.claude-plugin/plugin.json`, `.codex-plugin/plugin.json`, `.cursor-plugin/plugin.json`, `hermes-plugin/lemma/plugin.yaml` (layout tests fail when it differs)
-- Skills (`lemma-tracing`, `lemma-diagnostics`, `lemma-mcp`, `lemma-analytics`, `lemma-artifacts`, `lemma-setup`) — `skills/<name>/SKILL.md` `metadata.version`
+- Skills (`lemma-tracing`, `lemma-diagnostics`, `lemma-mcp`, `lemma-analytics`, `lemma-artifacts`, `lemma-setup`, `lemma-brief`) — `skills/<name>/SKILL.md` `metadata.version`
 
 A merge that leaves published package versions unchanged does not publish to npm or PyPI. Skill version bumps are for traceability only. Do not land shippable SDK, plugin, or skill changes without a SemVer bump.
 
