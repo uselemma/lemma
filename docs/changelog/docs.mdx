@@ -9,7 +9,7 @@ meta:
   audience: "People reading the Lemma docs"
 ---
 
-<Update label="December 6, 2026" tags={["New releases", "[Guides]", "[Reference]"]} rss={{ title: "Check Lemma issues against your code from your coding agent" }}>
+<Update label="December 6, 2026" tags={["New releases", "Improvements", "[Guides]", "[Reference]", "[Tracing]"]} rss={{ title: "Check issues against your code, and record a tool result from a later run" }}>
 
   ## Guides
 
@@ -18,6 +18,10 @@ meta:
   ## Reference
 
   - **Brief output:** [Brief output](/reference/brief-output) specifies each tag, verdict, and choice in a finding, what each choice writes to Lemma, and the limits of version 0.1.0.
+
+  ## Tracing
+
+  - **Later tool result:** [Record a result that arrives in a later run](/tracing/instrumentation/tool-calls#record-a-result-that-arrives-in-a-later-run) shows how to record a background tool’s call, with its arguments, in the first trace, then record the answer in a later trace with `recordToolResult()` or `record_tool_result()`. [Go](/tracing/instrumentation/go) shows `RecordToolResult`. A result takes no arguments, and Lemma doesn’t count it as a second tool call. [Building high-quality traces](/guides/building-high-quality-traces) points at that case.
 
 </Update>
 
