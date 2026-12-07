@@ -37,6 +37,7 @@ import {
   type DetachedKind,
   detachedCallOptions,
 } from "./detached";
+import { debugGenerationMessages, spanTreeDebugger } from "./span-debug";
 import { normalizeSpanTree } from "./span-tree";
 import {
   type CanonicalDocument,
@@ -47,8 +48,7 @@ import {
   type MessageContent,
   normalizeDocuments,
   normalizeFinishReason,
-  type MessageNormalizationReport,
-  normalizeMessagesWithReport,
+  normalizeMessages,
   normalizeToolDefinitions,
   type ToolDefinition,
 } from "./messages";
@@ -681,45 +681,9 @@ function meetsDeferredResultContract(span: SdkTraceSpanPayload): boolean {
   );
 }
 
-/**
- * The generation message lists that normalizing changed, for the debug line
- * {@link debugMessageReports} writes.
- */
-type GenerationMessageReports = {
-  llmInputMessages?: MessageNormalizationReport;
-  llmOutputMessages?: MessageNormalizationReport;
-};
-
-function changedMessages(report: MessageNormalizationReport): boolean {
-  return (
-    report.droppedItems > 0 ||
-    report.defaultedRoles > 0 ||
-    report.madeUpToolCallIds > 0
-  );
-}
-
-function debugMessageReports(
-  traceId: string,
-  span: SdkTraceSpanPayload,
-  reports: GenerationMessageReports,
-) {
-  if (!reports.llmInputMessages && !reports.llmOutputMessages) return;
-  lemmaDebug("client", "generation messages normalized", {
-    traceId,
-    spanId: span.id,
-    name: span.name,
-    ...reports,
-  });
-}
-
-/**
- * Build a span's wire payload. `messageReports` receives what normalizing a
- * generation's message lists dropped or filled in.
- */
 function normalizeSpan(
   options: SpanOptions,
   fallbackType: SpanType,
-  messageReports?: GenerationMessageReports,
 ): SdkTraceSpanPayload {
   const type: SpanType = options.type ?? fallbackType;
   const startedAt =
@@ -805,36 +769,20 @@ function normalizeSpan(
     const tools = normalizeToolDefinitions(options.tools ?? options.llmTools);
     if (tools !== undefined) span.tools = tools;
 
-    const inputMessages = Array.isArray(options.llmInputMessages)
-      ? normalizeMessagesWithReport(options.llmInputMessages)
+    const llmInputMessages = Array.isArray(options.llmInputMessages)
+      ? normalizeMessages(options.llmInputMessages)
       : undefined;
-    const llmInputMessages = inputMessages?.messages;
     if (llmInputMessages !== undefined) {
       span.llm_input_messages = llmInputMessages;
     }
-    if (
-      messageReports &&
-      inputMessages &&
-      changedMessages(inputMessages.report)
-    ) {
-      messageReports.llmInputMessages = inputMessages.report;
-    }
 
-    const outputMessages = Array.isArray(options.llmOutputMessages)
-      ? normalizeMessagesWithReport(options.llmOutputMessages, {
+    const llmOutputMessages = Array.isArray(options.llmOutputMessages)
+      ? normalizeMessages(options.llmOutputMessages, {
           defaultRole: "assistant",
         })
       : undefined;
-    const llmOutputMessages = outputMessages?.messages;
     if (llmOutputMessages !== undefined) {
       span.llm_output_messages = llmOutputMessages;
-    }
-    if (
-      messageReports &&
-      outputMessages &&
-      changedMessages(outputMessages.report)
-    ) {
-      messageReports.llmOutputMessages = outputMessages.report;
     }
 
     if (usage !== undefined) span.usage = usage;
@@ -1011,44 +959,42 @@ export class SpanHandle {
   end(options: Omit<SpanOptions, "id" | "name" | "type" | "startedAt"> = {}) {
     if (this.ended) return;
     this.ended = true;
-    const messageReports: GenerationMessageReports = {};
-    const next = normalizeSpan(
-      {
-        ...this.options,
-        ...options,
-        id: this.id,
-        startedAt: this.options.startedAt,
-        endedAt: options.endedAt ?? new Date(),
-        // Prefer a resolved response model passed to end() over start-time model,
-        // without letting undefined/blank erase start-time model or letting
-        // deprecated llmModelName override an explicit model.
-        model: firstNonBlank(
-          options.model,
-          this.options.model,
-          options.llmModelName,
-          this.options.llmModelName,
-        ),
-        // Prefer end-time provider when non-blank, otherwise keep start-time provider.
-        provider: firstTrimmed(
-          options.provider,
-          options.llmProvider,
-          options.llmSystem,
-          this.options.provider,
-          this.options.llmProvider,
-          this.options.llmSystem,
-        ),
-        // Keep a start-time toolCallId when end() omits or blanks it; fill in
-        // at end when unset (e.g. OpenAI Agents recovering call_id on span end).
-        toolCallId:
-          normalizeToolCallId(this.options.toolCallId) ??
-          normalizeToolCallId(options.toolCallId),
-      },
-      this.options.type ?? "span",
-      messageReports,
+    const merged: SpanOptions = {
+      ...this.options,
+      ...options,
+      id: this.id,
+      startedAt: this.options.startedAt,
+      endedAt: options.endedAt ?? new Date(),
+      // Prefer a resolved response model passed to end() over start-time model,
+      // without letting undefined/blank erase start-time model or letting
+      // deprecated llmModelName override an explicit model.
+      model: firstNonBlank(
+        options.model,
+        this.options.model,
+        options.llmModelName,
+        this.options.llmModelName,
+      ),
+      // Prefer end-time provider when non-blank, otherwise keep start-time provider.
+      provider: firstTrimmed(
+        options.provider,
+        options.llmProvider,
+        options.llmSystem,
+        this.options.provider,
+        this.options.llmProvider,
+        this.options.llmSystem,
+      ),
+      // Keep a start-time toolCallId when end() omits or blanks it; fill in
+      // at end when unset (e.g. OpenAI Agents recovering call_id on span end).
+      toolCallId:
+        normalizeToolCallId(this.options.toolCallId) ??
+        normalizeToolCallId(options.toolCallId),
+    };
+    replaceSpanPayload(
+      this.payload,
+      normalizeSpan(merged, this.options.type ?? "span"),
     );
-    replaceSpanPayload(this.payload, next);
     this.trace.spanEnded(this.payload);
-    debugMessageReports(this.trace.id, this.payload, messageReports);
+    debugGenerationMessages(this.trace.id, this.payload, merged);
     this.trace.changed();
   }
 
@@ -1552,19 +1498,32 @@ export class TraceContext {
   }
 
   /**
-   * Store a normalized span. Pass `messageReports` only for a span's final
-   * payload: an open span's messages are normalized again when it ends.
+   * Store a normalized span. `finalOptions` are the options a final payload
+   * was normalized from; an open span passes none, since its messages are
+   * normalized again when it ends.
    */
   private pushSpan(
     span: SdkTraceSpanPayload,
     event: string,
-    messageReports?: GenerationMessageReports,
+    finalOptions?: SpanOptions,
   ): SdkTraceSpanPayload {
     this.spans.push(span);
     this.debugSpan(event, span);
-    if (messageReports) debugMessageReports(this.id, span, messageReports);
+    if (finalOptions) debugGenerationMessages(this.id, span, finalOptions);
     this.changed();
     return span;
+  }
+
+  /** Normalize and store a span whose payload is final. */
+  private recordClosedSpan(
+    options: SpanOptions,
+    fallbackType: SpanType,
+  ): SdkTraceSpanPayload {
+    return this.pushSpan(
+      normalizeSpan(options, fallbackType),
+      "span recorded",
+      options,
+    );
   }
 
   spanEnded(span: SdkTraceSpanPayload) {
@@ -1578,12 +1537,7 @@ export class TraceContext {
       return this.startSpan({ name: options });
     }
     const spanId = options.id ?? crypto.randomUUID();
-    const messageReports: GenerationMessageReports = {};
-    const span = this.pushSpan(
-      normalizeSpan({ ...options, id: spanId }, "span", messageReports),
-      "span recorded",
-      messageReports,
-    );
+    const span = this.recordClosedSpan({ ...options, id: spanId }, "span");
     return new SpanHandle(
       this,
       {
@@ -1600,25 +1554,16 @@ export class TraceContext {
   recordGeneration(options: string | GenerationOptions) {
     const generationOptions =
       typeof options === "string" ? { name: options } : options;
-    const messageReports: GenerationMessageReports = {};
-    this.pushSpan(
-      normalizeSpan(
-        { ...generationOptions, type: "generation" },
-        "generation",
-        messageReports,
-      ),
-      "span recorded",
-      messageReports,
+    this.recordClosedSpan(
+      { ...generationOptions, type: "generation" },
+      "generation",
     );
   }
 
   recordTool(options: string | ToolOptions) {
     const toolOptions =
       typeof options === "string" ? { name: options } : options;
-    const span = normalizeSpan({ ...toolOptions, type: "tool" }, "tool");
-    this.spans.push(span);
-    this.debugSpan("span recorded", span);
-    this.changed();
+    this.recordClosedSpan({ ...toolOptions, type: "tool" }, "tool");
   }
 
   /**
@@ -1649,57 +1594,40 @@ export class TraceContext {
       "tool",
     );
     if (meetsDeferredResultContract(span)) span.deferred_result = true;
-    this.spans.push(span);
-    this.debugSpan("span recorded", span);
-    this.changed();
+    this.pushSpan(span, "span recorded");
   }
 
   recordRetrieval(options: string | RetrievalOptions) {
     const retrievalOptions =
       typeof options === "string" ? { name: options } : options;
-    const span = normalizeSpan(
+    this.recordClosedSpan(
       { ...retrievalOptions, type: "retrieval" },
       "retrieval",
     );
-    this.spans.push(span);
-    this.debugSpan("span recorded", span);
-    this.changed();
   }
 
   recordEmbedding(options: string | EmbeddingOptions) {
     const embeddingOptions =
       typeof options === "string" ? { name: options } : options;
-    const span = normalizeSpan(
+    this.recordClosedSpan(
       { ...embeddingOptions, type: "embedding" },
       "embedding",
     );
-    this.spans.push(span);
-    this.debugSpan("span recorded", span);
-    this.changed();
   }
 
   recordReranker(options: string | RerankerOptions) {
     const rerankerOptions =
       typeof options === "string" ? { name: options } : options;
-    const span = normalizeSpan(
-      { ...rerankerOptions, type: "reranker" },
-      "reranker",
-    );
-    this.spans.push(span);
-    this.debugSpan("span recorded", span);
-    this.changed();
+    this.recordClosedSpan({ ...rerankerOptions, type: "reranker" }, "reranker");
   }
 
   recordGuardrail(options: string | GuardrailOptions) {
     const guardrailOptions =
       typeof options === "string" ? { name: options } : options;
-    const span = normalizeSpan(
+    this.recordClosedSpan(
       { ...guardrailOptions, type: "guardrail" },
       "guardrail",
     );
-    this.spans.push(span);
-    this.debugSpan("span recorded", span);
-    this.changed();
   }
 
   startSpan(name: string): SpanHandle;
@@ -1804,19 +1732,7 @@ export class TraceContext {
       name: nonBlankString(this.options.name) ?? "trace",
       started_at: startedAt.toISOString(),
       ended_at: endedAt.toISOString(),
-      spans: normalizeSpanTree(
-        this.spans,
-        isDebugModeEnabled()
-          ? (span, parentId, reason) =>
-              lemmaDebug("client", "span moved under the trace root", {
-                traceId: this.id,
-                spanId: span.id,
-                name: span.name,
-                parentId,
-                reason,
-              })
-          : undefined,
-      ),
+      spans: normalizeSpanTree(this.spans, spanTreeDebugger(this.id)),
     };
 
     const id = nonBlankString(this.options.id);
