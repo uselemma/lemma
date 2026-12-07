@@ -9,6 +9,28 @@ meta:
   audience: "Engineers using the TypeScript tracing SDK"
 ---
 
+<Update label="7.20.0" description="December 7, 2026" tags={["Improvements", "Bug fixes", "[Tracing]", "[Debug]", "[Generations]", "[Vercel AI]"]} rss={{ title: "Detached spans record under parentId, and vercelAI() names traces by functionId" }}>
+
+  ## Tracing
+
+  - **Detached `parentId` (behavior change):** `lemma.startSpan()`, `recordSpan()`, `startGeneration()`, `recordGeneration()`, `startTool()` and `recordTool()` now record a call that sets `parentId` without `parentSpanId` under that parent. Before, the call was skipped with a warning. When both are set, `parentSpanId` still wins. See [Attach by trace ID](/tracing/instrumentation/spans#attach-by-trace-id).
+  - **`traceId` key required (behavior change):** The options of those six methods now require the `traceId` key, typed `string | undefined`. A call that leaves the key out no longer compiles; it recorded nothing before. A value whose `traceId` may be `undefined` still compiles, and the SDK still warns and skips it at runtime.
+
+  ## Debug
+
+  - **Re-rooted spans:** With debug mode on, a `span moved under the trace root` line names each span whose parent was itself, missing from the trace, or part of a cycle. The trace is sent as before. See [Read the logs](/tracing/troubleshooting/debug-mode#read-the-logs).
+  - **Normalized messages:** With debug mode on, a `generation messages normalized` line counts the message items the SDK dropped, the roles it defaulted, and the tool-call IDs it made up for a generation. The messages are sent as before.
+
+  ## Generations
+
+  - **Model aliases:** `llmModelName`, `llmProvider` and `llmSystem` are deprecated. Use `model` and `provider`. A call that sets both keeps `model` and `provider`, as before.
+
+  ## Vercel AI
+
+  - **Trace names (behavior change):** A call’s own `functionId` now names its trace, and `vercelAI({ agentName })` names only calls without one. Before, `agentName` named every trace, so trace names change if you set both to different values. See [What Lemma records](/integrations/vercel-ai#what-lemma-records).
+
+</Update>
+
 <Update label="7.19.0" description="December 7, 2026" tags={["New releases", "Bug fixes", "[Tracing]", "[Debug]"]} rss={{ title: "Every dropped trace is reported, and droppedTraceCount() counts them" }}>
 
   ## Tracing

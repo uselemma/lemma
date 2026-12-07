@@ -130,7 +130,7 @@ const span = lemma.startSpan({
 span.end({ output: { kept: ranked.length } });
 ```
 
-`traceId` is required for detached spans. When the detached span has a parent, use `parentSpanId`; missing IDs warn and no-op.
+`traceId` must be the ID of a trace this client started and hasn’t ended. Otherwise, the call warns and records nothing. To nest the span under another span, pass that span’s ID as `parentSpanId` or `parentId`. When you pass both, `parentSpanId` wins.
 
 ## Nesting spans
 

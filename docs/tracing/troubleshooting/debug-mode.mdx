@@ -161,6 +161,7 @@ Use the first missing log line to narrow the problem.
 | `trace stays open until the returned stream ends`, but no `sending trace` | The callback returned a stream that nobody read to the end or cancelled | Return or read the stream that `lemma.trace()` returned, not the original |
 | `trace changed after its final payload was built; not delivered` | Work was recorded on a trace after its payload was built for the last time, such as from a streaming result the trace doesn’t wait for | Use `vercelAI()`, or a trace handle ended from the stream’s terminal callback |
 | `trace sent`, but the dashboard looks wrong | Delivery worked; the issue is likely trace shape | Compare `spanCount` (`span_count` in Python), tool/generation calls, and the [trace contract](/reference/trace-contract) |
+| `generation messages normalized` (TypeScript) | The SDK dropped or filled in parts of a generation’s `llmInputMessages` or `llmOutputMessages` before sending | Fix the messages you pass: `droppedItems` counts null, undefined, or empty items, `defaultedRoles` counts messages without a `role` the SDK recognizes, and `madeUpToolCallIds` counts tool calls and results without an ID |
 
 ## Debug common issues
 
@@ -187,7 +188,7 @@ Common fixes:
 
 - Put `recordTool()` / `recordGeneration()` or `record_tool()` / `record_generation()` inside the `lemma.trace()` callback.
 - For work under a parent span, record it on the span handle in TypeScript or pass `parent_id` from the parent handle in Python before calling `span.end(...)`.
-- For detached helpers, pass `traceId` and `parentSpanId` where needed.
+- For detached helpers, pass the `traceId` of a trace that hasn’t ended, and the parent span’s ID as `parentSpanId` or `parentId`.
 
 ### Flat or incorrectly nested traces
 
@@ -212,6 +213,12 @@ If a parent span exists but its children appear as siblings, debug the order of 
 </Tabs>
 
 The child call should happen before `retrieve.end(...)`. In TypeScript, make it from the parent span handle. In Python, pass the parent handle’s `id` as `parent_id` when starting the child.
+
+A span whose parent ID can’t be used is sent under the trace root. In TypeScript, debug mode logs `span moved under the trace root` for each one, with the span’s ID, the `parentId` it named, and a `reason`:
+
+- `missing`: no span in the trace has that ID
+- `self`: the span names itself as its parent
+- `cycle`: the parent IDs form a loop, so the SDK breaks it at the span recorded first
 
 ### Serverless or streaming handlers
 

@@ -198,7 +198,7 @@ lemma.recordTool({
 await trace.end();
 ```
 
-Detached handle calls require `traceId`. If a detached span, generation, or tool belongs under a parent span, pass `parentSpanId`; calls that cannot attach safely warn and no-op.
+Each detached call needs the `traceId` of a trace this client started and hasn’t ended. Otherwise, the call warns and records nothing. To nest a detached span, generation, or tool under a span, pass that span’s ID as `parentSpanId` or `parentId`. When you pass both, `parentSpanId` wins.
 
 ## Send a trace you built yourself
 

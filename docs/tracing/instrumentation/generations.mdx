@@ -22,7 +22,7 @@ A **generation** is a single LLM call inside a trace. Record it with `trace.reco
         input: messages,
         output: response.text,
         model: "gpt-4o",
-        llmProvider: "openai",
+        provider: "openai",
         llmInputMessages: messages,
         llmInvocationParameters: { temperature: 0.2 },
         usage: {
@@ -45,7 +45,7 @@ A **generation** is a single LLM call inside a trace. Record it with `trace.reco
             input=messages,
             output=response.text,
             model="gpt-4o",
-            llm_provider="openai",
+            provider="openai",
             llm_input_messages=messages,
             llm_invocation_parameters={"temperature": 0.2},
             input_tokens=getattr(response, "input_tokens", None),
@@ -119,7 +119,7 @@ Use `startGeneration()` / `start_generation()` when you want a handle before the
 | Prompt / input | `input`, `llmInputMessages` | `input.value`, `llm.input_messages.*` |
 | Completion / output | `output` | `output.value` |
 | Model | `model` | `gen_ai.request.model`, `ai.model.id` |
-| Provider | `llmProvider` | `llm.provider`, `gen_ai.system` |
+| Provider | `provider` | `llm.provider`, `gen_ai.system` |
 | Token usage | `usage` / `input_tokens`… (omit when unknown) | `usage.*`, `gen_ai.usage.*`, `llm.token_count.*` |
 | Duration | `durationMs` / `duration_ms` | Generation speed (distinct from root latency) |
 | Contract props | Native props such as `llmInvocationParameters` and `llmPromptTemplate`; raw `attributes` for escape-hatch keys | Flattened OpenInference-style attributes |

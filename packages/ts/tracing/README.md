@@ -378,7 +378,7 @@ await generateText({
 });
 ```
 
-Use `telemetry.functionId` / `experimental_telemetry.functionId` for the agent name, or set it on the integration with `vercelAI({ agentName: "support-agent" })`.
+Use `telemetry.functionId` / `experimental_telemetry.functionId` for the agent name. `vercelAI({ agentName: "support-agent" })` names the traces of calls that don't set `functionId`. A call's own `functionId` wins, as its `threadId` and `userId` do.
 
 Prompts, tool inputs, outputs, model output text, and error messages are always recorded.
 
@@ -522,7 +522,7 @@ lemma.recordTool({
 await trace.end();
 ```
 
-Detached handle calls require `traceId`. If a detached observation has a parent, pass `parentSpanId`; calls that cannot attach safely warn and no-op.
+Each detached call needs the `traceId` of a trace this client started and hasn't ended. Otherwise, the call warns and records nothing. To nest a detached observation under a span, pass that span's ID as `parentSpanId` or `parentId`. When you pass both, `parentSpanId` wins.
 
 ## Passing Trace Context
 
@@ -597,10 +597,11 @@ right URL.
 
 Use native SDK props for OpenInference-style fields:
 
-- LLM: `llmModelName`, `llmProvider`, `llmSystem`,
-  `llmInvocationParameters`, `llmInputMessages`, `llmOutputMessages`,
-  `llmTools`, `usage` (token counts when the provider supplies them — omit
-  when unknown; never invent zeros), and prompt template fields.
+- LLM: `model`, `provider`, `llmInvocationParameters`, `llmInputMessages`,
+  `llmOutputMessages`, `llmTools`, `usage` (token counts when the provider
+  supplies them — omit when unknown; never invent zeros), and prompt template
+  fields. `llmModelName`, `llmProvider`, and `llmSystem` are deprecated
+  aliases of `model` and `provider`, ignored when the same call sets those.
 - provenance: every child span includes `lemma.sdk.language` and
   `lemma.sdk.integration` (`manual` by default; framework integrations override)
 - metadata: each `metadata` key becomes an attribute on its span. `lemma`

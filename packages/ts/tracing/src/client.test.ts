@@ -792,11 +792,16 @@ describe("Lemma", () => {
       fetch: fetchMock as typeof fetch,
     });
 
+    // @ts-expect-error the traceId key is required
     const span = lemma.recordSpan({ name: "orphan" });
+    // @ts-expect-error the traceId key is required
     lemma.recordTool({ name: "orphan tool" });
+    // @ts-expect-error the traceId key is required
     lemma.recordGeneration({ name: "orphan generation" });
+    const unset = lemma.startSpan({ traceId: undefined, name: "unset" });
 
     expect(span.id).toBe("");
+    expect(unset.id).toBe("");
     expect(fetchMock).not.toHaveBeenCalled();
     expect(warn).toHaveBeenCalledWith(
       "@uselemma/tracing: span handle requires traceId; skipping span",
@@ -827,7 +832,7 @@ describe("Lemma", () => {
     );
   });
 
-  it("warns and no-ops detached child observations without parentSpanId", async () => {
+  it("records detached child observations under parentId when parentSpanId is unset", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const lemma = new Lemma({
@@ -837,27 +842,48 @@ describe("Lemma", () => {
     });
 
     const trace = lemma.trace();
+    const parent = lemma.startSpan({ traceId: trace.id, name: "parent" });
     const span = lemma.startSpan({
       traceId: trace.id,
-      parentId: "parent-span",
+      parentId: parent.id,
       name: "child span",
+    });
+    span.end();
+    lemma.recordTool({
+      traceId: trace.id,
+      parentId: parent.id,
+      name: "child tool",
+    });
+    lemma.recordGeneration({
+      traceId: trace.id,
+      parentId: parent.id,
+      parentSpanId: null,
+      name: "child generation",
     });
     lemma.recordTool({
       traceId: trace.id,
-      parentId: "parent-span",
-      name: "child tool",
+      parentId: "other-span",
+      parentSpanId: parent.id,
+      name: "both parents",
     });
+    parent.end();
     await trace.end();
 
     const body = jsonBody(fetchMock.mock.calls.at(-1)!);
-    expect(span.id).toBe("");
-    expect(body.trace.spans).toEqual([]);
-    expect(warn).toHaveBeenCalledWith(
-      "@uselemma/tracing: span has a parent, but parentSpanId was not provided; skipping span",
-    );
-    expect(warn).toHaveBeenCalledWith(
-      "@uselemma/tracing: tool has a parent, but parentSpanId was not provided; skipping tool",
-    );
+    expect(span.id).not.toBe("");
+    expect(
+      body.trace.spans.map((s: { name: string; parent_id?: string | null }) => [
+        s.name,
+        s.parent_id,
+      ]),
+    ).toEqual([
+      ["parent", null],
+      ["child span", parent.id],
+      ["child tool", parent.id],
+      ["child generation", parent.id],
+      ["both parents", parent.id],
+    ]);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it("flushes failed traces and rethrows the original error", async () => {
@@ -1206,6 +1232,152 @@ describe("Lemma", () => {
       expect(logged).not.toContain("secret prompt");
       expect(logged).not.toContain("secret answer");
       expect(logged).not.toContain("secret result");
+    } finally {
+      disableDebugMode();
+      spy.mockRestore();
+    }
+  });
+
+  it("debug mode logs each span moved under the trace root without changing the payload", () => {
+    const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const ctx = new TraceContext({ id: "trace-tree", name: "tree" });
+    const times = {
+      startedAt: "2026-09-03T00:00:01.000Z",
+      endedAt: "2026-09-03T00:00:02.000Z",
+    };
+    ctx.recordSpan({ id: "kept", name: "kept", ...times });
+    ctx.recordSpan({ id: "child", parentId: "kept", name: "child", ...times });
+    ctx.recordSpan({ id: "orphan", parentId: "gone", name: "orphan", ...times });
+    ctx.recordSpan({ id: "self", parentId: "self", name: "self", ...times });
+    ctx.recordSpan({ id: "cyc-a", parentId: "cyc-b", name: "a", ...times });
+    ctx.recordSpan({ id: "cyc-b", parentId: "cyc-a", name: "b", ...times });
+    const build = () =>
+      ctx.toPayload(
+        LEMMA_PROJECT_ID,
+        new Date("2026-09-03T00:00:00.000Z"),
+        new Date("2026-09-03T00:00:03.000Z"),
+      );
+    const moved = () =>
+      spy.mock.calls
+        .filter(
+          ([message]) => message === "[LEMMA:client] span moved under the trace root",
+        )
+        .map(([, data]) => data);
+
+    try {
+      const quiet = build();
+      expect(moved()).toEqual([]);
+
+      enableDebugMode();
+      const debugged = build();
+
+      expect(debugged).toEqual(quiet);
+      expect(moved()).toEqual([
+        {
+          traceId: "trace-tree",
+          spanId: "orphan",
+          name: "orphan",
+          parentId: "gone",
+          reason: "missing",
+        },
+        {
+          traceId: "trace-tree",
+          spanId: "self",
+          name: "self",
+          parentId: "self",
+          reason: "self",
+        },
+        {
+          traceId: "trace-tree",
+          spanId: "cyc-a",
+          name: "a",
+          parentId: "cyc-b",
+          reason: "cycle",
+        },
+      ]);
+    } finally {
+      disableDebugMode();
+      spy.mockRestore();
+    }
+  });
+
+  it("debug mode logs what normalizing a generation's messages dropped or filled in, without changing the payload", () => {
+    const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const times = {
+      startedAt: "2026-09-03T00:00:01.000Z",
+      endedAt: "2026-09-03T00:00:02.000Z",
+    };
+    const record = () => {
+      const ctx = new TraceContext({ id: "trace-messages", name: "messages" });
+      ctx.recordGeneration({
+        id: "gen-recorded",
+        name: "recorded",
+        llmInputMessages: [{ role: "bot", content: "hi" }, null],
+        llmOutputMessages: ["done"],
+        ...times,
+      });
+      ctx.recordGeneration({
+        id: "gen-clean",
+        name: "clean",
+        llmInputMessages: [{ role: "user", content: "hi" }],
+        ...times,
+      });
+      const started = ctx.startGeneration({
+        id: "gen-started",
+        name: "started",
+        llmInputMessages: [{ role: "tool", content: "42" }],
+        startedAt: times.startedAt,
+      });
+      started.end({ endedAt: times.endedAt });
+      return ctx.toPayload(
+        LEMMA_PROJECT_ID,
+        new Date("2026-09-03T00:00:00.000Z"),
+        new Date("2026-09-03T00:00:03.000Z"),
+      );
+    };
+    const normalized = () =>
+      spy.mock.calls
+        .filter(
+          ([message]) =>
+            message === "[LEMMA:client] generation messages normalized",
+        )
+        .map(([, data]) => data);
+
+    try {
+      const quiet = record();
+      expect(normalized()).toEqual([]);
+
+      enableDebugMode();
+      const debugged = record();
+
+      expect(debugged).toEqual(quiet);
+      expect(normalized()).toEqual([
+        {
+          traceId: "trace-messages",
+          spanId: "gen-recorded",
+          name: "recorded",
+          llmInputMessages: {
+            droppedItems: 1,
+            defaultedRoles: 1,
+            madeUpToolCallIds: 0,
+          },
+          llmOutputMessages: {
+            droppedItems: 0,
+            defaultedRoles: 1,
+            madeUpToolCallIds: 0,
+          },
+        },
+        {
+          traceId: "trace-messages",
+          spanId: "gen-started",
+          name: "started",
+          llmInputMessages: {
+            droppedItems: 0,
+            defaultedRoles: 0,
+            madeUpToolCallIds: 1,
+          },
+        },
+      ]);
     } finally {
       disableDebugMode();
       spy.mockRestore();
