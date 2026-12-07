@@ -161,6 +161,7 @@ Use the first missing log line to narrow the problem.
 | `trace stays open until the returned stream ends`, but no `sending trace` | The callback returned a stream that nobody read to the end or cancelled | Return or read the stream that `lemma.trace()` returned, not the original |
 | `trace changed after its final payload was built; not delivered` | Work was recorded on a trace after its payload was built for the last time, such as from a streaming result the trace doesn’t wait for | Use `vercelAI()`, or a trace handle ended from the stream’s terminal callback |
 | `trace sent`, but the dashboard looks wrong | Delivery worked; the issue is likely trace shape | Compare `spanCount` (`span_count` in Python), tool/generation calls, and the [trace contract](/reference/trace-contract) |
+| `generation messages normalized` (TypeScript) | The SDK dropped or filled in parts of a generation’s `llmInputMessages` or `llmOutputMessages` before sending | Fix the messages you pass: `droppedItems` counts null, undefined, or empty items, `defaultedRoles` counts messages without a `role` the SDK recognizes, and `madeUpToolCallIds` counts tool calls and results without an ID |
 
 ## Debug common issues
 

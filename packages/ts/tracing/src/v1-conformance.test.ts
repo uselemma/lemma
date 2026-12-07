@@ -28,7 +28,7 @@ import {
 import { langChain } from "./langchain";
 import { LemmaMastraExporter } from "./mastra";
 import { disableDebugMode, enableDebugMode } from "./debug-mode";
-import { normalizeMessages } from "./messages";
+import { normalizeMessages, normalizeMessagesWithReport } from "./messages";
 import { openAIAgents } from "./openai-agents";
 import { DEDUP_MARKER_KEY, TRUNCATION_MARKER_KEY } from "./payload";
 import { applyTurnJournal, assembleTurn, attachTurn, startTurn } from "./turn";
@@ -773,6 +773,50 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
         name: "charge_card",
         content: "Card declined",
         is_error: true,
+      });
+    });
+
+    it("reports the items it dropped, the roles it defaulted, and the tool-call IDs it made up", () => {
+      const { messages, report } = normalizeMessagesWithReport([
+        { role: "bot", content: "hi" },
+        null,
+        "plain text",
+        { role: "tool", content: "42" },
+        { role: "assistant", tool_calls: [{ name: "lookup", arguments: "{}" }] },
+        { choices: [{ finish_reason: "stop" }] },
+        { type: "reasoning", summary: [] },
+        { output: [{ output: [{ output: [{ output: [{ output: ["deep"] }] }] }] }] },
+      ]);
+
+      expect(messages.map((message) => message.role)).toEqual([
+        "user",
+        "user",
+        "tool",
+        "assistant",
+      ]);
+      expect(report).toEqual({
+        droppedItems: 4,
+        defaultedRoles: 2,
+        madeUpToolCallIds: 2,
+      });
+    });
+
+    it("reports nothing for messages that already carry roles and tool-call IDs", () => {
+      const { report } = normalizeMessagesWithReport([
+        { role: "system", content: "Be brief." },
+        { role: "user", content: "Where is my order?" },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: "call_a", name: "lookup", arguments: "{}" }],
+        },
+        { role: "tool", tool_call_id: "call_a", name: "lookup", content: "{}" },
+      ]);
+
+      expect(report).toEqual({
+        droppedItems: 0,
+        defaultedRoles: 0,
+        madeUpToolCallIds: 0,
       });
     });
   });

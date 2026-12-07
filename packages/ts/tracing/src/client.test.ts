@@ -1301,6 +1301,89 @@ describe("Lemma", () => {
     }
   });
 
+  it("debug mode logs what normalizing a generation's messages dropped or filled in, without changing the payload", () => {
+    const spy = vi.spyOn(console, "log").mockImplementation(() => {});
+    const times = {
+      startedAt: "2026-09-03T00:00:01.000Z",
+      endedAt: "2026-09-03T00:00:02.000Z",
+    };
+    const record = () => {
+      const ctx = new TraceContext({ id: "trace-messages", name: "messages" });
+      ctx.recordGeneration({
+        id: "gen-recorded",
+        name: "recorded",
+        llmInputMessages: [{ role: "bot", content: "hi" }, null],
+        llmOutputMessages: ["done"],
+        ...times,
+      });
+      ctx.recordGeneration({
+        id: "gen-clean",
+        name: "clean",
+        llmInputMessages: [{ role: "user", content: "hi" }],
+        ...times,
+      });
+      const started = ctx.startGeneration({
+        id: "gen-started",
+        name: "started",
+        llmInputMessages: [{ role: "tool", content: "42" }],
+        startedAt: times.startedAt,
+      });
+      started.end({ endedAt: times.endedAt });
+      return ctx.toPayload(
+        LEMMA_PROJECT_ID,
+        new Date("2026-09-03T00:00:00.000Z"),
+        new Date("2026-09-03T00:00:03.000Z"),
+      );
+    };
+    const normalized = () =>
+      spy.mock.calls
+        .filter(
+          ([message]) =>
+            message === "[LEMMA:client] generation messages normalized",
+        )
+        .map(([, data]) => data);
+
+    try {
+      const quiet = record();
+      expect(normalized()).toEqual([]);
+
+      enableDebugMode();
+      const debugged = record();
+
+      expect(debugged).toEqual(quiet);
+      expect(normalized()).toEqual([
+        {
+          traceId: "trace-messages",
+          spanId: "gen-recorded",
+          name: "recorded",
+          llmInputMessages: {
+            droppedItems: 1,
+            defaultedRoles: 1,
+            madeUpToolCallIds: 0,
+          },
+          llmOutputMessages: {
+            droppedItems: 0,
+            defaultedRoles: 1,
+            madeUpToolCallIds: 0,
+          },
+        },
+        {
+          traceId: "trace-messages",
+          spanId: "gen-started",
+          name: "started",
+          llmInputMessages: {
+            droppedItems: 0,
+            defaultedRoles: 0,
+            madeUpToolCallIds: 1,
+          },
+        },
+      ]);
+    } finally {
+      disableDebugMode();
+      spy.mockRestore();
+    }
+  });
+
   it("debug mode logs live span handles when they start and end", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const spy = vi.spyOn(console, "log").mockImplementation(() => {});
