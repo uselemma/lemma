@@ -447,18 +447,18 @@
     },
     "TruncationSentinel": {
       "type": "object",
-      "description": "Sentinel object emitted when max_payload_bytes replaces an oversized content field.",
+      "description": "Sentinel object emitted when the payload byte cap (max_payload_bytes) or the per-span cap replaces an oversized content field.",
       "additionalProperties": false,
       "required": ["__lemma_truncated__", "kind", "original_bytes"],
       "properties": {
         "__lemma_truncated__": {
           "type": "boolean",
           "const": true,
-          "description": "Marker flag identifying a Lemma payload-cap truncation sentinel."
+          "description": "Marker flag identifying a Lemma truncation sentinel."
         },
         "kind": {
           "$ref": "#/$defs/SingleLineTrimmedString",
-          "description": "Reason the field was truncated (for example payload_cap)."
+          "description": "Reason the field was truncated: payload_cap for the payload byte cap, span_cap for the per-span cap."
         },
         "original_bytes": {
           "type": "integer",

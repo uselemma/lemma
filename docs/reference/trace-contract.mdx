@@ -197,15 +197,18 @@ When the tracing SDKs build a payload, they omit root `status` on success and se
 
 ### Size caps and serialization
 
-Ingest and all three SDKs enforce uniform limits so one oversized field or binary buffer can’t fail a whole trace unexpectedly.
+Ingest and the SDKs enforce these limits. The SDK caps stop one string or binary buffer from filling a span, but a span with many long values, such as a long message history, can still exceed ingest’s per-span cap.
 
 | Limit | Enforced by | Value and behavior |
 | --- | --- | --- |
 | **Request body cap** | Ingest (`POST /traces/ingest`) | 32&nbsp;MiB maximum request body; larger requests return `413` |
-| **Per-span cap** | Ingest (`POST /traces/ingest`) | 5&nbsp;MiB maximum size for any single span; oversized spans reject the whole trace with `413` |
+| **Per-span cap** | Ingest (`POST /traces/ingest`) | 5&nbsp;MiB maximum size for any single span as ingest stores it; oversized spans reject the whole trace with `413` |
+| **Per-span budget** | TypeScript SDK | 2&nbsp;MiB per span as sent, counting the root without `spans` and counting `tools`, `invocation_parameters`, `prompt_template_variables`, and `tool_parameters` twice; a larger span has its largest content fields trimmed until it fits |
 | **Leaf string cap** | TypeScript, Python, and Go SDKs | 65,536 characters per string value (UTF-16 code units in TypeScript; Unicode code points in Python and Go), keeping the start and appending `…[truncated N chars]` |
 | **Binary replacement** | TypeScript, Python, and Go SDKs | Raw binary buffers become `"[binary N bytes]"` instead of serialized bytes or base64 |
 | **Unserializable / cycle replacement** | TypeScript, Python, and Go SDKs | Reference cycles and unserializable values become `"[unserializable: <type>]"` in their own field so the rest of the trace still sends |
+
+Ingest measures each span as it stores it, not as you send it. It stores a generation’s messages twice when the span has no `input` or `output`, and a tool’s or the root’s `input` and `output` twice, so a stored span can be twice its size as sent. The TypeScript SDK’s 2&nbsp;MiB budget keeps each stored span under 5&nbsp;MiB: trimmed JSON fields get a `TruncationSentinel` with `kind: "span_cap"`, and trimmed strings end with `…[truncated N chars]`.
 
 A long string that held JSON text, such as a serialized attribute, is no longer valid JSON once truncated.
 
@@ -243,12 +246,13 @@ It sends a pydantic model, a dataclass, or a LangChain document as its fields, a
 
 ### Payload shaping hooks and sentinels
 
-All three SDKs run the same optional client-side shaping pipeline before encoding and sending a trace, in this exact order:
+The SDKs shape each trace before encoding and sending it, in this exact order. All three SDKs run steps 1, 2, 3, and 5 when you enable them; the TypeScript SDK always runs step 4:
 
 1. **Input deduplication** (`deduplicateSpanInputs` in TypeScript, `deduplicate_span_inputs` in Python, `DeduplicateSpanInputs` in Go): replaces any child span’s `input` that is byte-identical to its parent span’s `input` with a `DeduplicationSentinel`.
 2. **Redaction and drop hook** (`beforeSend` in TypeScript, `before_send` in Python, `BeforeSend` in Go): receives the canonical `v1` payload before delivery. Return the modified payload to redact or transform fields, or return `null` (`None` in Python, `nil` in Go) to drop the trace without sending it.
-3. **Payload byte cap** (`maxPayloadBytes` in TypeScript, `max_payload_bytes` in Python, `MaxPayloadBytes` in Go): trims the largest non-structural content fields until the serialized UTF-8 payload fits within your byte budget. Arbitrary JSON fields (`input`, `output`, `metadata`, `attributes`, `invocation_parameters`, `tool_parameters`) receive a `TruncationSentinel`; schema string-only fields (message `content`, `text`, `tool_calls[].arguments`, document `content`, `prompt_template`, `error`) truncate in place to `…[truncated N chars]` so the payload stays schema-valid.
-4. **Gzip compression** (`gzip` in TypeScript and Python, `Gzip` in Go): compresses the final JSON body and sets `Content-Encoding: gzip`.
+3. **Payload byte cap** (`maxPayloadBytes` in TypeScript, `max_payload_bytes` in Python, `MaxPayloadBytes` in Go): trims the largest non-structural content fields until the serialized UTF-8 payload fits within your byte budget. Arbitrary JSON fields (`input`, `output`, `metadata`, `attributes`, `invocation_parameters`, `tool_parameters`, `prompt_template_variables`) receive a `TruncationSentinel`; schema string-only fields (message `content`, `text`, `tool_calls[].arguments`, document `content`, `prompt_template`, `error`) truncate in place to `…[truncated N chars]` so the payload stays schema-valid. The cap measures the payload as sent, so it can’t keep a span under ingest’s per-span cap, which measures each span as ingest stores it.
+4. **Per-span budget** (TypeScript): trims each span over 2&nbsp;MiB as sent the same way, with `kind: "span_cap"` sentinels. See [Size caps and serialization](#size-caps-and-serialization).
+5. **Gzip compression** (`gzip` in TypeScript and Python, `Gzip` in Go): compresses the final JSON body and sets `Content-Encoding: gzip`.
 
 {/* BEGIN GENERATED: v1-structural-keys */}
 
@@ -289,8 +293,8 @@ Payload capping never replaces these structural keys (`STRUCTURAL_PAYLOAD_KEYS` 
 
 | Field | Type | Required | Description |
 | --- | --- | --- | --- |
-| `__lemma_truncated__` | `true` | Yes | Marker flag identifying a Lemma payload-cap truncation sentinel. |
-| `kind` | `string` | Yes | Reason the field was truncated (for example payload_cap). |
+| `__lemma_truncated__` | `true` | Yes | Marker flag identifying a Lemma truncation sentinel. |
+| `kind` | `string` | Yes | Reason the field was truncated: payload_cap for the payload byte cap, span_cap for the per-span cap. |
 | `original_bytes` | `integer` | Yes | UTF-8 byte length of the serialized value before truncation. |
 | `preview` | `string` | No | Optional leading preview excerpt when the original value was a string. |
 | `item_count` | `integer` | No | Optional element count when the original value was an array. |

@@ -8,7 +8,17 @@
  * value serializes as `JSON.stringify` writes it.
  */
 export function stringifyTraceJson(value: unknown): string | undefined {
-  return JSON.stringify(toJsonSafe(value, "", []));
+  return JSON.stringify(toJsonSafe(value, "", [], true));
+}
+
+/**
+ * The plain JSON data {@link stringifyTraceJson} writes for `value`, before
+ * strings are cut short: a copy built from it and serialized later is cut
+ * short once, so its `…[truncated N chars]` counts the original length.
+ * @internal
+ */
+export function traceJsonData(value: unknown): unknown {
+  return toJsonSafe(value, "", [], false);
 }
 
 /**
@@ -61,10 +71,15 @@ function binaryByteLength(value: unknown): number | undefined {
  * `value` as plain JSON data, with each rejected value replaced, so the
  * final `JSON.stringify` runs no user code.
  */
-function toJsonSafe(value: unknown, key: string, ancestors: object[]): unknown {
+function toJsonSafe(
+  value: unknown,
+  key: string,
+  ancestors: object[],
+  capStrings: boolean,
+): unknown {
   let json: unknown;
   try {
-    json = toJsonValue(value, key);
+    json = toJsonValue(value, key, capStrings);
   } catch {
     return unserializable(value);
   }
@@ -74,7 +89,7 @@ function toJsonSafe(value: unknown, key: string, ancestors: object[]): unknown {
   if (ancestors.includes(json)) return unserializable(json);
   ancestors.push(json);
   try {
-    return childrenToJsonSafe(json, ancestors);
+    return childrenToJsonSafe(json, ancestors, capStrings);
   } catch {
     return unserializable(json);
   } finally {
@@ -88,16 +103,22 @@ function toJsonSafe(value: unknown, key: string, ancestors: object[]): unknown {
  * {@link compactLeaf}. Binary data is also checked before `toJSON`: Buffer's
  * toJSON would expand every byte into a number array.
  */
-function toJsonValue(value: unknown, key: string): unknown {
+function toJsonValue(
+  value: unknown,
+  key: string,
+  capStrings: boolean,
+): unknown {
   if (
     value === null ||
     (typeof value !== "object" &&
       typeof value !== "function" &&
       typeof value !== "bigint")
   ) {
-    return compactLeaf(value);
+    return compactLeaf(value, capStrings);
   }
-  if (binaryByteLength(value) !== undefined) return compactLeaf(value);
+  if (binaryByteLength(value) !== undefined) {
+    return compactLeaf(value, capStrings);
+  }
   const toJSON = (value as { toJSON?: unknown }).toJSON;
   const json = typeof toJSON === "function" ? toJSON.call(value, key) : value;
   const unboxed =
@@ -107,21 +128,30 @@ function toJsonValue(value: unknown, key: string): unknown {
     json instanceof BigInt
       ? json.valueOf()
       : json;
-  return compactLeaf(unboxed);
+  return compactLeaf(unboxed, capStrings);
 }
 
-/** A capped string, or binary data as its size; any other value unchanged. */
-function compactLeaf(value: unknown): unknown {
-  if (typeof value === "string") return capString(value);
+/**
+ * A string, capped when `capStrings` is set, or binary data as its size; any
+ * other value unchanged.
+ */
+function compactLeaf(value: unknown, capStrings: boolean): unknown {
+  if (typeof value === "string") {
+    return capStrings ? capString(value) : value;
+  }
   const bytes = binaryByteLength(value);
   return bytes === undefined ? value : `[binary ${bytes} bytes]`;
 }
 
-function childrenToJsonSafe(json: object, ancestors: object[]): unknown {
+function childrenToJsonSafe(
+  json: object,
+  ancestors: object[],
+  capStrings: boolean,
+): unknown {
   if (Array.isArray(json)) {
     const items: unknown[] = [];
     for (let index = 0; index < json.length; index += 1) {
-      items.push(toJsonSafe(json[index], String(index), ancestors));
+      items.push(toJsonSafe(json[index], String(index), ancestors, capStrings));
     }
     return items;
   }
@@ -132,6 +162,7 @@ function childrenToJsonSafe(json: object, ancestors: object[]): unknown {
       (json as Record<string, unknown>)[name],
       name,
       ancestors,
+      capStrings,
     );
   }
   return result;

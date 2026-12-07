@@ -9,7 +9,14 @@ import {
   assertValidV1TracePayload,
   checkBehavioralInvariants,
 } from "../../../../test-support/trace-contract-validator";
-import { ingestFetchMock, jsonBody, LEMMA_PROJECT_ID } from "../test-helpers";
+import {
+  INGEST_SPAN_LIMIT_BYTES,
+  ingestedSpanBytes,
+  ingestFetchMock,
+  jsonBody,
+  LEMMA_PROJECT_ID,
+  spanLimitIngestFetchMock,
+} from "../test-helpers";
 import { Lemma, TraceContext } from "./client";
 import {
   codingAgentTurnTrace,
@@ -20,6 +27,7 @@ import {
 } from "./coding-agent";
 import { langChain } from "./langchain";
 import { LemmaMastraExporter } from "./mastra";
+import { disableDebugMode, enableDebugMode } from "./debug-mode";
 import { normalizeMessages } from "./messages";
 import { openAIAgents } from "./openai-agents";
 import { DEDUP_MARKER_KEY, TRUNCATION_MARKER_KEY } from "./payload";
@@ -421,6 +429,91 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
       expect(payload.schema_version).toBe(1);
       expect(payload.trace.spans[0].tool_call_id).toBe("call_big");
       expect(JSON.stringify(payload)).toContain(TRUNCATION_MARKER_KEY);
+    });
+
+    it.each([
+      ["the default client", {}],
+      ["maxPayloadBytes: 4 MiB", { maxPayloadBytes: 4 * 1024 * 1024 }],
+    ])(
+      "delivers a long-context generation that ingest stores past its 5 MiB span limit (%s)",
+      async (_label, options) => {
+        const fetchMock = spanLimitIngestFetchMock();
+        const lemma = new Lemma({
+          apiKey: "key",
+          projectId: LEMMA_PROJECT_ID,
+          fetch: fetchMock as typeof fetch,
+          ...options,
+        });
+        // Each message is under the string cap; together they are 2.5 MiB,
+        // which ingest stores twice for a generation without `input`.
+        const history = Array.from({ length: 44 }, (_, index) => ({
+          role: index % 2 ? "assistant" : "user",
+          content: `${index}:`.padEnd(60_000, "x"),
+        }));
+        const context = new TraceContext({
+          id: "trace-long-context",
+          name: "long-context-agent",
+          input: "summarize",
+        });
+        context.recordGeneration({
+          name: "long-context-generation",
+          model: "test-model",
+          llmInputMessages: history,
+          llmOutputMessages: [{ role: "assistant", content: "summary" }],
+        });
+
+        await lemma.ingest(context, { startedAt: new Date() });
+
+        const payload = ingestBody(fetchMock);
+        assertValidV1TracePayload(payload, "long-context generation");
+        const generation = payload.trace.spans.find(
+          (span: { type?: string }) => span.type === "generation",
+        );
+        expect(generation.name).toBe("long-context-generation");
+        expect(
+          ingestedSpanBytes(generation, "generation"),
+        ).toBeLessThanOrEqual(INGEST_SPAN_LIMIT_BYTES);
+        // Equal-size messages trim in order, so the latest stay whole.
+        const messages = generation.llm_input_messages;
+        expect(messages).toHaveLength(44);
+        expect(messages[0].content).toMatch(/…\[truncated \d+ chars\]$/);
+        expect(messages[43]).toEqual(history[43]);
+      },
+    );
+
+    it("logs trimmed spans only in debug mode, without a warning", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      const fetchMock = spanLimitIngestFetchMock();
+      const lemma = new Lemma({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+      const output = Array.from({ length: 40 }, () => "y".repeat(60_000));
+
+      enableDebugMode();
+      try {
+        await lemma.trace({ id: "trace-big-tool", name: "agent" }, (trace) => {
+          trace.recordTool({ name: "read_files", input: {}, output });
+          return "done";
+        });
+      } finally {
+        disableDebugMode();
+      }
+
+      expect(await fetchMock.mock.results[0]!.value).toHaveProperty(
+        "status",
+        201,
+      );
+      expect(warn).not.toHaveBeenCalled();
+      const trimmed = log.mock.calls.find((call) =>
+        String(call[0]).includes("trimmed spans over the span size budget"),
+      );
+      expect(trimmed?.[1]).toMatchObject({
+        traceId: "trace-big-tool",
+        spans: [{ name: "read_files", root: false }],
+      });
     });
 
     it("enforces deduplicateSpanInputs with schema-valid __lemma_deduplicated__ sentinels", async () => {
