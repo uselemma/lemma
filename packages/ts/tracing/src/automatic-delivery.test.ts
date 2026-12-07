@@ -7,10 +7,7 @@ import {
 } from "../test-helpers";
 import { Lemma, TraceContext } from "./client";
 import { disableDebugMode, enableDebugMode } from "./debug-mode";
-import {
-  DROPPED_TRACE_WARNING_WINDOW_MS,
-  reportDroppedTrace,
-} from "./dropped-traces";
+import { DROPPED_TRACE_WARNING_WINDOW_MS } from "./dropped-traces";
 import { langChain } from "./langchain";
 import { mastra } from "./mastra";
 import { openAIAgents } from "./openai-agents";
@@ -370,16 +367,35 @@ describe("automatic trace delivery", () => {
   it.each([
     [
       "vercelAI()",
-      () => {
-        const integration = vercelAI(settings);
-        return { flush: integration.flush, shutdown: integration.shutdown };
+      (fetch: typeof globalThis.fetch) => {
+        const integration = vercelAI({ ...settings, fetch });
+        return {
+          send: async () => {
+            integration.onStart?.({
+              functionId: "agent",
+              model: { provider: "openai", modelId: "gpt-4o" },
+              prompt: "hi",
+            });
+            await integration.onEnd?.({ text: "hi" });
+          },
+          flush: integration.flush,
+          shutdown: integration.shutdown,
+        };
       },
     ],
     [
       "langChain()",
-      () => {
-        const handler = langChain(settings);
+      (fetch: typeof globalThis.fetch) => {
+        const handler = langChain({ ...settings, fetch });
         return {
+          send: async (run: number) => {
+            handler.handleChainStart(
+              { id: ["chain"] },
+              { input: "hi" },
+              `run-${run}`,
+            );
+            await handler.handleChainEnd({ output: "ok" }, `run-${run}`);
+          },
           flush: () => handler.flush(),
           shutdown: () => handler.shutdown(),
         };
@@ -387,42 +403,74 @@ describe("automatic trace delivery", () => {
     ],
     [
       "openAIAgents()",
-      () => {
-        const processor = openAIAgents(settings);
-        return { flush: processor.forceFlush, shutdown: processor.shutdown };
+      (fetch: typeof globalThis.fetch) => {
+        const processor = openAIAgents({ ...settings, fetch });
+        return {
+          send: async (run: number) => {
+            const trace = { traceId: `trace_${run}`, name: "agent" };
+            await processor.onTraceStart(trace);
+            await processor.onTraceEnd(trace);
+          },
+          flush: processor.forceFlush,
+          shutdown: processor.shutdown,
+        };
       },
     ],
     [
       "mastra()",
-      () => {
-        const exporter = mastra(settings);
+      (fetch: typeof globalThis.fetch) => {
+        const exporter = mastra({ ...settings, fetch });
         return {
+          send: (run: number) =>
+            exporter.exportTracingEvent({
+              type: "span_ended",
+              exportedSpan: {
+                id: `root-${run}`,
+                traceId: `trace_${run}`,
+                name: "agent",
+                type: "agent_run",
+                isRootSpan: true,
+                isEvent: false,
+                startTime: "2026-06-29T10:00:00.000Z",
+                endTime: "2026-06-29T10:00:00.100Z",
+              },
+            }),
           flush: () => exporter.flush(),
           shutdown: () => exporter.shutdown(),
         };
       },
     ],
   ])(
-    "reports counted drops from %s: its flush after the window, its shutdown at once",
+    "reports %s drops: its flush after the window, its shutdown at once",
     async (_name, create) => {
       vi.useFakeTimers({ toFake: ["Date"] });
       const warn = captureWarnings();
-      const integration = create();
-      const cause = "after 3 attempts: ingest returned 503";
+      const fetchMock = vi.fn(
+        async () => new Response('{"detail":"invalid"}', { status: 400 }),
+      );
+      const integration = create(fetchMock as typeof fetch);
+      // Each flush also waits for the send before it to be dropped.
+      const sendAndFlush = async (run: number) => {
+        await integration.send(run);
+        await integration.flush();
+      };
       const pending =
         "@uselemma/tracing: 1 more trace dropped since the last warning; set LEMMA_DEBUG=1 to log each one.";
-      reportDroppedTrace("trace-1", cause);
-      reportDroppedTrace("trace-2", cause);
 
-      await integration.flush();
+      await sendAndFlush(1);
+      await sendAndFlush(2);
       expect(warn).toHaveBeenCalledTimes(1);
       vi.setSystemTime(Date.now() + DROPPED_TRACE_WARNING_WINDOW_MS);
       await integration.flush();
       // Counted in the window the flush's warning opened.
-      reportDroppedTrace("trace-3", cause);
+      await sendAndFlush(3);
       await integration.shutdown();
 
-      expect(warn.mock.calls.slice(1).map((call) => call[0])).toEqual([
+      expect(fetchMock).toHaveBeenCalledTimes(3);
+      expect(warn.mock.calls.map((call) => call[0])).toEqual([
+        expect.stringContaining(
+          "after 1 attempt: ingest returned 400 (invalid).",
+        ),
         pending,
         pending,
       ]);
