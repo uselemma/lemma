@@ -45,8 +45,10 @@ import {
 import {
   applyBeforeSend,
   applyPayloadCap,
+  applySpanCap,
   applySpanContentDedup,
   type DeduplicationSentinel,
+  SPAN_MAX_BYTES,
   STRUCTURAL_PAYLOAD_KEYS,
   type TruncationSentinel,
 } from "./payload";
@@ -156,7 +158,12 @@ export type LemmaClientOptions = {
   gzip?: boolean;
   /** Hook to inspect, redact, or drop (by returning `null`) each trace payload before send. */
   beforeSend?: BeforeSend;
-  /** Optional byte budget for each serialized trace payload; oversized content fields are replaced with truncation sentinels. */
+  /**
+   * Optional byte budget for each serialized trace payload; oversized content
+   * fields are replaced with truncation sentinels. It measures the payload as
+   * sent, not each span as ingest stores it; the client trims any span over
+   * its per-span budget whether or not this is set.
+   */
   maxPayloadBytes?: number;
   /** Replace child span inputs byte-identical to their parent's input with deduplication sentinels. */
   deduplicateSpanInputs?: boolean;
@@ -2359,8 +2366,9 @@ export class Lemma {
   }
 
   /**
-   * Build, shape (`deduplicateSpanInputs`, `beforeSend`, `maxPayloadBytes`),
-   * and serialize once so retries send identical bytes.
+   * Build, shape (`deduplicateSpanInputs`, `beforeSend`, `maxPayloadBytes`,
+   * then the per-span cap), and serialize once so retries send identical
+   * bytes.
    */
   private async buildIngestBody(
     context: TraceContext,
@@ -2405,7 +2413,22 @@ export class Lemma {
       if (this.maxPayloadBytes !== undefined) {
         payload = applyPayloadCap(payload, this.maxPayloadBytes);
       }
-      const body = payloadBody(payload);
+      let body = payloadBody(payload);
+      // A span measures at most twice its own bytes, so a body under half
+      // the span budget skips measuring each span.
+      if (new TextEncoder().encode(body).length * 2 > SPAN_MAX_BYTES) {
+        const { payload: spanCapped, capped } = applySpanCap(payload);
+        if (capped.length > 0) {
+          payload = spanCapped;
+          body = payloadBody(payload);
+          lemmaDebug("client", "trimmed spans over the span size budget", {
+            traceId: payload.trace.id,
+            projectId: payload.project_id,
+            maxSpanBytes: SPAN_MAX_BYTES,
+            spans: capped,
+          });
+        }
+      }
       const wireBody = this.gzip ? await gzipString(body) : body;
       lemmaDebug("client", "sending trace", {
         traceId: payload.trace.id,

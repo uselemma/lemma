@@ -1,0 +1,153 @@
+import { describe, expect, it } from "vitest";
+import {
+  applySpanCap,
+  encodedByteLength,
+  spanMeasuredBytes,
+  TRUNCATION_MARKER_KEY,
+} from "./payload";
+
+const BUDGET = 4_000;
+
+function payloadWith(
+  trace: Record<string, unknown>,
+  spans: Record<string, unknown>[],
+): Record<string, unknown> & {
+  trace: Record<string, unknown> & { spans: unknown[] };
+} {
+  return {
+    schema_version: 1,
+    project_id: "10000000-0000-0000-0000-000000000001",
+    trace: { id: "trace-1", name: "agent", ...trace, spans },
+  };
+}
+
+function messages(count: number, chars: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    role: index % 2 ? "assistant" : "user",
+    content: `${index}:`.padEnd(chars, "x"),
+  }));
+}
+
+describe("applySpanCap", () => {
+  it("returns the payload itself when every span is within the budget", () => {
+    const payload = payloadWith({ input: "hi" }, [
+      {
+        id: "s1",
+        name: "llm",
+        type: "generation",
+        llm_input_messages: messages(2, 500),
+      },
+    ]);
+
+    const result = applySpanCap(payload, BUDGET);
+
+    expect(result.payload).toBe(payload);
+    expect(result.capped).toEqual([]);
+  });
+
+  it("trims an over-budget generation below the budget, largest messages first", () => {
+    const span = {
+      id: "s1",
+      name: "llm",
+      type: "generation",
+      llm_input_messages: [
+        ...messages(3, 1_000),
+        { role: "user", content: "z".repeat(1_500) },
+      ],
+    };
+    const payload = payloadWith({}, [span]);
+    const before = JSON.stringify(payload);
+
+    const { payload: capped, capped: report } = applySpanCap(payload, BUDGET);
+
+    const trimmed = capped.trace.spans[0] as typeof span;
+    expect(spanMeasuredBytes(trimmed)).toBeLessThanOrEqual(BUDGET);
+    expect(trimmed.llm_input_messages).toHaveLength(4);
+    expect(trimmed.llm_input_messages[3]!.content).toMatch(
+      /^z{256}…\[truncated 1244 chars\]$/,
+    );
+    expect(trimmed.llm_input_messages[2]).toEqual(span.llm_input_messages[2]);
+    expect(report).toEqual([
+      {
+        id: "s1",
+        name: "llm",
+        root: false,
+        bytes: spanMeasuredBytes(span),
+        cappedBytes: spanMeasuredBytes(trimmed),
+      },
+    ]);
+    expect(JSON.stringify(payload)).toBe(before);
+  });
+
+  it("measures the root by its own fields, not its spans", () => {
+    const spans = [1, 2, 3].map((n) => ({
+      id: `s${n}`,
+      name: "step",
+      type: "span",
+      input: "x".repeat(BUDGET / 2),
+    }));
+    const payload = payloadWith({ input: "small" }, spans);
+    expect(encodedByteLength(payload.trace)).toBeGreaterThan(BUDGET);
+
+    expect(applySpanCap(payload, BUDGET).payload).toBe(payload);
+
+    const bigRoot = payloadWith(
+      { input: { notes: "x".repeat(BUDGET) } },
+      spans,
+    );
+    const { payload: capped, capped: report } = applySpanCap(bigRoot, BUDGET);
+
+    expect(capped.trace.input).toMatchObject({
+      [TRUNCATION_MARKER_KEY]: true,
+      kind: "span_cap",
+      key_count: 1,
+    });
+    expect(capped.trace.spans).toBe(spans);
+    expect(report).toEqual([
+      expect.objectContaining({ id: "trace-1", name: "agent", root: true }),
+    ]);
+  });
+
+  it("trims only the oversized span of a multi-span trace", () => {
+    const small = { id: "s1", name: "lookup", type: "tool", output: "ok" };
+    const big = {
+      id: "s2",
+      name: "read_file",
+      type: "tool",
+      output: { contents: "y".repeat(BUDGET) },
+    };
+    const tail = { id: "s3", name: "reply", type: "span", output: "done" };
+    const payload = payloadWith({}, [small, big, tail]);
+
+    const { payload: capped, capped: report } = applySpanCap(payload, BUDGET);
+
+    expect(capped.trace.spans[0]).toBe(small);
+    expect(capped.trace.spans[2]).toBe(tail);
+    expect(capped.trace.spans[1]).toMatchObject({
+      id: "s2",
+      output: { [TRUNCATION_MARKER_KEY]: true, kind: "span_cap" },
+    });
+    expect(big.output.contents).toHaveLength(BUDGET);
+    expect(report.map((span) => span.id)).toEqual(["s2"]);
+  });
+
+  it.each([
+    ["tools", [{ name: "search", parameters: { q: "x".repeat(2_000) } }]],
+    ["invocation_parameters", { stop: "x".repeat(2_000) }],
+    ["prompt_template_variables", { doc: "x".repeat(2_000) }],
+    ["tool_parameters", { type: "object", description: "x".repeat(2_000) }],
+  ])("counts %s twice", (key, value) => {
+    const span = { id: "s1", name: "step", type: "generation", [key]: value };
+    const budget = 3_000;
+
+    expect(spanMeasuredBytes(span)).toBe(
+      encodedByteLength(span) + encodedByteLength(value),
+    );
+    expect(encodedByteLength(span)).toBeLessThan(budget);
+
+    const { payload: capped } = applySpanCap(payloadWith({}, [span]), budget);
+    const trimmed = capped.trace.spans[0] as Record<string, unknown>;
+    expect(spanMeasuredBytes(trimmed)).toBeLessThanOrEqual(budget);
+    expect(JSON.stringify(trimmed)).toContain('"kind":"span_cap"');
+  });
+});
