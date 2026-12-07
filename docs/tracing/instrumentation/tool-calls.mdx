@@ -93,7 +93,7 @@ lemma.recordTool({
 });
 ```
 
-`traceId` is required for detached tools. When the tool belongs under a span, `parentSpanId` is required; missing IDs warn and no-op.
+`traceId` must be the ID of a trace this client started and hasn’t ended. Otherwise, the call warns and records nothing. To nest the tool under a span, pass that span’s ID as `parentSpanId` or `parentId`.
 Pass `durationMs` when you already measured the tool call. If you omit it, Lemma splits the parent span’s remaining unclaimed duration equally across siblings that also omitted duration.
 
 ### Show a tool call as an assistant message

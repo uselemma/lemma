@@ -2164,16 +2164,10 @@ export class Lemma {
       parentId,
       ...spanOptions
     } = options;
-    if (parentId && !parentSpanId) {
-      warnNoop(
-        "span has a parent, but parentSpanId was not provided; skipping span",
-      );
-      return new NoopSpanHandle();
-    }
     return context.recordSpan({
       name: "span",
       ...spanOptions,
-      parentId: parentSpanId ?? null,
+      parentId: parentSpanId ?? parentId ?? null,
     });
   }
 
@@ -2186,16 +2180,10 @@ export class Lemma {
       parentId,
       ...generationOptions
     } = options;
-    if (parentId && !parentSpanId) {
-      warnNoop(
-        "generation has a parent, but parentSpanId was not provided; skipping generation",
-      );
-      return;
-    }
     context.recordGeneration({
       name: "generation",
       ...generationOptions,
-      parentId: parentSpanId ?? null,
+      parentId: parentSpanId ?? parentId ?? null,
     });
   }
 
@@ -2208,16 +2196,10 @@ export class Lemma {
       parentId,
       ...toolOptions
     } = options;
-    if (parentId && !parentSpanId) {
-      warnNoop(
-        "tool has a parent, but parentSpanId was not provided; skipping tool",
-      );
-      return;
-    }
     context.recordTool({
       name: "tool",
       ...toolOptions,
-      parentId: parentSpanId ?? null,
+      parentId: parentSpanId ?? parentId ?? null,
     });
   }
 
@@ -2230,16 +2212,10 @@ export class Lemma {
       parentId,
       ...spanOptions
     } = options;
-    if (parentId && !parentSpanId) {
-      warnNoop(
-        "span has a parent, but parentSpanId was not provided; skipping span",
-      );
-      return new NoopSpanHandle();
-    }
     return context.startSpan({
       name: "span",
       ...spanOptions,
-      parentId: parentSpanId ?? null,
+      parentId: parentSpanId ?? parentId ?? null,
     });
   }
 
@@ -2254,16 +2230,10 @@ export class Lemma {
       parentId,
       ...generationOptions
     } = options;
-    if (parentId && !parentSpanId) {
-      warnNoop(
-        "generation has a parent, but parentSpanId was not provided; skipping generation",
-      );
-      return new NoopSpanHandle();
-    }
     return context.startGeneration({
       name: "generation",
       ...generationOptions,
-      parentId: parentSpanId ?? null,
+      parentId: parentSpanId ?? parentId ?? null,
     });
   }
 
@@ -2276,16 +2246,10 @@ export class Lemma {
       parentId,
       ...toolOptions
     } = options;
-    if (parentId && !parentSpanId) {
-      warnNoop(
-        "tool has a parent, but parentSpanId was not provided; skipping tool",
-      );
-      return new NoopSpanHandle();
-    }
     return context.startTool({
       name: "tool",
       ...toolOptions,
-      parentId: parentSpanId ?? null,
+      parentId: parentSpanId ?? parentId ?? null,
     });
   }
 

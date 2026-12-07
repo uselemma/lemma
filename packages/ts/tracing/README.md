@@ -522,7 +522,7 @@ lemma.recordTool({
 await trace.end();
 ```
 
-Detached handle calls require `traceId`. If a detached observation has a parent, pass `parentSpanId`; calls that cannot attach safely warn and no-op.
+Each detached call needs the `traceId` of a trace this client started and hasn't ended. Otherwise, the call warns and records nothing. To nest a detached observation under a span, pass that span's ID as `parentSpanId` or `parentId`. When you pass both, `parentSpanId` wins.
 
 ## Passing Trace Context
 

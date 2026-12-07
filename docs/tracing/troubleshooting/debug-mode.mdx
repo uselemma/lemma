@@ -187,7 +187,7 @@ Common fixes:
 
 - Put `recordTool()` / `recordGeneration()` or `record_tool()` / `record_generation()` inside the `lemma.trace()` callback.
 - For work under a parent span, record it on the span handle in TypeScript or pass `parent_id` from the parent handle in Python before calling `span.end(...)`.
-- For detached helpers, pass `traceId` and `parentSpanId` where needed.
+- For detached helpers, pass the `traceId` of a trace that hasn’t ended, and the parent span’s ID as `parentSpanId` or `parentId`.
 
 ### Flat or incorrectly nested traces
 

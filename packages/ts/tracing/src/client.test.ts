@@ -827,7 +827,7 @@ describe("Lemma", () => {
     );
   });
 
-  it("warns and no-ops detached child observations without parentSpanId", async () => {
+  it("records detached child observations under parentId when parentSpanId is unset", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const lemma = new Lemma({
@@ -837,27 +837,48 @@ describe("Lemma", () => {
     });
 
     const trace = lemma.trace();
+    const parent = lemma.startSpan({ traceId: trace.id, name: "parent" });
     const span = lemma.startSpan({
       traceId: trace.id,
-      parentId: "parent-span",
+      parentId: parent.id,
       name: "child span",
+    });
+    span.end();
+    lemma.recordTool({
+      traceId: trace.id,
+      parentId: parent.id,
+      name: "child tool",
+    });
+    lemma.recordGeneration({
+      traceId: trace.id,
+      parentId: parent.id,
+      parentSpanId: null,
+      name: "child generation",
     });
     lemma.recordTool({
       traceId: trace.id,
-      parentId: "parent-span",
-      name: "child tool",
+      parentId: "other-span",
+      parentSpanId: parent.id,
+      name: "both parents",
     });
+    parent.end();
     await trace.end();
 
     const body = jsonBody(fetchMock.mock.calls.at(-1)!);
-    expect(span.id).toBe("");
-    expect(body.trace.spans).toEqual([]);
-    expect(warn).toHaveBeenCalledWith(
-      "@uselemma/tracing: span has a parent, but parentSpanId was not provided; skipping span",
-    );
-    expect(warn).toHaveBeenCalledWith(
-      "@uselemma/tracing: tool has a parent, but parentSpanId was not provided; skipping tool",
-    );
+    expect(span.id).not.toBe("");
+    expect(
+      body.trace.spans.map((s: { name: string; parent_id?: string | null }) => [
+        s.name,
+        s.parent_id,
+      ]),
+    ).toEqual([
+      ["parent", null],
+      ["child span", parent.id],
+      ["child tool", parent.id],
+      ["child generation", parent.id],
+      ["both parents", parent.id],
+    ]);
+    expect(warn).not.toHaveBeenCalled();
   });
 
   it("flushes failed traces and rethrows the original error", async () => {
