@@ -66,3 +66,30 @@ Every finding starts with your priority in square brackets, before the tag, with
 - **A priority is a claim.** `[P0]` needs proof that it reached a person: the sent output in the trace, or the code that sends it. Without that, use `[P1]` and say what is missing.
 - **Order the brief by your priority.** `[P?]` ranks after `[P1]` and before `[P2]`. Within one priority, follow "Which three" in [triage.md](triage.md).
 - These levels are a working draft. If the user gives their own meaning for P0 to P3, use theirs.
+
+## Issue tags
+
+A scheduled run with no disk stores what it established as tags on the Lemma issue ([state.md](state.md) says when). This table is the only list of them. A new verdict, label or level gets its row here in the same change.
+
+| What it records | Shown in the brief as | Issue tag |
+|---|---|---|
+| Label, when the verdict is real | `Privacy` | `brief:privacy` |
+| | `Broken promise` | `brief:broken-promise` |
+| | `Wrong action` | `brief:wrong-action` |
+| | `Wrong information` | `brief:wrong-information` |
+| | `Could not do it` | `brief:could-not-do-it` |
+| | `No one affected` | `brief:no-one-affected` |
+| Verdict | `Real if` | `brief:real-if` |
+| | `Caught` | `brief:caught` |
+| | `Trace only` | `brief:trace-only` |
+| | `Misread` | `brief:misread` |
+| | `As intended` | `brief:as-intended` |
+| | `Needs a decision` | `brief:needs-a-decision` |
+| | `Undetermined` | `brief:undetermined` |
+| Evidence level | `Code run` | `brief:code-run` |
+| | `Code read` | `brief:code-read` |
+| | `Traces only` | `brief:traces-only` |
+| | `Inferred` | `brief:inferred` |
+| Your priority | `P0` to `P3` | `brief:p0` to `brief:p3` |
+| The user chose to watch | | `brief:watch` |
+| The user put it off | | `brief:not-now` |
