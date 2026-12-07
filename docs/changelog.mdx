@@ -9,7 +9,7 @@ meta:
   audience: "People using the Lemma dashboard and API"
 ---
 
-<Update label="December 6, 2026" tags={["Improvements", "Bug fixes", "[Issues]", "[API]"]} rss={{ title: "Issues show priority and severity, and a merged link opens the surviving issue" }}>
+<Update label="December 6, 2026" tags={["Improvements", "Bug fixes", "[Issues]", "[Slack]", "[API]"]} rss={{ title: "Issues show priority and severity, and a merged link opens the surviving issue" }}>
 
   ## Issues
 
@@ -21,7 +21,10 @@ meta:
   - **Summary fields:** Issue and occurrence reads include `display_title` and `abstract`, including `list_trace_occurrences`, `list_thread_occurrences`, and `list_thread_issue_summaries`. Reads omit both when there is no summary.
   - **Merged link:** A link to an issue Lemma merged into another opens the surviving issue, which says **The issue this link pointed to was merged into this one.**
   - **Retired id:** A call that names an issue id Lemma merged away, or removed for retention, returns HTTP 404 `not_found` with `retirement`. `status` `merged` includes `merged_into`, the surviving issue. `status` `aged_out` does not. `merge_issues` merges nothing when an id is missing, and lists every missing id.
-  - **Slack download:** Downloading a merged issue from Slack says it was merged into another issue and that its occurrences moved there.
+
+  ## Slack
+
+  - **Download:** Downloading a merged issue from Slack says it was merged into another issue and that its occurrences moved there. Open the issue in Lemma to see the one it was merged into. See [Slack](/connections/slack).
 
   ## API
 
