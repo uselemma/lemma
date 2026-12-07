@@ -1,4 +1,4 @@
-import { reportPendingDroppedTraces } from "./dropped-traces";
+import { Lemma } from "./client";
 import { integrationClientGetter } from "./integration-client";
 import {
   isCallerStop,
@@ -359,13 +359,13 @@ export function vercelAI(
     // recordResult(); flushing early would send other requests' runs first.
     async flush() {
       await Promise.all(Array.from(pending));
-      reportPendingDroppedTraces({ force: false });
+      Lemma.reportPendingDroppedTraceWarnings({ force: false });
     },
 
     async shutdown() {
       for (const run of [...runs.values()]) run.close();
       await integration.flush();
-      reportPendingDroppedTraces({ force: true });
+      Lemma.reportPendingDroppedTraceWarnings({ force: true });
     },
 
     withAbortSignal(signal) {

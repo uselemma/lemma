@@ -1,11 +1,10 @@
 import {
-  type Lemma,
+  Lemma,
   type SpanOptions,
   startBackgroundTrace,
   type TraceHandle,
 } from "./client";
 import { failedBeforeSending } from "./delivery";
-import { reportPendingDroppedTraces } from "./dropped-traces";
 import { describeError } from "./error-message";
 import {
   integrationClientGetter,
@@ -804,13 +803,13 @@ export class LemmaMastraExporter {
    */
   async flush(): Promise<void> {
     await Promise.allSettled(Array.from(this.pending));
-    reportPendingDroppedTraces({ force: false });
+    Lemma.reportPendingDroppedTraceWarnings({ force: false });
   }
 
   async shutdown(): Promise<void> {
     await this.flush();
     this.buffers.clear();
-    reportPendingDroppedTraces({ force: true });
+    Lemma.reportPendingDroppedTraceWarnings({ force: true });
   }
 }
 

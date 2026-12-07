@@ -2047,7 +2047,7 @@ export class Lemma {
    */
   async flush(): Promise<void> {
     await Promise.allSettled(Array.from(this.pending));
-    reportPendingDroppedTraces({ force: false });
+    Lemma.reportPendingDroppedTraceWarnings({ force: false });
   }
 
   /**
@@ -2056,7 +2056,8 @@ export class Lemma {
    * `trace()`, trace handles, and integrations that send with this client.
    * `ingest()` failures, which it throws, and traces `beforeSend` drops are
    * not counted. It never resets; read it after `await flush()` to include
-   * every trace the flush waited for.
+   * every trace the flush waited for. Dropped-trace warnings and the counts
+   * they log cover every client in the process.
    */
   droppedTraceCount(): number {
     return this.droppedTraces;
@@ -2086,6 +2087,19 @@ export class Lemma {
    */
   async shutdown(): Promise<void> {
     await shutdownTraces(this.traces.values(), () => this.flush());
+  }
+
+  /**
+   * Warn with the drops counted since the last warning, for a flush or a
+   * shutdown once its sends have settled. Without `force` it waits out the
+   * warning window. Static, because the window and its count are
+   * process-wide: an integration whose runs send through a caller's trace
+   * handle, or that hasn't sent yet, has no client of its own.
+   *
+   * @internal
+   */
+  static reportPendingDroppedTraceWarnings(options: { force: boolean }): void {
+    reportPendingDroppedTraces(options);
   }
 
   private track<T>(promise: Promise<T>): Promise<T> {
