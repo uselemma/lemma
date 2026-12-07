@@ -22,7 +22,6 @@ import {
   describeSendError,
   failedBeforeSending,
   ingestFailureHints,
-  SHUTDOWN_TIMEOUT_MS,
   STRICT_DELIVERY,
   withIngestTimeout,
 } from "./delivery";
@@ -57,6 +56,7 @@ import {
   normalizeTags,
 } from "./release";
 import { stringifyTraceJson } from "./serialize";
+import { shutdownTraces } from "./shutdown";
 import { holdTraceForStream } from "./stream-result";
 import {
   normalizeSingleLineTrimmed,
@@ -2056,21 +2056,7 @@ export class Lemma {
    * afterwards, and calling this again is safe.
    */
   async shutdown(): Promise<void> {
-    const endedAt = new Date();
-    for (const handle of this.traces.values()) {
-      if (handle.isEnded) continue;
-      handle.interrupt(endedAt);
-      void handle.end({ endedAt });
-    }
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<void>((resolve) => {
-      timer = setTimeout(resolve, SHUTDOWN_TIMEOUT_MS);
-    });
-    try {
-      await Promise.race([this.flush(), deadline]);
-    } finally {
-      clearTimeout(timer);
-    }
+    await shutdownTraces(this.traces.values(), () => this.flush());
   }
 
   private track<T>(promise: Promise<T>): Promise<T> {
