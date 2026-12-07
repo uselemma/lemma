@@ -9,7 +9,14 @@ import {
   assertValidV1TracePayload,
   checkBehavioralInvariants,
 } from "../../../../test-support/trace-contract-validator";
-import { ingestFetchMock, jsonBody, LEMMA_PROJECT_ID } from "../test-helpers";
+import {
+  INGEST_SPAN_LIMIT_BYTES,
+  ingestedSpanBytes,
+  ingestFetchMock,
+  jsonBody,
+  LEMMA_PROJECT_ID,
+  spanLimitIngestFetchMock,
+} from "../test-helpers";
 import { Lemma, TraceContext } from "./client";
 import {
   codingAgentTurnTrace,
@@ -422,6 +429,53 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
       expect(payload.trace.spans[0].tool_call_id).toBe("call_big");
       expect(JSON.stringify(payload)).toContain(TRUNCATION_MARKER_KEY);
     });
+
+    // Fails until the SDK keeps every span under ingest's limit as ingest
+    // stores it; switch to `it.each` with that fix.
+    it.fails.each([
+      ["the default client", {}],
+      ["maxPayloadBytes: 4 MiB", { maxPayloadBytes: 4 * 1024 * 1024 }],
+    ])(
+      "delivers a long-context generation that ingest stores past its 5 MiB span limit (%s)",
+      async (_label, options) => {
+        const fetchMock = spanLimitIngestFetchMock();
+        const lemma = new Lemma({
+          apiKey: "key",
+          projectId: LEMMA_PROJECT_ID,
+          fetch: fetchMock as typeof fetch,
+          ...options,
+        });
+        // Each message is under the string cap; together they are 2.5 MiB,
+        // which ingest stores twice for a generation without `input`.
+        const history = Array.from({ length: 44 }, (_, index) => ({
+          role: index % 2 ? "assistant" : "user",
+          content: `${index}:`.padEnd(60_000, "x"),
+        }));
+        const context = new TraceContext({
+          id: "trace-long-context",
+          name: "long-context-agent",
+          input: "summarize",
+        });
+        context.recordGeneration({
+          name: "long-context-generation",
+          model: "test-model",
+          llmInputMessages: history,
+          llmOutputMessages: [{ role: "assistant", content: "summary" }],
+        });
+
+        await lemma.ingest(context, { startedAt: new Date() });
+
+        const payload = ingestBody(fetchMock);
+        assertValidV1TracePayload(payload, "long-context generation");
+        const generation = payload.trace.spans.find(
+          (span: { type?: string }) => span.type === "generation",
+        );
+        expect(generation.name).toBe("long-context-generation");
+        expect(
+          ingestedSpanBytes(generation, "generation"),
+        ).toBeLessThanOrEqual(INGEST_SPAN_LIMIT_BYTES);
+      },
+    );
 
     it("enforces deduplicateSpanInputs with schema-valid __lemma_deduplicated__ sentinels", async () => {
       const fetchMock = ingestFetchMock();

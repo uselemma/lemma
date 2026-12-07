@@ -88,3 +88,87 @@ export async function settlesWithin(
 export function captureWarnings() {
   return vi.spyOn(console, "warn").mockImplementation(() => {});
 }
+
+/** Ingest's per-span size limit, `DEFAULT_MAX_SPAN_BYTES` in the platform. */
+export const INGEST_SPAN_LIMIT_BYTES = 5 * 1024 * 1024;
+
+type WireRecord = Record<string, unknown>;
+
+/**
+ * UTF-8 bytes of one wire span as ingest stores it, which is what its size
+ * limit measures. Ingest writes `input`/`output` to `input.value` and
+ * `output.value`, repeats them under `ai.agent.*` on the root and
+ * `ai.toolCall.*` on a tool, and flattens a generation's messages into
+ * `llm.{input,output}_messages.N.message.*` while also copying them whole
+ * into `input.value`/`output.value` when the span has no `input`/`output`.
+ */
+export function ingestedSpanBytes(record: WireRecord, kind: string): number {
+  const attrs: WireRecord = {
+    ...(record.metadata as WireRecord | undefined),
+    ...(record.attributes as WireRecord | undefined),
+  };
+  if (record.input !== undefined) attrs["input.value"] = record.input;
+  if (record.output !== undefined) attrs["output.value"] = record.output;
+  if (kind === "root") {
+    if (record.input !== undefined) attrs["ai.agent.input"] = record.input;
+    if (record.output !== undefined) attrs["ai.agent.output"] = record.output;
+  }
+  if (kind === "tool") {
+    if (record.input !== undefined) attrs["ai.toolCall.args"] = record.input;
+    if (record.output !== undefined) {
+      attrs["ai.toolCall.result"] = record.output;
+    }
+  }
+  if (kind === "generation") {
+    for (const direction of ["input", "output"] as const) {
+      const messages = record[`llm_${direction}_messages`];
+      if (!Array.isArray(messages)) continue;
+      messages.forEach((message: WireRecord, index) => {
+        const prefix = `llm.${direction}_messages.${index}.message.`;
+        attrs[`${prefix}role`] = message.role;
+        attrs[`${prefix}content`] = Array.isArray(message.content)
+          ? message.content
+              .map((block: WireRecord) => block.text ?? "")
+              .join("\n")
+          : message.content;
+      });
+      if (attrs[`${direction}.value`] === undefined) {
+        attrs[`${direction}.value`] = messages;
+      }
+    }
+    if (Array.isArray(record.tools)) {
+      attrs["llm.tools"] = JSON.stringify(record.tools);
+      record.tools.forEach((tool, index) => {
+        attrs[`llm.tools.${index}.tool.json_schema`] = JSON.stringify(tool);
+      });
+    }
+  }
+  return new TextEncoder().encode(
+    JSON.stringify({ id: record.id, name: record.name, attributes: attrs }),
+  ).length;
+}
+
+/**
+ * Answers like ingest's per-span check: `413` with ingest's `detail` when any
+ * span, as ingest stores it, is over {@link INGEST_SPAN_LIMIT_BYTES}, which
+ * drops the whole trace; otherwise `201`.
+ */
+export function spanLimitIngestFetchMock() {
+  return vi.fn<typeof fetch>(async (_url, init) => {
+    const { trace } = JSON.parse(String(init?.body)) as { trace: WireRecord };
+    const { spans, ...root } = trace;
+    let largest = ingestedSpanBytes(root, "root");
+    for (const span of (spans ?? []) as WireRecord[]) {
+      largest = Math.max(
+        largest,
+        ingestedSpanBytes(span, String(span.type ?? "span")),
+      );
+    }
+    return largest > INGEST_SPAN_LIMIT_BYTES
+      ? new Response(
+          JSON.stringify({ detail: "Span exceeds maximum allowed size" }),
+          { status: 413 },
+        )
+      : new Response(null, { status: 201 });
+  });
+}
