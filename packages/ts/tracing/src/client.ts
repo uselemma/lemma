@@ -1279,15 +1279,20 @@ export class TraceContext {
   private traceStatus: "OK" | "ERROR" | undefined;
   /** Set by {@link markPayloadFinal}; cleared by the first change after it. */
   private sent = false;
+  /**
+   * A shallow copy of the caller's options: the setters write here, and a
+   * caller may pass one options object to many traces, which must not share
+   * the generated id or each other's input.
+   */
+  private readonly options: TraceOptions;
   readonly id: string;
 
   constructor(
-    private readonly options: TraceOptions,
+    options: TraceOptions,
     private onChange?: () => void,
   ) {
-    this.options.name ??= "trace";
-    this.options.id ??= crypto.randomUUID();
-    this.id = this.options.id;
+    this.id = options.id ?? crypto.randomUUID();
+    this.options = { ...options, name: options.name ?? "trace", id: this.id };
     this.rootOutput =
       options.output === undefined ? undefined : { value: options.output };
     this.traceError = failureMessage(options.error) ?? undefined;
