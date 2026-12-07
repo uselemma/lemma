@@ -131,6 +131,58 @@ describe("applySpanCap", () => {
     expect(report.map((span) => span.id)).toEqual(["s2"]);
   });
 
+  it("re-measures the trimmed span until it is within the budget", () => {
+    // A getter over live state can serialize larger in the copy being
+    // trimmed than when the span was measured, so the running estimate
+    // undercounts.
+    let reads = 0;
+    const live = {
+      toJSON: () => (reads++ === 0 ? "short" : "b".repeat(BUDGET + 1_000)),
+    };
+    const span = {
+      id: "s1",
+      name: "step",
+      type: "span",
+      metadata: { notes: "a".repeat(BUDGET + 500), live },
+    };
+
+    const { payload: capped, capped: report } = applySpanCap(
+      payloadWith({}, [span]),
+      BUDGET,
+    );
+
+    const trimmed = capped.trace.spans[0] as Record<string, unknown>;
+    expect(spanMeasuredBytes(trimmed)).toBeLessThanOrEqual(BUDGET);
+    expect(trimmed.metadata).toMatchObject({
+      notes: { [TRUNCATION_MARKER_KEY]: true, kind: "span_cap" },
+      live: { [TRUNCATION_MARKER_KEY]: true, kind: "span_cap" },
+    });
+    expect(report[0]!.cappedBytes).toBe(spanMeasuredBytes(trimmed));
+  });
+
+  it("stops when no content field is left to shrink", () => {
+    const span = {
+      id: "s1",
+      name: "n".repeat(BUDGET),
+      type: "span",
+      output: "ok",
+    };
+
+    const { payload: capped, capped: report } = applySpanCap(
+      payloadWith({}, [span]),
+      BUDGET,
+    );
+
+    expect(capped.trace.spans[0]).toEqual(span);
+    expect(report).toEqual([
+      expect.objectContaining({
+        id: "s1",
+        bytes: spanMeasuredBytes(span),
+        cappedBytes: spanMeasuredBytes(span),
+      }),
+    ]);
+  });
+
   it.each([
     ["tools", [{ name: "search", parameters: { q: "x".repeat(2_000) } }]],
     ["invocation_parameters", { stop: "x".repeat(2_000) }],

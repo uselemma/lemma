@@ -444,10 +444,11 @@ export function applyPayloadCap<T extends Record<string, unknown>>(
 }
 
 /**
- * Replace targets, largest first, until `current` is at or below `maxBytes`,
- * and return the new size. With `countDoubled`, a target inside a field that
- * {@link spanMeasuredBytes} counts twice weighs twice its bytes, both for its
- * rank and for what replacing it saves.
+ * Replace targets, largest first, until the running estimate `current` is at
+ * or below `maxBytes`. Each target it considers is removed from `targets`, so
+ * a later call goes on with the rest. With `countDoubled`, a target inside a
+ * field that {@link spanMeasuredBytes} counts twice weighs twice its bytes,
+ * both for its rank and for what replacing it saves.
  */
 function truncateLargest(
   targets: ContentTarget[],
@@ -455,13 +456,15 @@ function truncateLargest(
   maxBytes: number,
   kind: string,
   countDoubled: boolean,
-): number {
+): void {
   const weight = (target: ContentTarget) =>
     countDoubled && target.doubled ? 2 : 1;
   targets.sort((a, b) => b.bytes * weight(b) - a.bytes * weight(a));
 
-  for (const target of targets) {
-    if (current <= maxBytes) break;
+  let considered = 0;
+  while (considered < targets.length && current > maxBytes) {
+    const target = targets[considered]!;
+    considered += 1;
     const replacement = target.stringOnly
       ? truncatedStringValue(target.value as string)
       : truncationMarker(target.value, kind);
@@ -470,7 +473,7 @@ function truncateLargest(
     target.container[target.key] = replacement;
     current -= (target.bytes - replacementBytes) * weight(target);
   }
-  return current;
+  targets.splice(0, considered);
 }
 
 /**
@@ -530,6 +533,12 @@ function jsonCopy(value: Record<string, unknown>): Record<string, unknown> {
   >;
 }
 
+/**
+ * Trim `span`, whose {@link spanMeasuredBytes} was `bytes`, until it measures
+ * at or below `maxSpanBytes` or no content field is left to shrink, and
+ * return its final measured size. Each pass re-measures, because a value
+ * serialized again can differ from the measurement the estimate started from.
+ */
 function capSpan(
   span: Record<string, unknown>,
   bytes: number,
@@ -537,7 +546,12 @@ function capSpan(
 ): number {
   const targets: ContentTarget[] = [];
   collectRecordTargets(span, targets);
-  return truncateLargest(targets, bytes, maxSpanBytes, "span_cap", true);
+  let cappedBytes = bytes;
+  while (cappedBytes > maxSpanBytes && targets.length > 0) {
+    truncateLargest(targets, cappedBytes, maxSpanBytes, "span_cap", true);
+    cappedBytes = spanMeasuredBytes(span);
+  }
+  return cappedBytes;
 }
 
 /**
