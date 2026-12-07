@@ -31,6 +31,12 @@ import {
 } from "./dropped-traces";
 import { readEnv } from "./env";
 import { describeError, failureMessage } from "./error-message";
+import {
+  type DetachedCallOptions,
+  type DetachedFields,
+  type DetachedKind,
+  detachedCallOptions,
+} from "./detached";
 import { normalizeSpanTree } from "./span-tree";
 import {
   type CanonicalDocument,
@@ -2260,101 +2266,49 @@ export class Lemma {
   }
 
   recordSpan(options: DetachedSpanOptions): SpanHandle | NoopSpanHandle {
-    const context = this.detachedTraceFor(options.traceId, "span");
-    if (!context) return new NoopSpanHandle();
-    const {
-      traceId: _traceId,
-      parentSpanId,
-      parentId,
-      ...spanOptions
-    } = options;
-    return context.recordSpan({
-      name: "span",
-      ...spanOptions,
-      parentId: parentSpanId ?? parentId ?? null,
-    });
+    return (
+      this.withDetachedTrace(options, "span", (trace, call) =>
+        trace.recordSpan(call),
+      ) ?? new NoopSpanHandle()
+    );
   }
 
   recordGeneration(options: DetachedGenerationOptions) {
-    const context = this.detachedTraceFor(options.traceId, "generation");
-    if (!context) return;
-    const {
-      traceId: _traceId,
-      parentSpanId,
-      parentId,
-      ...generationOptions
-    } = options;
-    context.recordGeneration({
-      name: "generation",
-      ...generationOptions,
-      parentId: parentSpanId ?? parentId ?? null,
-    });
+    this.withDetachedTrace(options, "generation", (trace, call) =>
+      trace.recordGeneration(call),
+    );
   }
 
   recordTool(options: DetachedToolOptions) {
-    const context = this.detachedTraceFor(options.traceId, "tool");
-    if (!context) return;
-    const {
-      traceId: _traceId,
-      parentSpanId,
-      parentId,
-      ...toolOptions
-    } = options;
-    context.recordTool({
-      name: "tool",
-      ...toolOptions,
-      parentId: parentSpanId ?? parentId ?? null,
-    });
+    this.withDetachedTrace(options, "tool", (trace, call) =>
+      trace.recordTool(call),
+    );
   }
 
   startSpan(options: DetachedSpanOptions): SpanHandle | NoopSpanHandle {
-    const context = this.detachedTraceFor(options.traceId, "span");
-    if (!context) return new NoopSpanHandle();
-    const {
-      traceId: _traceId,
-      parentSpanId,
-      parentId,
-      ...spanOptions
-    } = options;
-    return context.startSpan({
-      name: "span",
-      ...spanOptions,
-      parentId: parentSpanId ?? parentId ?? null,
-    });
+    return (
+      this.withDetachedTrace(options, "span", (trace, call) =>
+        trace.startSpan(call),
+      ) ?? new NoopSpanHandle()
+    );
   }
 
   startGeneration(
     options: DetachedGenerationOptions,
   ): SpanHandle | NoopSpanHandle {
-    const context = this.detachedTraceFor(options.traceId, "generation");
-    if (!context) return new NoopSpanHandle();
-    const {
-      traceId: _traceId,
-      parentSpanId,
-      parentId,
-      ...generationOptions
-    } = options;
-    return context.startGeneration({
-      name: "generation",
-      ...generationOptions,
-      parentId: parentSpanId ?? parentId ?? null,
-    });
+    return (
+      this.withDetachedTrace(options, "generation", (trace, call) =>
+        trace.startGeneration(call),
+      ) ?? new NoopSpanHandle()
+    );
   }
 
   startTool(options: DetachedToolOptions): SpanHandle | NoopSpanHandle {
-    const context = this.detachedTraceFor(options.traceId, "tool");
-    if (!context) return new NoopSpanHandle();
-    const {
-      traceId: _traceId,
-      parentSpanId,
-      parentId,
-      ...toolOptions
-    } = options;
-    return context.startTool({
-      name: "tool",
-      ...toolOptions,
-      parentId: parentSpanId ?? parentId ?? null,
-    });
+    return (
+      this.withDetachedTrace(options, "tool", (trace, call) =>
+        trace.startTool(call),
+      ) ?? new NoopSpanHandle()
+    );
   }
 
   /** @deprecated Use startSpan() or recordSpan(). */
@@ -2370,6 +2324,22 @@ export class Lemma {
   /** @deprecated Use recordTool() or startTool(). */
   tool(options: DetachedToolOptions) {
     this.recordTool(options);
+  }
+
+  /**
+   * Run `record` on the trace a detached call names, with the call's options
+   * as that trace's own method takes them; undefined when no such trace is
+   * open.
+   */
+  private withDetachedTrace<O extends DetachedFields, R>(
+    options: O,
+    kind: DetachedKind,
+    record: (trace: TraceContext, options: DetachedCallOptions<O>) => R,
+  ): R | undefined {
+    const trace = this.detachedTraceFor(options.traceId, kind);
+    return trace
+      ? record(trace, detachedCallOptions(options, kind))
+      : undefined;
   }
 
   private detachedTraceFor(
