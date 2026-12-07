@@ -266,6 +266,29 @@ describe("Lemma.shutdown()", () => {
     }
   });
 
+  it("logs the dropped traces counted since the last warning at once", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    const warn = captureWarnings();
+    const lemma = new Lemma({
+      apiKey: "key",
+      projectId: LEMMA_PROJECT_ID,
+      fetch: (async () =>
+        new Response('{"detail":"invalid"}', { status: 400 })) as typeof fetch,
+    });
+    for (const id of ["trace-1", "trace-2", "trace-3"]) {
+      void lemma.trace({ id, name: "agent" }).end();
+    }
+    await lemma.flush();
+    expect(warn).toHaveBeenCalledTimes(1);
+
+    await lemma.shutdown();
+
+    expect(warn.mock.calls.map((call) => call[0])).toEqual([
+      "@uselemma/tracing: dropped trace trace-1 after 1 attempt: ingest returned 400 (invalid). Drops in the next 60s are counted, not logged; set LEMMA_DEBUG=1 to log each one.",
+      "@uselemma/tracing: 2 more traces dropped since the last warning; set LEMMA_DEBUG=1 to log each one.",
+    ]);
+  });
+
   it("is safe to call again, and the client keeps sending afterwards", async () => {
     const { lemma, traces } = sentTraces();
     lemma.trace("before-shutdown");

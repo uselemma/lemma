@@ -2082,11 +2082,14 @@ export class Lemma {
    * without an error and its metadata gets `lemma.cancelled: true`, unless
    * `fail()` was called on it, which sends it as failed. That includes the
    * handles of framework integrations given this client. A callback trace
-   * whose callback is still running isn't ended. The client keeps working
-   * afterwards, and calling this again is safe.
+   * whose callback is still running isn't ended. It then logs the count of
+   * dropped traces still pending at once, without waiting out the warning
+   * window. The client keeps working afterwards, and calling this again is
+   * safe.
    */
   async shutdown(): Promise<void> {
     await shutdownTraces(this.traces.values(), () => this.flush());
+    Lemma.reportPendingDroppedTraceWarnings({ force: true });
   }
 
   /**
