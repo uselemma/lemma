@@ -87,4 +87,28 @@ describe("dropped-trace warnings", () => {
       `@uselemma/tracing: dropped trace trace-3 ${CAUSE}.`,
     ]);
   });
+
+  it("reports drops counted before debug mode on its first line, once", () => {
+    vi.useFakeTimers();
+    const warn = captureWarnings();
+    drop("trace-1");
+    drop("trace-2");
+    drop("trace-3");
+    enableDebugMode();
+    try {
+      drop("trace-4");
+      drop("trace-5");
+    } finally {
+      disableDebugMode();
+    }
+    vi.advanceTimersByTime(DROPPED_TRACE_WARNING_WINDOW_MS);
+    drop("trace-6");
+
+    expect(warn.mock.calls.map((call) => call[0])).toEqual([
+      `@uselemma/tracing: dropped trace trace-1 ${CAUSE}. ${NEXT}`,
+      `@uselemma/tracing: dropped trace trace-4 ${CAUSE}. 2 more dropped since the last warning.`,
+      `@uselemma/tracing: dropped trace trace-5 ${CAUSE}.`,
+      `@uselemma/tracing: dropped trace trace-6 ${CAUSE}. ${NEXT}`,
+    ]);
+  });
 });

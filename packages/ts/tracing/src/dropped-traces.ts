@@ -18,12 +18,14 @@ let suppressed = 0;
 /**
  * Warn about a trace that automatic delivery gave up on. `cause` completes
  * "dropped trace <id> …", for example "after 3 attempts: ingest returned 503".
- * Debug mode logs every drop.
+ * Debug mode logs every drop, and its first line carries the drops still
+ * counted from before it was turned on: it prints no window warning that
+ * would report them.
  */
 export function reportDroppedTrace(traceId: string, cause: string): void {
   const line = `${PREFIX} dropped trace ${traceId} ${cause}.`;
   if (isDebugModeEnabled()) {
-    console.warn(line);
+    console.warn(`${line}${takeSuppressed()}`);
     return;
   }
   const now = Date.now();
@@ -34,13 +36,18 @@ export function reportDroppedTrace(traceId: string, cause: string): void {
     suppressed += 1;
     return;
   }
-  const since =
-    suppressed > 0 ? ` ${suppressed} more dropped since the last warning.` : "";
   console.warn(
-    `${line}${since} Drops in the next ${WINDOW_SECONDS}s are counted, not logged; set LEMMA_DEBUG=1 to log each one.`,
+    `${line}${takeSuppressed()} Drops in the next ${WINDOW_SECONDS}s are counted, not logged; set LEMMA_DEBUG=1 to log each one.`,
   );
   lastWarnedAt = now;
+}
+
+/** The count of drops not yet logged, as a sentence; resets the count. */
+function takeSuppressed(): string {
+  const since =
+    suppressed > 0 ? ` ${suppressed} more dropped since the last warning.` : "";
   suppressed = 0;
+  return since;
 }
 
 /** Forget earlier drops; used by tests that share one process. */

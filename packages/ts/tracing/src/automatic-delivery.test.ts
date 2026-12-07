@@ -254,6 +254,54 @@ describe("automatic trace delivery", () => {
     }
   });
 
+  it("counts every rate-limited drop of a long thread toward a warning", async () => {
+    const warn = captureWarnings();
+    const rateLimited = (turn: number) =>
+      (turn >= 61 && turn <= 86) || turn >= 177;
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const { trace } = JSON.parse(String(init.body)) as {
+        trace: { id: string };
+      };
+      return rateLimited(Number(trace.id.replace("turn-", "")))
+        ? new Response('{"detail":"Rate limit exceeded"}', { status: 429 })
+        : new Response("{}", { status: 201 });
+    });
+    const lemma = lemmaWith(fetchMock);
+    const runTurn = async (turn: number) => {
+      vi.setSystemTime(startedAt + (turn - 1) * 2_000);
+      const pending = lemma.trace(
+        { id: `turn-${turn}`, threadId: "thread-1" },
+        async () => "ok",
+      );
+      await vi.runAllTimersAsync();
+      await pending;
+    };
+    const cause = `after ${INGEST_MAX_ATTEMPTS} attempts: ingest returned 429 (ingest rate limit exceeded; lower the trace rate if it persists)`;
+    const next =
+      "Drops in the next 60s are counted, not logged; set LEMMA_DEBUG=1 to log each one.";
+
+    vi.useFakeTimers();
+    const startedAt = Date.now();
+    try {
+      // 200 turns two seconds apart: 50 dropped, 26 of them in the first
+      // burst and 24 in a last burst shorter than the window.
+      for (let turn = 1; turn <= 200; turn += 1) await runTurn(turn);
+      // The last burst's 23 later drops fall in the window its warning
+      // opened; the first drop after that window reports them.
+      await runTurn(231);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // 150 delivered; 51 dropped: 3 warnings, plus 25 and 23 counted.
+    expect(fetchMock).toHaveBeenCalledTimes(150 + 51 * INGEST_MAX_ATTEMPTS);
+    expect(warn.mock.calls.map((call) => call[0])).toEqual([
+      `@uselemma/tracing: dropped trace turn-61 ${cause}. ${next}`,
+      `@uselemma/tracing: dropped trace turn-177 ${cause}. 25 more dropped since the last warning. ${next}`,
+      `@uselemma/tracing: dropped trace turn-231 ${cause}. 23 more dropped since the last warning. ${next}`,
+    ]);
+  });
+
   it("warns when the payload cannot be built, without sending", async () => {
     const warn = captureWarnings();
     vi.spyOn(TraceContext.prototype, "toPayload").mockImplementation(() => {
