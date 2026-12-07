@@ -268,8 +268,17 @@ export type SpanOptions = {
   promptTemplateVariables?: unknown;
   promptTemplateVersion?: string;
   // Backward-compatible generation aliases (mapped to canonical v1 wire fields)
+  /** @deprecated Use `model`. Ignored when the same call also sets `model`. */
   llmModelName?: string;
+  /**
+   * @deprecated Use `provider`. Ignored when the same call also sets
+   * `provider`.
+   */
   llmProvider?: string;
+  /**
+   * @deprecated Use `provider`. Ignored when the same call also sets
+   * `provider` or `llmProvider`.
+   */
   llmSystem?: string;
   llmInvocationParameters?: unknown;
   llmTools?: unknown;

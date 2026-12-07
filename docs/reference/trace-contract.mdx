@@ -709,6 +709,8 @@ Pass canonical props on span calls instead of hand-building flattened attributes
 
 For backward compatibility, the SDKs still map legacy aliases (`llmProvider` / `llmSystem` to `provider`, `llmModelName` / `embeddingModelName` / `rerankerModelName` to `model`, `llmInvocationParameters` / `embeddingInvocationParameters` to `invocation_parameters`, `llmTools` to `tools`, and `llmPromptTemplate*` to `prompt_template*`). Prefer the canonical names above in new code, and reserve raw `attributes` for custom scalar escape-hatch fields.
 
+In TypeScript, `llmModelName`, `llmProvider`, and `llmSystem` are deprecated. When a call sets both an alias and `model` or `provider`, the SDK sends `model` or `provider` and ignores the alias.
+
 ## Provenance attributes (Lemma extensions)
 
 Every emitted child span carries two SDK provenance keys inside `attributes` so Analytics can attribute coverage gaps to a language or integration.

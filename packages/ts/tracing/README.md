@@ -597,10 +597,11 @@ right URL.
 
 Use native SDK props for OpenInference-style fields:
 
-- LLM: `llmModelName`, `llmProvider`, `llmSystem`,
-  `llmInvocationParameters`, `llmInputMessages`, `llmOutputMessages`,
-  `llmTools`, `usage` (token counts when the provider supplies them — omit
-  when unknown; never invent zeros), and prompt template fields.
+- LLM: `model`, `provider`, `llmInvocationParameters`, `llmInputMessages`,
+  `llmOutputMessages`, `llmTools`, `usage` (token counts when the provider
+  supplies them — omit when unknown; never invent zeros), and prompt template
+  fields. `llmModelName`, `llmProvider`, and `llmSystem` are deprecated
+  aliases of `model` and `provider`, ignored when the same call sets those.
 - provenance: every child span includes `lemma.sdk.language` and
   `lemma.sdk.integration` (`manual` by default; framework integrations override)
 - metadata: each `metadata` key becomes an attribute on its span. `lemma`
