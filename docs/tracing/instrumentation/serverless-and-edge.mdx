@@ -17,6 +17,8 @@ Serverless and edge runtimes cancel or freeze work that’s still running once t
 - A trace handle you haven’t ended
 - A callback trace whose callback is still running
 
+On a long-running server that’s stopping, await `lemma.shutdown()` instead: it ends the trace handles still open, then waits up to 5 seconds for delivery. See [Stop a long-running server](/tracing/instrumentation/traces#stop-a-long-running-server).
+
 A flush can wait up to about 31 seconds when Lemma doesn’t respond, since each send it waits for keeps its own timeout. Leave that headroom under the runtime’s own limit.
 
 The flush waits only for what has started by the time you call it: `ctx.waitUntil(lemma.flush())` before `trace.end()` waits for nothing. Call it after the trace ends, or inside `after()`, which runs once the response is sent.
