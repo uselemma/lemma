@@ -378,7 +378,7 @@ await generateText({
 });
 ```
 
-Use `telemetry.functionId` / `experimental_telemetry.functionId` for the agent name, or set it on the integration with `vercelAI({ agentName: "support-agent" })`.
+Use `telemetry.functionId` / `experimental_telemetry.functionId` for the agent name. `vercelAI({ agentName: "support-agent" })` names the traces of calls that don't set `functionId`. A call's own `functionId` wins, as its `threadId` and `userId` do.
 
 Prompts, tool inputs, outputs, model output text, and error messages are always recorded.
 
