@@ -11,19 +11,19 @@ description: >-
   a code check (lemma-mcp), to improve trace quality (lemma-diagnostics), or
   for aggregate numbers (lemma-analytics).
 metadata:
-  version: 0.1.0
+  version: 0.1.1
 ---
 
 # What needs me today
 
-The user owns an AI agent in production. Lemma watches its traces and reports issues and insights. The user does not want a list of what Lemma found. They want to know what, if anything, needs them, and to be done in a few minutes.
+The user owns an AI agent in production. Lemma watches its traces and reports issues. The user does not want a list of what Lemma found. They want to know what, if anything, needs them, and to be done in a few minutes.
 
 Lemma can see traces. It cannot see the user's code, database or deploys. You can. That is the whole reason this runs in their terminal: you finish the check that Lemma could only start. Lemma's findings are often right about what a trace shows and wrong about what it means, so every finding is a claim to test, not a fact to relay.
 
 ## The contract with the user
 
 - Report at most three findings in full. Every other finding that needs a decision still gets one line the user can answer from (see "Which three" in [references/triage.md](references/triage.md)). Nothing that needs a decision is left without a way to decide.
-- Never pass on a finding you have not checked against the traces. Check the code too. If the repository is not here, or the release on the trace is not in its history, do not skip this quietly: the tag on the finding says `Traces only` (see [references/labels.md](references/labels.md)), the first line under it gives the reason, "Where" is left out, and `Trace only`, `Caught`, `No one affected` and `[P0]` may not be used.
+- Never pass on a finding you have not checked against the traces. Check the code too. If the repository is not here, or the release on the trace is not in its history, do not skip this quietly: the tag on the finding says `Traces only` (see [references/labels.md](references/labels.md)), the first line under it gives the reason, "Where" is left out, and `Trace only`, `Caught`, `No one affected` and `[P0]` may not be used. That ban is for a missing repository or release only; when the code was there and the traces alone settled it, `Traces only` can go with any verdict.
 - Say what happened, how many, what you checked, and what nobody has checked. In that order.
 - End each finding with the choice in front of them. Do not make it for them.
 - Write to Lemma only after they choose. Then record it, so the next run does not ask again.
@@ -48,10 +48,10 @@ Lemma can see traces. It cannot see the user's code, database or deploys. You ca
 Lemma MCP tools are named exactly as below. Reads are free; pass `project_id` on every project-scoped call. If you do not know the project, call `list_projects` and ask only if there is more than one.
 
 1. Read `.lemma/brief.json` in the repository if it exists. It holds what was decided on earlier runs (see Step 6).
-2. `list_insights`, newest first. An insight groups issues that share a cause; start from insights and fall back to single issues.
-3. `list_issues` with `status: "all"`, so issues that were taken on or dismissed come back too; a list of open issues alone hides every decision. Do not filter by the date of the last run. On a first run with no record, the window is the last 7 days. After that, a finding is in scope when it is in the record, or when Lemma first saw it, last saw it or marked it as back on or after the first day the record covers. An open issue that is not in the record and has not been seen since before that day is out of scope: count it in the closing line as "other open issues" and do not let it stretch the window. The span you state at the top of the brief runs from the first-seen date of the oldest in-scope finding with no decision to today. Then sort every finding into a pile as "What to bring back" in [references/triage.md](references/triage.md) describes. Lemma sends the team one digest a week in Slack and no alert for a single issue, so most runs start from that digest: when the user says they came from it, or pastes it, cover the same week it covers and check the findings it names first.
-4. `list_releases` for the newest release Lemma has observed and when.
-5. `list_instrumentation_diagnostics_findings`, because a tracing gap often explains an issue.
+2. `list_issues` with `status: "all"`, so issues that were taken on or dismissed come back too; a list of open issues alone hides every decision. Do not filter by the date of the last run. On a first run with no record, the window is the last 7 days. After that, a finding is in scope when it is in the record, or when Lemma first saw it, last saw it or marked it as back on or after the first day the record covers. An open issue that is not in the record and has not been seen since before that day is out of scope: count it in the closing line as "other open issues" and do not let it stretch the window. The span you state at the top of the brief runs from the first-seen date of the oldest in-scope finding with no decision to today. A run often starts from a Lemma message in Slack, such as a digest: when the user says they came from one, or pastes it, cover the period it covers. The issues it names are the "Named" part of the check set in [references/triage.md](references/triage.md), which is checked first.
+3. `list_releases` for the newest release Lemma has observed and when.
+4. `list_instrumentation_diagnostics_findings`, because a tracing gap often explains an issue.
+5. `get_issue_frequency_cutoff`, for Lemma's frequency line ([references/triage.md](references/triage.md) says how it is used).
 6. `get_project_linear_connection`, to learn if a ticket can be opened and where it would go. It returns the connection status, the workspace name, and the default team and project. This decides how the choices are worded ("Tickets" in [references/report.md](references/report.md)).
 
 If a read fails or returns nothing, carry on and say so in the closing line ("I could not read the tracing findings"). A silent gap reads as "nothing there".
@@ -88,10 +88,10 @@ Use the tool that matches the choice. MCP clients ask the user to confirm each w
 
 | Choice | What to call | Notes |
 |---|---|---|
-| Take it on | `review_issue` | Marks the issue in review and assigns it to the signed-in user. Tell the user that the dashboard's Issues page lists open issues by default, so the issue leaves that list; they find it with the Status filter |
-| Take it on with a ticket | `review_issue`, then `get_linear_ticket_link`, then `create_linear_ticket` | Only when Step 1 found Linear connected. Before the write, repeat the workspace and project it will go to.  One ticket per cause. If the insight has several issues, ticket the one with the most occurrences and name the others in the description. If a ticket already exists, reuse it |
+| Take it on | `review_issue` | Sets the issue's status to `in_progress` and assigns it to the signed-in user. Tell the user that the dashboard's Issues page lists open issues by default, so the issue leaves that list; they find it with the Status filter |
+| Take it on with a ticket | `review_issue`, then `get_linear_ticket_link`, then `create_linear_ticket` | Only when Step 1 found Linear connected. Before the write, repeat the workspace and project it will go to.  One ticket per cause. If several issues share the cause, ticket the one with the most occurrences and name the others in the description. If a ticket already exists, reuse it |
 | Dismiss | `dismiss_issue` with a `dismissal_reason` from Lemma's list and a `dismissal_detail` | The detail is one sentence that would stop Lemma making the same call again, for example "The trace lists 0 jobs because the email sender does not pass its jobs; the count in the email is real." Read `list_issue_dismissal_notes` first so you do not repeat one |
-| Fixed and released | `set_issue_fix_links`, then `resolve_issue` only after Step 6 shows it holds | |
+| Fixed and released | `set_issue_fix_links`, then `resolve_issue` only after a later run shows the fix holds on a newer release ([references/state.md](references/state.md)) | |
 | Watch | no Lemma write | Record the condition locally |
 | Not now | no Lemma write | Record the date locally. In a scheduled setup, set the tag `brief:not-now` so another machine sees it |
 
@@ -129,7 +129,7 @@ This is version 0. A person reads the brief and makes every choice; nothing is w
 
 - **Tested on:** two products and 12 Lemma issues, with separate agents repeating the same check. On the second product two agents split 5 issues into the same 15 causes and agreed on 12 verdicts.
 - **Good at:** clearing a false alarm with the code that shows it, splitting one issue into its causes, and not being argued out of a real finding.
-- **Known weak spot:** a trace that ends at a middle step, where the next step needs a database. Agents have stopped there and called a harmless case real. The line above ("The trace ends before the result") marks these.
+- **Known weak spot:** a trace that ends at a middle step, where the next step needs a database. Agents have stopped there and called a harmless case real. The line "The trace ends before the result", defined in [references/labels.md](references/labels.md), marks these.
 - **Also weak:** saying how often something happens. Lemma cannot select traces by code path, so many counts are samples.
 - **Not yet true:** no product owner has confirmed any verdict. Treat "real" as "worth your look", and be slow to dismiss.
 

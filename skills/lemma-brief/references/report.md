@@ -36,7 +36,7 @@ Rules for this list:
 - **"Needs you" holds every finding that needs a decision, all of them.** The limit of three applies to the details below, never to this list. After a long gap this list is the whole backlog on one screen.
 - **Same order and same numbers as the details,** as "Which three" in [triage.md](triage.md) sets it.
 - **One or two short sentences a line,** the second only for the "shown before" note or the one number: your priority, a state word when there is one, what happened, and the one number that matters. The state words are `New:` (never shown before), `Back:` (changed after a decision) and `Stalled:` (taken on, nothing moved). A finding shown before with no decision says so at the end of its line.
-- **No tag on these lines,** only your priority. The tag is a claim, and it stays on the finding in full, next to what was checked. One exception: when a finding is `Traces only`, say so after the priority, "P2 (traces only)", because that is the unusual case the reader should see at once. A finding past the third has no detail, so add its label and its choices on the line after the three details (see below).
+- **No tag on these lines,** only your priority, and "Real if:" in the place of a state word when that is the verdict. The tag is a claim, and it stays on the finding in full, next to what was checked. One exception: when a finding is `Traces only`, say so after the priority, "P2 (traces only)", because that is the unusual case the reader should see at once. A finding past the third has no detail, so add its label and its choices on the line after the three details (see below).
 - **"Not checked yet"** lists in-scope issues you did not get to, by Lemma's title in plain words, with no priority. Leave the heading out when there are none.
 - **"Side findings"** lists problems you came across that no Lemma issue covers, one line each, with no priority. Give the code location under the findings in full. Leave the heading out when there are none.
 - **"Does not need you" is one line of counts:** decided and unchanged, handled by a teammate, came and went, removed by Lemma, and below Lemma's line and not checked. Leave out any count that is zero. It shows the quiet items were looked at.
@@ -71,7 +71,7 @@ For each finding, in this shape and about this length:
    Not checked: the text provider's own log.
 
    Your call:
-     a  Take it on. I mark it in review in Lemma.
+     a  Take it on. I set it to in progress in Lemma.
      b  Watch. I bring it back when a release changes what the trace keeps.
    Dismiss is not offered: the overturn check was not made.
 ```
@@ -90,12 +90,12 @@ Word the take-it-on choice from what `get_project_linear_connection` returned, s
 
 | Lemma says | What the brief does |
 |---|---|
-| Connected, with a default team | Offer two lines: "Take it on. I mark it in review in Lemma." and "Take it on with a ticket. I also open a ticket in Linear, in <project name> (<workspace name>)." |
+| Connected, with a default team | Offer two lines: "Take it on. I set it to in progress in Lemma." and "Take it on with a ticket. I also open a ticket in Linear, in <project name> (<workspace name>)." |
 | Connected, no default team | The same two lines, and the second ends "I will ask which team." |
-| Not connected, or the connection dropped | Offer only "Take it on. I mark it in review in Lemma." After the findings, one line at the very bottom: "Linear is not connected to this project. Connect it in Lemma's settings and I can open tickets from here." |
+| Not connected, or the connection dropped | Offer only "Take it on. I set it to in progress in Lemma." After the findings, one line at the very bottom: "Linear is not connected to this project. Connect it in Lemma's settings and I can open tickets from here." |
 | The read failed | Leave tickets out of the choices and say in the closing line that you could not read the Linear connection. |
 
-- **Marking in review and opening a ticket are two choices.** Never fold the ticket into "take it on": a ticket lands in a real team's backlog, and some users want to take a finding on without one.
+- **Setting an issue to in progress and opening a ticket are two choices.** Never fold the ticket into "take it on": a ticket lands in a real team's backlog, and some users want to take a finding on without one.
 - **Name the destination every time.** Give the workspace and the project by name. The connected workspace may not be the one the user expects.
 - **Say the not-connected line once,** after the findings, never under each finding.
 - **If the issue already has a ticket** (`get_linear_ticket_link`), say so on the finding and offer to reuse it, not to open another. If the connection has dropped since, the ticket's state is only as fresh as the last sync: give that date and say you do not know if it moved after.

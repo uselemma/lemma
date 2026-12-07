@@ -13,7 +13,7 @@ Every finding starts with one tag in square brackets, in two parts: how far the 
 | `Code run` | Run | You ran the product's own code on the input from the trace |
 | `Code read` | Read | Every step that decides it is quoted from the code |
 | `Traces only` | Trace | The traces alone show it. Also used when the repository or the release is missing |
-| `Inferred` | Inferred | One step that decides it is assumed. Say which. The procedure does not allow a plain Real or a clearing verdict at this level: if the assumed step could change the verdict, the verdict is `Real if` or `Undetermined`. Before you settle for it, try the procedure's step 5 with a stand-in for the store or service you cannot reach |
+| `Inferred` | Inferred | One step that decides it is assumed. Say which, on an "Assumed:" line under "Where". The procedure does not allow a plain Real or a clearing verdict at this level: if the assumed step could change the verdict, the verdict is `Real if` or `Undetermined`. Before you settle for it, try the procedure's step 5 with a stand-in for the store or service you cannot reach |
 
 **The second part is the verdict:**
 
@@ -44,7 +44,7 @@ Rules for using them:
 - **When two labels fit, the higher rank wins.**
 - **`Real if`, `Needs a decision` and `Undetermined` explain themselves.** Directly under the headline write one line: "Real if:" with the fact and who has it, "Decision:" with the yes or no question, or "Missing:" with the fact and who has it. Leave out the "Priority:" line on an `Undetermined` finding.
 - **Causes from one Lemma issue share its writes.** Lemma records a choice on the issue, not on a cause. "Take it on" for any cause marks the whole issue. Dismiss the issue only when every one of its causes is cleared; otherwise say which causes remain and offer Watch for the cleared ones.
-- **An overturn check made in part says both parts:** "Checked: every fixed time zone. Not checked: a change of zone between the two." It counts as made when the part left over needs access you do not have.
+- **An overturn check made in part says both parts:** "Checked: every fixed time zone. Not checked: a change of zone between the two." It counts as made when at least one part was checked and the part left over needs access you do not have. A check with no part made does not count, whatever the reason.
 - **Say when the trace stops before the result.** When the flagged step is in the middle of a run and no trace shows what the person finally got, the verdict rests on your reading or running of the code after it. Print one line under the headline: "The trace ends before the result. This verdict rests on the code after it, <read or run>." If you only read that code and it uses a database or a service, the verdict is `Real if` or `Undetermined`, never a plain real.
 - **A verdict that clears a finding must name what would overturn it.** `Caught`, `Trace only`, `Misread` and `As intended` each carry an "Overturned by:" line from the record, with "checked" or "not checked".
 - **The rank feeds the priority.** One `[Privacy]` finding goes above two hundred `[Wrong information]` findings. If the user has told you what matters most for their product (money, safety, a legal promise), their order replaces this one.
