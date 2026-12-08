@@ -1,104 +1,196 @@
 ---
-title: "Brief output"
-description: "Tags, verdicts, choices, and limits in the output of the lemma-brief skill"
+title: "Triage sheet"
+description: "Groups, verdicts, views, actions, and limits in the output of the lemma-triage skill"
 meta:
   contentType: "Reference"
-  goal: "Specify what each tag, verdict, and choice in a lemma-brief finding means, and what the skill writes"
-  audience: "Engineers reading a brief from the lemma-brief skill"
+  goal: "Specify what puts an issue in each group of a lemma-triage sheet, what each view shows, and what each action writes"
+  audience: "Engineers and product managers reading a triage sheet from the lemma-triage skill"
 ---
 
-The `lemma-brief` skill checks each Lemma [issue](/platform/concepts#issue) against your code and prints one finding per cause. This page specifies the parts of a finding, the verdicts, the choices, and the limits of version 0.1.0. For how to install and run the skill, see [Checking issues against your code](/guides/checking-issues-against-your-code).
+The `lemma-triage` skill checks every open Lemma [issue](/platform/concepts#issue) in your project against its [traces](/platform/concepts#trace) and your code, then prints a triage sheet. This page specifies the sheet’s header, the three groups and what puts an issue in each, sheet numbers, views, actions, working files, and the limits of version 0.2.0. For how to install and run the skill, see [Checking issues against your code](/guides/checking-issues-against-your-code).
 
-## Parts of a finding
+## Example triage sheet
 
-A finding starts with two tags, then says what the person on the other end got. This example is an issue that turned out to be a gap in the [trace](/platform/concepts#trace):
+The overview below comes from the skill’s example data for an invented product called Acme. It shows the header, the three groups, and a sheet number before each row and an issue ID after it:
 
 ```text
-1. [P2, Lemma P3] [Code read · Trace only] The assistant sent 40
-   delivery texts with a tracking link. The trace for every one
-   ends at "Track it here:" with nothing after.
+Lemma Triage / Acme
+32 of 32 open issues in Lemma assessed against your Agent
+10 confirmed (3 urgent) · 10 not real · 12 unsure
 
-   The trace says          "Track it here:" and nothing after
-   The code that sends     adds the link after that label
-   The code that traces    removes every link first
-   The sent text itself    not checked: no access to the provider
+Confirmed · 10
+Showing the 3 urgent issues. To see the other 7, type "show all confirmed".
 
-   Where:  services/notify/trace_copy.py:88 @ 4c1d09e
-   Overturned by: a sent text with no link. Not checked.
+1. First reminder due at noon. Three promised reminders are missing. 229
+2. Private details in intro emails. Eight emails disclosed details shared in confidence on Monday. 214
+3. Duplicate introductions. Three introductions were sent twice after retries. 237
+
+Not real · 10
+Showing 3 of 10 proposed dismissals and what cleared them. To see the other 7, type "show all not real".
+
+11. Missing opt-out link. The footer added the link to all four sent emails. 181
+12. Duplicate reminder. Two log events correspond to one provider send. 184
+13. Wrong meeting time. The sent invite shows the correct local time. 187
+
+Unsure · 12
+Showing 3 of 12, each with the question that would settle it. To see the other 9, type "show all unsure".
+
+21. Possible duplicate email. Did the provider accept the first send attempt? 219
+22. Former teammates matched. Should the product exclude these introductions? 221
+23. Possible wrong meeting link. Which booking was active when the invite was sent? 225
 ```
 
-| Part | Meaning |
-| --- | --- |
-| `[P2, Lemma P3]` | The skill’s priority, set after the check, then Lemma’s. The skill’s scale runs from `P0`, act today, to `P3`, no work needed. `P?` means a fact is missing |
-| `[Code read · Trace only]` | The evidence level, then the verdict |
-| Comparison rows | What the person saw, set against the trace and your code. A source the skill couldn’t read says “not checked” with the reason |
-| `Where` | The line the verdict rests on, with its file and commit |
-| `Overturned by` | The one observation that would change the verdict, and whether the skill checked it |
+The sheet ends with “Type an issue’s number to see its evidence, code check and actions.” In a chat or a coding agent that renders Markdown, the same words appear with bold headings and IDs in inline code.
 
-## Evidence levels
+## Header and coverage line
 
-The evidence level says how far the check got. It replaces any statement of confidence:
+The header accounts for every open issue in scope before it lists any findings. It has three lines:
 
-| Level | Meaning |
-| --- | --- |
-| `Code run` | The skill ran your code on the input from the trace |
-| `Code read` | Every step that decides the verdict is quoted from your code |
-| `Traces only` | The traces alone show it, or the code for that release wasn’t available |
-| `Inferred` | One step that decides the verdict is assumed, and the finding says which |
+1. `Lemma Triage / {project}`
+2. The coverage line, such as `32 of 32 open issues in Lemma assessed`
+3. The counts: confirmed with the urgent count in parentheses, then not real and unsure. When any issue wasn’t checked, the line ends with the unchecked count, such as `· 4 unchecked`
 
-The skill reads code at the [release](/tracing/instrumentation/instrument-an-agent#set-the-release) on each trace. When a trace has no release, the finding says “version unverified”.
+The coverage line ends with “against your Agent” only when the skill retrieved the whole queue, assessed every issue, and recorded a code check with a cited source for each one. When it can’t know the queue’s total, the line reads `{assessed} assessed among {retrieved} open issues retrieved`. These extra lines appear under the header when they apply:
 
-## Verdicts
+- **Queue retrieval incomplete**: the skill couldn’t read every page of the queue, followed by how many issues it retrieved
+- **Code checked for N of M assessed issues**: some assessed issues have no code check
+- **Coverage note**: a known gap, such as open issues the connection can’t list
+- **Supplied snapshot** or **Illustrative example · synthetic data**: the sheet comes from a queue snapshot you provided, or from the skill’s example data, not your live queue
 
-A verdict says whether the issue describes something a person received. The skill uses the first one that fits:
+## What puts an issue in each group
+
+Each assessed issue is in exactly one group. The skill splits an issue into causes, gives each cause a verdict and two evidence levels, then places the issue by the rules below. Confirmed, not real, and unsure always add up to the assessed count.
+
+### Verdicts
+
+The skill gives each cause the first verdict that fits:
 
 | Verdict | Meaning |
 | --- | --- |
-| A label such as `Wrong information` or `Broken promise` | The issue is real: a person received a result that breaks one of your own rules |
-| `Real if` | The issue is real for one value of a fact the skill can’t see. The finding names the fact and who has it |
-| `Caught` | A step broke a rule, and later code corrected it before anything reached the person |
-| `Trace only` | The person got the right result. The trace leaves it out or misstates it |
-| `Misread` | The trace doesn’t show what the issue says, or the order, time, or actor was misread |
-| `As intended` | One of your rules asks for the behavior |
-| `Needs a decision` | What the person got is known and no rule covers it. The finding asks one yes or no question |
-| `Undetermined` | A fact is missing. The finding names it and who has it |
+| `Misread` | The trace doesn’t show what the issue says, or the detector misread the order, time, actor, or what a field means |
+| `Real` | The person who received the result got one that breaks a quoted rule. A claim made without a check that a rule requires is also `Real` |
+| `Caught` | The flagged step broke a rule, and later code corrected it before delivery |
+| `Trace only` | The delivered result is right. The trace leaves it out or misstates it |
+| `As intended` | A quoted rule asks for what was observed |
+| `Needs a decision` | What the person got is known, and no rule covers it. The skill asks you one yes or no question |
+| `Undetermined` | A fact is missing. The skill names it and who has it, sometimes as “Real if…” or “Cleared if…” |
 
-A rule is an instruction to your model, a code comment, a test, or something your product told that person earlier, such as an offer or a receipt.
+A rule is an instruction to your model, a tool or field description, a code comment, a test, or something your product told that person earlier, such as an offer or a receipt.
 
-The six labels for a real issue are `Privacy`, `Broken promise`, `Wrong action`, `Wrong information`, `Could not do it`, and `No one affected`.
+### Evidence levels
 
-## Choices and what each one writes
+Each cause has one evidence level for the verdict and one for the cause. Each level is the weakest link the conclusion depends on:
 
-The skill writes nothing until you answer. Each choice maps to one action on the issue’s [status](/platform/issues#issue-status):
-
-| Choice | What the skill writes |
+| Level | Meaning |
 | --- | --- |
-| Take it on | Sets the issue to `in_progress` and assigns it to you |
-| Take it on with a ticket | The same, and opens a ticket in [Linear](/connections/linear) when your project is connected. The brief names the workspace and project first |
-| Dismiss | Sets the issue to `dismissed` with your reason. The skill offers a false-alarm dismissal only for a verdict that clears the issue and whose `Overturned by` check was made. You can still dismiss a real issue as not worth fixing |
-| Fixed and released | Records the link to your fix, and sets the issue to `resolved` only after a later brief finds the fix holds on a newer release |
-| Watch | Nothing in Lemma. The skill brings the finding back when the condition you agreed on is met |
-| Not now | Nothing in Lemma. The skill brings the finding back on the date you give |
+| `Run` | The skill ran your code, pinned to the trace’s release, on the trace’s input |
+| `Read` | Every deciding link is quoted from your code |
+| `Trace` | The trace alone shows it |
+| `Inferred` | A deciding link is assumed |
 
-A finding you don’t answer returns on the next brief. On any finding you can also ask the skill to look deeper.
+A `Run` or `Read` level needs a code citation: file, line, release, and the quoted deciding line. When the trace names no release, the citation says “version unverified”.
 
-## What the skill stores
+### Confirmed and urgent
 
-The skill stores what it showed and what you decided in `.lemma/brief.json` in your repository, and adds that folder to `.gitignore`. Lemma stays the source of truth for each issue’s status.
+An issue is confirmed when at least one cause is `Real` and its verdict evidence is `Run`, `Read`, or `Trace`. The issue counts once, however many causes it has. When other causes in a confirmed issue are still open, its row says “Other claims remain open.”
+
+Urgent is a subset of confirmed. An urgent issue has a stated reason to act now, such as a promised action that can still happen before a known deadline, continuing privacy exposure, or repeated sends on an active path. Urgent issues come first in the Confirmed group. The issue’s priority in Lemma doesn’t decide urgency.
+
+### Not real
+
+An issue is not real only when all three conditions hold:
+
+- Every cause is `Misread`, `Caught`, `Trace only`, or `As intended`
+- Every cause’s verdict evidence is `Run`, `Read`, or `Trace`, and has a code citation
+- The skill covered the whole filed claim: it checked every materially different path and release, or proved their outcomes equivalent, and recorded the observation that would overturn the verdict
+
+The skill proposes each not real issue for dismissal. A count of sampled examples never clears an issue on its own.
+
+### Unsure
+
+Every other assessed issue is unsure. That includes `Needs a decision`, `Undetermined`, any cause whose verdict evidence is `Inferred`, and a clearance that lacks the code check or coverage required for not real. Each row shows the question that would settle it: a fact and the record that holds it, or a yes or no product decision for you.
+
+### Unchecked
+
+An issue the skill retrieved but didn’t assess is unchecked. It counts in the header, isn’t listed in the overview, and opens as “Unchecked” with no verdict. When the queue has a known total, issues the skill couldn’t retrieve also count as unchecked.
+
+## Sheet numbers and IDs
+
+The skill numbers every issue once, in sheet order: confirmed, not real, unsure, then unchecked. An issue keeps that number in every view of the same sheet, so you type the number to open it. After `refresh triage`, the new sheet has new numbers.
+
+Each row ends with the issue’s Lemma ID. An ID longer than eight characters is shortened to its first eight, or more when two IDs start the same way. In a preview of a write, the skill names issues by their full IDs, not sheet numbers.
+
+## Views and what to type
+
+Type these replies in the same conversation. Each one shows a view of the same assessment and is read-only:
+
+| You type | View |
+| --- | --- |
+| `/lemma-triage`, or ask to triage your Lemma issues | Overview: the header, then up to five issues per group, or three when the group has more. Confirmed shows urgent issues first |
+| `show all confirmed` | Every confirmed issue. Each urgent issue gets a case note with the consequence in its title, the evidence, a code check, and one inspection to type. The rest get one line each |
+| `show all urgent` | Only the urgent case notes |
+| `show all not real` | Every not real issue, with what cleared each cause and its code check |
+| `show all unsure` | Every unsure issue, with its question and what was found |
+| An issue’s number, its ID, or the start of its ID | One issue. Put `#` first to force an ID when the ID is a small number |
+| `refresh triage` | A new inventory of the open queue and a new sheet |
+
+A request for all of a group returns every issue in it. When a host limits output length, the skill labels the range it showed and tells you how to continue.
+
+## What an issue shows
+
+Opening an issue shows its sheet number, title, and ID, then its group, with “Urgent” when it applies. Below that, it shows:
+
+- **Why now**: the urgent reason, for an urgent issue
+- **Detail**: the result the person got, the scope and count, and the record that decides it
+- **Code search**: the terms and scope searched, when no deciding source was found
+- **One block per cause**: the verdict and cause key, what was found, both evidence levels, the code citation or “No deciding source located”, and the observation that would overturn it
+- **Open question**: for an unsure issue, the question that would settle it
+- **Actions**: inspections you can type for this issue, such as `show the send receipts`, and `back to triage`
+
+A cause with a clearing verdict that doesn’t meet the not real requirements says “Proposed clearance still needs supporting evidence.”
+
+## Actions and what each one writes
+
+Checking, rendering, and every view are read-only. Inspections and previews are read-only too. Only an approved write changes anything:
+
+| Action | What it does |
+| --- | --- |
+| An inspection, such as `show the send receipts` or `compare a private note with the sent email` | Shows redacted evidence for that issue. Writes nothing |
+| `preview a fix for 1` | Drafts a change for the code path examined, a regression test for the affected outcome, and a check on an unaffected case. Writes nothing |
+| A ticket preview | Drafts a ticket locally with scope, observed harm, evidence references, expected outcome, and an acceptance check. Writes nothing |
+| `preview dismissals` | Lists the issues eligible for a false-positive dismissal, by full ID, with the reason for each. Writes nothing |
+| Approving a preview, such as `dismiss #181 and #184 only` | Applies that one operation to those IDs in Lemma |
+
+Every write follows a preview that names the operation, the exact issue IDs, the destination, the reason for each issue, and any side effects. You can exclude IDs before you approve. If you already gave the exact targets, operation, and reason, that counts as your choice. Before writing, the skill reads each issue again and drops any that are no longer eligible, explains what changed, and asks you to approve again.
+
+A false-positive dismissal applies only to a whole issue in the Not real group, and sets the issue to [`dismissed`](/platform/issues#issue-status) with a reason and a redacted detail. Approving one dismissal never extends to other issues that share its cause. For a batch, the skill reports applied, already applied, skipped, failed, and unknown IDs separately.
+
+An approval covers one operation. Claiming an issue doesn’t create a ticket, editing local code doesn’t deploy it, and registering a fix doesn’t resolve the issue. The skill never sends or resends messages to your customers, replays production work, or deploys. A code edit is a separate task that you ask for. When Lemma offers no operation for a requested write, the skill shows a local preview and says it wasn’t applied.
+
+## Where the skill keeps its working files
+
+The skill keeps the queue roster, its assessments, and the evidence for each cause in a private, per-run scratch directory with restricted permissions. It doesn’t write them to your repository, a tracker, or a shared chat channel, and keeps personal details and raw customer text out of them. Its scripts run offline and don’t contact Lemma; the skill reads from and writes to Lemma only through your coding agent’s Lemma connection.
+
+Lemma stays the source of truth for each issue’s status. Each new triage reads the queue again, and the skill reuses earlier evidence only when the issue, its occurrences, the release, and the scope still match. A decision you made in an earlier view never counts as approval for a later write. On a new machine, or after the conversation loses context, the skill rebuilds from Lemma.
 
 ## Limits of this version
 
-Each limit is a case where a verdict can be wrong or incomplete:
+Each limit is a case where a group or count can be incomplete:
 
-- **A trace that stops before the result**: when the flagged step is in the middle of a run and the next step reads a database, the skill can stop there and call a harmless case real. The skill prints “The trace ends before the result” under such a finding.
-- **How often something happens**: Lemma can’t select traces by code path, so the count on a finding is a sample unless the finding says “complete”.
-- **Your intent**: the skill reads your rules from your code. Where none covers a case, it asks you.
+- **A trace that can’t be opened**: the issue stays unsure, with the missing source named. It never becomes not real
+- **Partial clearance**: a cleared issue is proposed for dismissal only when the whole filed claim was covered. A cleared sample keeps it unsure
+- **Counts**: counts from flagged traces are samples unless the population is known, and the skill gives no rate from flagged traces alone
+- **Missing release**: without a release on the trace, the code check says “version unverified”, and a conclusion that depends on that version stays qualified
+- **Effort per issue**: the skill spends up to 25 tool calls per issue, or 6 per cause if that’s more. A cause it doesn’t reach is `Undetermined`
+- **Issues without occurrences**: the Lemma connection lists only open issues that still have occurrences, so the header carries a coverage note when others might exist
+- **After a fix**: a confirmed issue can stay confirmed after a deployed fix. Zero new occurrences without traffic that would trigger the issue proves little
+- **Interrupted runs**: when a run stops early, the sheet shows the issues it assessed and counts the rest as unchecked
 
 ## Related pages
 
 <CardGroup cols={2}>
   <Card title="Checking issues against your code" href="/guides/checking-issues-against-your-code">
-    Install the skill and run a brief.
+    Install the skill and run a triage.
   </Card>
   <Card title="Issues" href="/platform/issues">
     Status, priority, and how to open supporting traces.

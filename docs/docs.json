@@ -155,7 +155,7 @@
               "reference/setup-command",
               "reference/analytics-telemetry",
               "reference/analytics-query",
-              "reference/brief-output"
+              "reference/triage-output"
             ]
           }
         ]
@@ -209,6 +209,10 @@
     ]
   },
   "redirects": [
+    {
+      "source": "/reference/brief-output",
+      "destination": "/reference/triage-output"
+    },
     {
       "source": "/guides/raindrop-to-lemma",
       "destination": "/guides/migrations/raindrop"
