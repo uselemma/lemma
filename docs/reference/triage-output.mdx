@@ -11,7 +11,7 @@ The `lemma-triage` skill checks every open Lemma [issue](/platform/concepts#issu
 
 ## Example triage sheet
 
-The overview below comes from the skill’s example data for an invented product called Acme. It shows the header, the three groups, and a sheet number before each row and an issue ID after it:
+The overview below comes from the skill’s example data for an invented product called Acme. It shows the header, the three groups, and a sheet number before each row and an issue ID after it. Long lines are wrapped here to fit the page:
 
 ```text
 Lemma Triage / Acme
@@ -22,25 +22,36 @@ Confirmed · 10
 Showing the 3 urgent issues. To see the other 7, type "show all confirmed".
 
 1. First reminder due at noon. Three promised reminders are missing. 229
-2. Private details in intro emails. Eight emails disclosed details shared in confidence on Monday. 214
-3. Duplicate introductions. Three introductions were sent twice after retries. 237
+2. Private details in intro emails. Eight emails disclosed details shared in
+   confidence on Monday. 214
+3. Duplicate introductions. Three introductions were sent twice after
+   retries. 237
+```
 
+The other two groups follow, each with its own count and caption:
+
+```text
 Not real · 10
-Showing 3 of 10 proposed dismissals and what cleared them. To see the other 7, type "show all not real".
+Showing 3 of 10 proposed dismissals and what cleared them.
+To see the other 7, type "show all not real".
 
 11. Missing opt-out link. The footer added the link to all four sent emails. 181
 12. Duplicate reminder. Two log events correspond to one provider send. 184
 13. Wrong meeting time. The sent invite shows the correct local time. 187
 
 Unsure · 12
-Showing 3 of 12, each with the question that would settle it. To see the other 9, type "show all unsure".
+Showing 3 of 12, each with the question that would settle it.
+To see the other 9, type "show all unsure".
 
-21. Possible duplicate email. Did the provider accept the first send attempt? 219
-22. Former teammates matched. Should the product exclude these introductions? 221
-23. Possible wrong meeting link. Which booking was active when the invite was sent? 225
+21. Possible duplicate email. Did the provider accept the first send
+    attempt? 219
+22. Former teammates matched. Should the product exclude these
+    introductions? 221
+23. Possible wrong meeting link. Which booking was active when the invite
+    was sent? 225
 ```
 
-The sheet ends with “Type an issue’s number to see its evidence, code check and actions.” In a chat or a coding agent that renders Markdown, the same words appear with bold headings and IDs in inline code.
+The sheet ends with this line: “Type an issue’s number to see its evidence, code check and actions.” A coding agent that renders Markdown shows the same words with bold headings. It shows each ID in inline code.
 
 ## Header and coverage line
 
@@ -75,7 +86,12 @@ The skill gives each cause the first verdict that fits:
 | `Needs a decision` | What the person got is known, and no rule covers it. The skill asks you one yes or no question |
 | `Undetermined` | A fact is missing. The skill names it and who has it, sometimes as “Real if…” or “Cleared if…” |
 
-A rule is an instruction to your model, a tool or field description, a code comment, a test, or something your product told that person earlier, such as an offer or a receipt.
+A rule is one of these:
+
+- An instruction to your model
+- A tool or field description
+- A code comment or a test
+- Something your product told that person earlier, such as an offer or a receipt
 
 ### Evidence levels
 
@@ -94,7 +110,13 @@ A `Run` or `Read` level needs a code citation: file, line, release, and the quot
 
 An issue is confirmed when at least one cause is `Real` and its verdict evidence is `Run`, `Read`, or `Trace`. The issue counts once, however many causes it has. When other causes in a confirmed issue are still open, its row says “Other claims remain open.”
 
-Urgent is a subset of confirmed. An urgent issue has a stated reason to act now, such as a promised action that can still happen before a known deadline, continuing privacy exposure, or repeated sends on an active path. Urgent issues come first in the Confirmed group. The issue’s priority in Lemma doesn’t decide urgency.
+Urgent is a subset of confirmed. An urgent issue has a stated reason to act now, such as:
+
+- A promised action that can still happen before a known deadline
+- Continuing privacy exposure
+- Repeated sends on an active path
+
+Urgent issues come first in the Confirmed group. The issue’s priority in Lemma doesn’t decide urgency.
 
 ### Not real
 
@@ -165,7 +187,9 @@ Every write follows a preview that names the operation, the exact issue IDs, the
 
 A false-positive dismissal applies only to a whole issue in the Not real group, and sets the issue to [`dismissed`](/platform/issues#issue-status) with a reason and a redacted detail. Approving one dismissal never extends to other issues that share its cause. For a batch, the skill reports applied, already applied, skipped, failed, and unknown IDs separately.
 
-An approval covers one operation. Claiming an issue doesn’t create a ticket, editing local code doesn’t deploy it, and registering a fix doesn’t resolve the issue. The skill never sends or resends messages to your customers, replays production work, or deploys. A code edit is a separate task that you ask for. When Lemma offers no operation for a requested write, the skill shows a local preview and says it wasn’t applied.
+An approval covers one operation. Claiming an issue doesn’t create a ticket, editing local code doesn’t deploy it, and registering a fix doesn’t resolve the issue. The skill never sends or resends messages to your customers, replays production work, or deploys.
+
+A code edit is a separate task that you ask for. When Lemma offers no operation for a requested write, the skill shows a local preview and says it wasn’t applied.
 
 ## Where the skill keeps its working files
 
