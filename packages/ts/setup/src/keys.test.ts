@@ -302,7 +302,7 @@ describe("existing keys", () => {
     "leaves a lemma server that sends %s as it is, never asking Lemma about it or signing in",
     async (_case, authorization) => {
       const lemma = {
-        url: "https://api.uselemma.ai/mcp/",
+        url: TRAILING_SLASH_URL,
         headers: { Authorization: authorization },
       };
       const run = await withCursorServer(lemma);
