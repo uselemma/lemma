@@ -9,6 +9,14 @@ meta:
   audience: "Engineers using the Python tracing SDK"
 ---
 
+<Update label="7.17.1" description="December 8, 2026" tags={["Bug fixes", "[Tracing]"]} rss={{ title: "Rate-limited trace uploads wait for Retry-After" }}>
+
+  ## Tracing
+
+  - **Rate-limited uploads:** After a 429, automatic delivery honors `Retry-After` when the retry fits within its delivery budget. If the retry can’t fit, the SDK reports the dropped trace. See [Delivery and retries](/tracing/instrumentation/traces#delivery-and-retries).
+
+</Update>
+
 <Update label="7.17.0" description="December 6, 2026" tags={["New releases", "[Tracing]"]} rss={{ title: "Record a background tool result that arrives in a later run" }}>
 
   ## Tracing

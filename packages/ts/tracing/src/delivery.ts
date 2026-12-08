@@ -45,8 +45,7 @@ export const SHUTDOWN_TIMEOUT_MS = 5_000;
  */
 export const INGEST_RETRY_BASE_DELAY_MS = 500;
 /**
- * Ceiling for one retry delay, a server `Retry-After` included, so a
- * rate-limited send cannot hold the caller's request for long.
+ * Cap for ordinary backoff. A 429's `Retry-After` can use the delivery budget.
  */
 export const INGEST_RETRY_MAX_DELAY_MS = 2_000;
 
@@ -222,10 +221,7 @@ export function ingestRetryDelayMs(
 ): number {
   const backoff = INGEST_RETRY_BASE_DELAY_MS * 2 ** (retry - 1);
   const jittered = backoff / 2 + random() * (backoff / 2);
-  return Math.min(
-    INGEST_RETRY_MAX_DELAY_MS,
-    Math.max(jittered, retryAfterMs ?? 0),
-  );
+  return Math.max(Math.min(INGEST_RETRY_MAX_DELAY_MS, jittered), retryAfterMs ?? 0);
 }
 
 /** How many sends one delivery makes, and how long they may take. */
@@ -247,7 +243,10 @@ export const AWAITED_DELIVERY: DeliveryBudget = {
 export const BACKGROUND_DELIVERY: DeliveryBudget = {
   maxAttempts: INGEST_MAX_ATTEMPTS,
   requestTimeoutMs: INGEST_REQUEST_TIMEOUT_MS,
-  totalTimeoutMs: Number.POSITIVE_INFINITY,
+  // Preserve the previous worst case even when a 429 needs a longer wait.
+  totalTimeoutMs:
+    INGEST_MAX_ATTEMPTS * INGEST_REQUEST_TIMEOUT_MS +
+    (INGEST_MAX_ATTEMPTS - 1) * INGEST_RETRY_MAX_DELAY_MS,
 };
 
 /** `ingest()`: one send that throws, so the producer can retry. */
@@ -373,12 +372,16 @@ async function sendOnce(
         ...(hint ? { hint } : {}),
       });
       const error = new IngestError(response.status, body);
+      const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
       return {
         ok: false,
         error,
         reason: ingestFailureReason(response.status, body),
         retryable: error.retryable,
-        retryAfterMs: parseRetryAfterMs(response.headers.get("retry-after")),
+        retryAfterMs:
+          response.status === 429 || retryAfterMs === null
+            ? retryAfterMs
+            : Math.min(INGEST_RETRY_MAX_DELAY_MS, retryAfterMs),
       };
     }, timeoutMs);
   } catch (error) {
@@ -424,5 +427,8 @@ export async function deliver(
       delayMs,
     });
     await sleep(delayMs);
+    if (Date.now() >= deadline) {
+      return failedAfter(attempts, attempt, "ceiling", totalTimeoutMs);
+    }
   }
 }

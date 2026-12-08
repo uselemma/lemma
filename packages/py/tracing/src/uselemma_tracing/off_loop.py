@@ -18,11 +18,7 @@ from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextvars import Context, copy_context
 from typing import Callable, Literal
 
-from .delivery import (
-    INGEST_MAX_ATTEMPTS,
-    INGEST_REQUEST_TIMEOUT_SECONDS,
-    INGEST_RETRY_MAX_DELAY_SECONDS,
-)
+from .delivery import INGEST_TOTAL_TIMEOUT_SECONDS
 from .dropped_traces import report_dropped_trace
 
 # Fire-and-forget worker threads. A few keep deliveries from queueing behind
@@ -38,15 +34,9 @@ OFF_LOOP_MAX_BACKLOG = 1_000
 # an outage, concurrent awaited and deadline-bounded deliveries beyond this
 # many queue; each is still delivered or reported.
 AWAITED_WORKERS = min(32, (os.cpu_count() or 1) + 4)
-# One delivery's worst case: every attempt times out and every retry waits the
-# longest backoff. Flush and exit wait at most this long for queued deliveries,
-# for parity with TypeScript, whose concurrent deliveries all finish within one
-# retry budget. A delivery already sending finishes on its own budget, so exit
-# can take up to about twice this.
-OFF_LOOP_DRAIN_DEADLINE_SECONDS = (
-    INGEST_MAX_ATTEMPTS * INGEST_REQUEST_TIMEOUT_SECONDS
-    + (INGEST_MAX_ATTEMPTS - 1) * INGEST_RETRY_MAX_DELAY_SECONDS
-)
+# Flush and exit give queued deliveries one delivery budget to drain.
+# A delivery already sending can take up to one more budget at exit.
+OFF_LOOP_DRAIN_DEADLINE_SECONDS = INGEST_TOTAL_TIMEOUT_SECONDS
 
 # Causes for the drops reported here; each completes "dropped trace <id> ...".
 _BACKLOG_FULL = "before sending: delivery backlog full"
