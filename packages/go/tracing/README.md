@@ -182,7 +182,9 @@ Pass your own `*http.Client` in `Config.HTTPClient` for a proxy or custom transp
 
 ### Long strings and binary data
 
-The client cuts every string longer than 65,536 characters (Unicode code points, as the Python client counts them) and ends it with `…[truncated N chars]`, as the TypeScript and Python clients do. A `[]byte` passed as a value, or inside a `map[string]any` or `[]any`, is sent as `[binary N bytes]`; a `[]byte` field of a struct is still sent as base64. Every value is serialized when you pass it, so later changes to a message slice don't alter a span that already captured it.
+The client cuts every content string longer than 65,536 characters (Unicode code points, as the Python client counts them) and ends it with `…[truncated N chars]`, as the TypeScript and Python clients do. It sends identifier fields such as names, IDs, `model`, and `provider` as given, and Lemma truncates a trace or span name longer than the ingest name cap. [Size caps and serialization](https://docs.uselemma.ai/reference/trace-contract#size-caps-and-serialization) lists every SDK and ingest cap.
+
+A `[]byte` passed as a value, or inside a `map[string]any` or `[]any`, is sent as `[binary N bytes]`; a `[]byte` field of a struct is still sent as base64. Every value is serialized when you pass it, so later changes to a message slice don't alter a span that already captured it.
 
 A value `encoding/json` can't serialize, such as a channel, a reference cycle, or anything that contains `NaN` or an infinity, is sent as the string `[unserializable: <type>]`, and the rest of the trace is kept.
 
