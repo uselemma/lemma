@@ -12,7 +12,7 @@ import {
   UnsupportedConfigError,
 } from "./formats.js";
 
-const URL_ = "https://api.uselemma.ai/mcp/";
+const URL_ = "https://api.uselemma.ai/mcp";
 const OLD = "lemma_sk_old_admin_0123456789";
 
 describe("an existing lemma server", () => {

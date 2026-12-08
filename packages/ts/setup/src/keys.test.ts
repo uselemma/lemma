@@ -192,7 +192,7 @@ describe("existing keys", () => {
         `Add LEMMA_BASE_URL=${run.api.url} where the app loads its environment`,
       );
       expect(await cursorEntry(run.home)).toEqual({
-        url: `${run.api.url}/mcp/`,
+        url: `${run.api.url}/mcp`,
       });
       expect(printed(run)).not.toContain("Lemma setup finished.");
     },

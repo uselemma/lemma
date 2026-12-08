@@ -73,9 +73,13 @@ export type McpTarget =
 /** A target setup writes the `lemma` server into. */
 export type PlaceableMcpTarget = ClaudeCliTarget | McpFileTarget;
 
-/** The Lemma MCP server's URL for a Lemma API URL. */
+/**
+ * The Lemma MCP server's URL for a Lemma API URL: the spelling its
+ * protected-resource metadata names. An entry at `/mcp/` from an earlier
+ * release is still a `lemma` entry, so setup replaces or keeps it by name.
+ */
 export function mcpServerUrl(apiUrl: LemmaApiUrl): string {
-  return `${apiUrl}/mcp/`;
+  return `${apiUrl}/mcp`;
 }
 
 /** An MCP config as setup sees it: one it may edit (or create), or not, and why. */

@@ -20,7 +20,7 @@ export const PROJECT_ID = "3f0c6a52-0d6e-4a7b-9a51-2f4e2b9a6c11";
 export const INGEST_KEY = "lemma_sk_ingest_0123456789abcdef";
 export const EXISTING_KEY = "lemma_sk_existing_00112233445566";
 /** The `lemma` server setup writes for a production run. */
-export const PRODUCTION_MCP_ENTRY = { url: `${DEFAULT_API_URL}/mcp/` };
+export const PRODUCTION_MCP_ENTRY = { url: `${DEFAULT_API_URL}/mcp` };
 
 export const approvedWithKey = approved({
   project_id: PROJECT_ID,
