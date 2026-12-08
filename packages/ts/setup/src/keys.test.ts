@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { EXIT_CODES } from "./errors.js";
 import { cursorConfigPath } from "./mcp/paths.js";
 import { setupPaths } from "./setup-paths.js";
+import { TRAILING_SLASH_URL } from "./testing/mcp.js";
 import {
   approved,
   keyDescription,
@@ -325,7 +326,7 @@ describe("existing keys", () => {
   );
 
   it("replaces a lemma server that sends no key, and signs in to it", async () => {
-    const run = await withCursorServer({ url: "https://old/mcp/" });
+    const run = await withCursorServer({ url: TRAILING_SLASH_URL });
     await run.start();
     expect(run.api.paths()).toEqual(["POST /setup/device-authorizations"]);
     await expect(run.wait()).resolves.toEqual({ status: "approved" });

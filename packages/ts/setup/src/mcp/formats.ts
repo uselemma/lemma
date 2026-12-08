@@ -256,7 +256,7 @@ function codexWithLemma(source: string, url: string): string {
   ].join(lineEnding(source));
 }
 
-const CHECK_URL = "https://lemma.invalid/mcp";
+const CHECK_URL = "https://lemma.invalid/mcp/";
 
 /**
  * Codex's `config.toml`: a `[mcp_servers.lemma]` table with `url` (Codex's
