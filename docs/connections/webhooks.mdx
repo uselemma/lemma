@@ -20,9 +20,9 @@ Choose from these issue events when you configure a subscription:
 | -- | -- |
 | `issue.created` | Lemma creates an issue |
 | `issue.resolved` | You or an integration resolves an issue |
-| `issue.dismissed` | An issue moves to dismissed |
+| `issue.dismissed` | Lemma records a dismissal, including grouping merges that set `issue.close_feedback.dismissal_reason` to `merged_duplicate` |
 | `issue.reopened` | You reopen an issue or Lemma records a recurrence. Matching evidence does not reopen a dismissed issue. |
-| `issue.merged` | Lemma merges an issue into another issue |
+| `issue.merged` | Lemma retires an issue after merging it into another issue. This event includes the destination and reports `issue.status` as `dismissed`. |
 
 ## Set up an endpoint
 
@@ -36,9 +36,11 @@ Register a receiver, save its signing secret, and verify deliveries before proce
     Copy the signing secret to your receiver’s secret manager. Lemma shows it once. If you regenerate it, replace the secret in your receiver.
   </Step>
   <Step title="Verify signature and timestamp">
-    Before requiring V2 on any endpoint, ask the [Lemma support team](/connections/slack#request-the-lemma-support-channel) to confirm the rollout is complete for your environment. That includes finishing in-flight sends from older delivery workers. Until then, the legacy signature can authenticate the body, but it cannot authenticate the send time.
+    Before requiring V2, email [Lemma support](mailto:support@uselemma.ai) or use your [Lemma support channel](/connections/slack#request-the-lemma-support-channel). Ask support to confirm that the rollout and in-flight sends from older delivery workers are complete for your environment. Until then, the legacy signature can authenticate the body, but it cannot authenticate the send time.
 
-    Verify `X-Lemma-Signature-V2` before you process the event. Compute the hash-based message authentication code (HMAC) with SHA-256 over the exact `X-Lemma-Timestamp` value, one literal `.`, and the raw body bytes. Use the signing secret as a UTF-8 string, not as hex-decoded bytes.
+    Use the examples below to check V2, but don’t reject deliveries based on V2 until you complete the **Test delivery** step. The examples reject legacy-only deliveries. After switching, verify `X-Lemma-Signature-V2` before processing each event.
+
+    Compute the hash-based message authentication code (HMAC) with SHA-256 over the exact `X-Lemma-Timestamp` value, one literal `.`, and the raw body bytes. Use the signing secret as a UTF-8 string, not as hex-decoded bytes.
 
     Pass your raw request body, signing secret, and the values of `X-Lemma-Signature-V2` and `X-Lemma-Timestamp` to either example. Both examples reject timestamps more than five minutes away from the receiver’s clock, in either direction. The Python example requires Python 3.10 or later.
 
@@ -142,7 +144,9 @@ This example shows the main fields for `issue.created`:
 
 ## Delivery and retries
 
-Lemma counts a `2xx` response within 10 seconds as a successful delivery and retries failures with exponential backoff. You can review delivery history, status, and latency (not signing secrets) in **Settings → Webhooks → Delivery log**. Offload slow processing to a background job so you can return `2xx` immediately.
+Lemma counts a `2xx` response within 10 seconds as a successful delivery. For retryable failures, Lemma makes up to three attempts per endpoint, with a 5-second wait before the first retry and a 10-second wait before the second.
+
+Review delivery history, status, and latency in **Settings → Webhooks → Delivery log**. Offload slow processing to a background job so you can return `2xx` immediately.
 
 A timestamp check limits the age of a request but doesn’t make it unique. Retries can have a fresh send timestamp and the same transition `id`. Use the verified body’s `id` to process each issue event once.
 
