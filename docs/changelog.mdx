@@ -9,6 +9,34 @@ meta:
   audience: "People using the Lemma dashboard and API"
 ---
 
+<Update label="December 3, 2026" tags={["New releases", "Improvements", "Bug fixes", "[Traces]", "[Issues]", "[Dashboard]", "[Slack]", "[API]"]} rss={{ title: "Slack mentions need a reconnect, and trace search stays on processed traces" }}>
+
+  ## Traces
+
+  - **Search:** With **Show unprocessed** off, a [traces](/platform/traces) search page fills with processed traces.
+  - **Processed filter:** `POST /traces/query` and MCP `query_traces`, and `POST /traces/facets` and MCP `query_trace_facets`, accept `filters.has_issue_extraction`. `true` keeps processed traces.
+  - **Agent filter:** Filtering that list by agent counts that agent’s traces, so an empty processed list can say that unprocessed traces are hidden.
+
+  ## Issues
+
+  - **Merged link:** Opening a link to an issue Lemma merged into another issue opens that issue. Back does not return to the merged link.
+  - **Agent name:** A long agent name in the [issues](/platform/issues) table keeps its start and shortens the end. Hover the name to see all of it when it does not fit.
+
+  ## Dashboard
+
+  - **Reload:** When a project page, Setup, or the project setup dialog cannot load after an update, that view shows **Lemma was updated**. **Reload** loads the page again. On a project page, the sidebar stays up.
+  - **Retry:** Any other error rendering a project page, Setup, or that dialog shows **Something went wrong**. **Retry** tries that view again.
+
+  ## Slack
+
+  - **Mentions:** A new Slack connect, and a reconnect, lets Lemma see an @mention and the replies in that thread. A workspace that connected earlier still needs a reconnect. See [Slack](/connections/slack).
+
+  ## API
+
+  - **Trace ingest:** `POST /traces/ingest` now requires `schema_version` `1`. A body that leaves it out is HTTP 400 and is not stored. A request with no content type is HTTP 415 and is not stored. Send `Content-Type: application/json`. See [Trace contract](/reference/trace-contract).
+
+</Update>
+
 <Update label="December 2, 2026" tags={["New releases", "[Slack]"]} rss={{ title: "Slack alerts reply with evidence in their thread" }}>
 
   ## Slack
