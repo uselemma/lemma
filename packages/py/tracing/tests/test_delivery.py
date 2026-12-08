@@ -133,11 +133,11 @@ def test_ingest_retry_delay_doubles_with_jitter():
     assert ingest_retry_delay_seconds(2, None, lambda: 1.0) == base * 2
 
 
-def test_ingest_retry_delay_honors_retry_after_up_to_the_cap():
+def test_ingest_retry_delay_uses_retry_after_as_a_minimum():
     base = INGEST_RETRY_BASE_DELAY_SECONDS
     assert ingest_retry_delay_seconds(1, 1.0, lambda: 0.0) == 1.0
     assert ingest_retry_delay_seconds(1, 0.0, lambda: 1.0) == base
-    assert ingest_retry_delay_seconds(1, 60.0, lambda: 0.0) == INGEST_RETRY_MAX_DELAY_SECONDS
+    assert ingest_retry_delay_seconds(1, 23.0, lambda: 0.0) == 23.0
 
 
 def test_deliver_returns_the_delivered_response():
@@ -161,6 +161,17 @@ def test_deliver_retries_a_5xx_up_to_the_last_attempt(retry_sleeps):
     )
     assert len(calls) == INGEST_MAX_ATTEMPTS
     assert len(retry_sleeps) == INGEST_MAX_ATTEMPTS - 1
+
+
+def test_deliver_retries_a_slow_custom_transport_after_a_503(monkeypatch, retry_sleeps):
+    elapsed = iter([0.0, 25.0])
+    monkeypatch.setattr("uselemma_tracing.delivery.monotonic", lambda: next(elapsed, 25.0))
+    responses = iter([(503, "busy", {}), (201, "{}", {})])
+
+    result = deliver(lambda: next(responses), LOG, max_attempts=INGEST_MAX_ATTEMPTS)
+
+    assert isinstance(result, Delivered)
+    assert len(retry_sleeps) == 1
 
 
 def test_deliver_does_not_retry_a_rejected_request(retry_sleeps):
@@ -187,13 +198,32 @@ def test_deliver_retries_a_transport_error(retry_sleeps):
     assert len(calls) == INGEST_MAX_ATTEMPTS
 
 
-def test_deliver_waits_out_a_parsed_retry_after(retry_sleeps):
-    responses = iter([(429, "slow down", {"retry-after": "1"}), (201, "{}", {})])
+@pytest.mark.parametrize(
+    "status, retry_after, delay",
+    [(429, "23", 23.0), (503, "60", INGEST_RETRY_MAX_DELAY_SECONDS)],
+)
+def test_deliver_waits_out_a_parsed_retry_after(status, retry_after, delay, retry_sleeps):
+    responses = iter([(status, "slow down", {"retry-after": retry_after}), (201, "{}", {})])
 
     result = deliver(lambda: next(responses), LOG, max_attempts=INGEST_MAX_ATTEMPTS)
 
     assert isinstance(result, Delivered)
-    assert retry_sleeps == [1.0]
+    assert retry_sleeps == [delay]
+
+
+def test_deliver_skips_a_retry_after_beyond_its_remaining_delivery_budget(
+    monkeypatch, retry_sleeps
+):
+    elapsed = iter([0.0, 9.0])
+    monkeypatch.setattr("uselemma_tracing.delivery.monotonic", lambda: next(elapsed, 9.0))
+    post, calls = _counting((429, "slow down", {"retry-after": "23"}))
+
+    result = deliver(post, LOG, max_attempts=INGEST_MAX_ATTEMPTS)
+
+    assert isinstance(result, DeliveryFailure)
+    assert "delivery ceiling" in result.cause
+    assert len(calls) == 1
+    assert retry_sleeps == []
 
 
 def test_deliver_lets_base_exceptions_propagate():

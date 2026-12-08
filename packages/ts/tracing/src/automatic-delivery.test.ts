@@ -235,13 +235,13 @@ describe("automatic trace delivery", () => {
     },
   );
 
-  it("waits out a 429 Retry-After before resending", async () => {
+  it("waits out a 429 Retry-After longer than the backoff cap", async () => {
     const fetchMock = vi
       .fn()
       .mockResolvedValueOnce(
         new Response("slow down", {
           status: 429,
-          headers: { "retry-after": "1" },
+          headers: { "retry-after": "5" },
         }),
       )
       .mockResolvedValue(new Response("{}", { status: 201 }));
@@ -250,7 +250,7 @@ describe("automatic trace delivery", () => {
     vi.useFakeTimers();
     try {
       const pending = lemma.trace("support-agent", async () => "ok");
-      await vi.advanceTimersByTimeAsync(999);
+      await vi.advanceTimersByTimeAsync(4_999);
       expect(fetchMock).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(1);
       expect(fetchMock).toHaveBeenCalledTimes(2);

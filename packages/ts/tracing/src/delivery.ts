@@ -45,10 +45,13 @@ export const SHUTDOWN_TIMEOUT_MS = 5_000;
  */
 export const INGEST_RETRY_BASE_DELAY_MS = 500;
 /**
- * Ceiling for one retry delay, a server `Retry-After` included, so a
- * rate-limited send cannot hold the caller's request for long.
+ * Cap for ordinary backoff. A 429's `Retry-After` can use the delivery budget.
  */
 export const INGEST_RETRY_MAX_DELAY_MS = 2_000;
+/** Preserve the previous worst case when a background 429 needs a longer wait. */
+export const BACKGROUND_INGEST_TOTAL_TIMEOUT_MS =
+  INGEST_MAX_ATTEMPTS * INGEST_REQUEST_TIMEOUT_MS +
+  (INGEST_MAX_ATTEMPTS - 1) * INGEST_RETRY_MAX_DELAY_MS;
 
 /**
  * What `ingest()` throws when Lemma rejects a trace with a non-2xx status.
@@ -222,10 +225,7 @@ export function ingestRetryDelayMs(
 ): number {
   const backoff = INGEST_RETRY_BASE_DELAY_MS * 2 ** (retry - 1);
   const jittered = backoff / 2 + random() * (backoff / 2);
-  return Math.min(
-    INGEST_RETRY_MAX_DELAY_MS,
-    Math.max(jittered, retryAfterMs ?? 0),
-  );
+  return Math.max(Math.min(INGEST_RETRY_MAX_DELAY_MS, jittered), retryAfterMs ?? 0);
 }
 
 /** How many sends one delivery makes, and how long they may take. */
@@ -234,6 +234,8 @@ export type DeliveryBudget = {
   requestTimeoutMs: number;
   /** Ceiling for all attempts and backoff together. */
   totalTimeoutMs: number;
+  /** Leave a full send after waiting on a 429, as Python must for urllib. */
+  reserveRateLimitedRequestTimeout?: boolean;
 };
 
 /** A trace the caller created, which a request may be waiting on. */
@@ -247,7 +249,8 @@ export const AWAITED_DELIVERY: DeliveryBudget = {
 export const BACKGROUND_DELIVERY: DeliveryBudget = {
   maxAttempts: INGEST_MAX_ATTEMPTS,
   requestTimeoutMs: INGEST_REQUEST_TIMEOUT_MS,
-  totalTimeoutMs: Number.POSITIVE_INFINITY,
+  totalTimeoutMs: BACKGROUND_INGEST_TOTAL_TIMEOUT_MS,
+  reserveRateLimitedRequestTimeout: true,
 };
 
 /** `ingest()`: one send that throws, so the producer can retry. */
@@ -332,13 +335,14 @@ function stopReason(
   attempt: SendFailed,
   attempts: number,
   maxAttempts: number,
-  timing: { deadline: number; delayMs: number },
+  timing: { deadline: number; delayMs: number; latestRetry: number },
 ): StopReason | undefined {
   if (!attempt.retryable) return "rejected";
-  const now = Date.now();
+  const now = performance.now();
   if (now >= timing.deadline) return "ceiling";
   if (attempts >= maxAttempts) return "attempts";
-  if (now + timing.delayMs >= timing.deadline) return "ceiling";
+  const retryAt = now + timing.delayMs;
+  if (retryAt >= timing.deadline || retryAt > timing.latestRetry) return "ceiling";
   return undefined;
 }
 
@@ -347,41 +351,65 @@ type SendFailed = {
   error: unknown;
   reason: string;
   retryable: boolean;
+  rateLimited: boolean;
   retryAfterMs: number | null;
 };
 
 type SendAttempt = { ok: true; response: Response } | SendFailed;
+
+function failedResponse(
+  response: Response,
+  body: string,
+  log: DeliveryLogFields,
+  retryAfterMs: number | null,
+): SendFailed {
+  const hint = ingestFailureHint(response.status, body);
+  lemmaDebug("client", "trace ingest failed", {
+    ...log,
+    status: response.status,
+    body,
+    ...pickResponseHeaders(response.headers),
+    ...(hint ? { hint } : {}),
+  });
+  const error = new IngestError(response.status, body);
+  return {
+    ok: false,
+    error,
+    reason: ingestFailureReason(response.status, body),
+    retryable: error.retryable,
+    rateLimited: response.status === 429 && retryAfterMs !== null,
+    retryAfterMs:
+      response.status === 429 || retryAfterMs === null
+        ? retryAfterMs
+        : Math.min(INGEST_RETRY_MAX_DELAY_MS, retryAfterMs),
+  };
+}
 
 /** Send once under the request timeout and classify the outcome. */
 async function sendOnce(
   post: PostIngest,
   log: DeliveryLogFields,
   timeoutMs: number,
+  canRetry: boolean,
 ): Promise<SendAttempt> {
+  let rateLimit: { response: Response; retryAfterMs: number } | undefined;
   try {
     return await withIngestTimeout<SendAttempt>(async (signal) => {
       const response = await post(signal);
       if (response.ok) return { ok: true, response };
 
+      const retryAfterMs = parseRetryAfterMs(response.headers.get("retry-after"));
+      // Retry timing still depends on the headers if reading the body hangs.
+      if (canRetry && response.status === 429 && retryAfterMs !== null) {
+        rateLimit = { response, retryAfterMs };
+      }
       const body = await response.text().catch(() => "");
-      const hint = ingestFailureHint(response.status, body);
-      lemmaDebug("client", "trace ingest failed", {
-        ...log,
-        status: response.status,
-        body,
-        ...pickResponseHeaders(response.headers),
-        ...(hint ? { hint } : {}),
-      });
-      const error = new IngestError(response.status, body);
-      return {
-        ok: false,
-        error,
-        reason: ingestFailureReason(response.status, body),
-        retryable: error.retryable,
-        retryAfterMs: parseRetryAfterMs(response.headers.get("retry-after")),
-      };
+      return failedResponse(response, body, log, retryAfterMs);
     }, timeoutMs);
   } catch (error) {
+    if (rateLimit) {
+      return failedResponse(rateLimit.response, "", log, rateLimit.retryAfterMs);
+    }
     lemmaDebug("client", "trace ingest failed", {
       ...log,
       error: describeSendError(error),
@@ -391,6 +419,7 @@ async function sendOnce(
       error,
       reason: describeSendError(error),
       retryable: true,
+      rateLimited: false,
       retryAfterMs: null,
     };
   }
@@ -406,15 +435,21 @@ export async function deliver(
   budget: DeliveryBudget,
 ): Promise<DeliveryResult> {
   const { maxAttempts, requestTimeoutMs, totalTimeoutMs } = budget;
-  const deadline = Date.now() + totalTimeoutMs;
+  const deadline = performance.now() + totalTimeoutMs;
+  let extendedBackoff = false;
   for (let attempts = 1; ; attempts += 1) {
-    const timeoutMs = Math.min(requestTimeoutMs, deadline - Date.now());
-    const attempt = await sendOnce(post, log, timeoutMs);
+    const timeoutMs = Math.min(requestTimeoutMs, deadline - performance.now());
+    const attempt = await sendOnce(post, log, timeoutMs, attempts < maxAttempts);
     if (attempt.ok) return { ok: true, response: attempt.response };
     const delayMs = ingestRetryDelayMs(attempts, attempt.retryAfterMs);
+    const reserveTimeout =
+      budget.reserveRateLimitedRequestTimeout &&
+      (attempt.rateLimited || extendedBackoff);
+    const latestRetry = reserveTimeout ? deadline - requestTimeoutMs : deadline;
     const stop = stopReason(attempt, attempts, maxAttempts, {
       deadline,
       delayMs,
+      latestRetry,
     });
     if (stop) return failedAfter(attempts, attempt, stop, totalTimeoutMs);
     lemmaDebug("client", "retrying trace ingest", {
@@ -424,5 +459,10 @@ export async function deliver(
       delayMs,
     });
     await sleep(delayMs);
+    const now = performance.now();
+    if (now >= deadline || now > latestRetry) {
+      return failedAfter(attempts, attempt, "ceiling", totalTimeoutMs);
+    }
+    extendedBackoff ||= delayMs > INGEST_RETRY_MAX_DELAY_MS;
   }
 }

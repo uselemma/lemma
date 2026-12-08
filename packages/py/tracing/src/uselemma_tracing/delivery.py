@@ -4,7 +4,7 @@ import json
 import math
 import random as _random
 from dataclasses import dataclass
-from time import sleep
+from time import monotonic, sleep
 from typing import Any, Callable, Mapping, Union
 
 from .debug_delivery import pick_response_headers
@@ -26,9 +26,13 @@ INGEST_REQUEST_TIMEOUT_SECONDS = 10.0
 # Delay before the first retry; each later retry doubles it. Jitter keeps
 # clients that failed together from retrying in lockstep.
 INGEST_RETRY_BASE_DELAY_SECONDS = 0.5
-# Ceiling for one retry delay, a server Retry-After included, so a rate-limited
-# send cannot hold the caller for long.
+# Cap for ordinary backoff. A 429's Retry-After can use the delivery budget.
 INGEST_RETRY_MAX_DELAY_SECONDS = 2.0
+# Preserve the previous worst case for retries and pending-delivery drains.
+INGEST_TOTAL_TIMEOUT_SECONDS = (
+    INGEST_MAX_ATTEMPTS * INGEST_REQUEST_TIMEOUT_SECONDS
+    + (INGEST_MAX_ATTEMPTS - 1) * INGEST_RETRY_MAX_DELAY_SECONDS
+)
 
 # One POST of a serialized payload; the client owns the URL and credentials.
 # Response header keys are lowercase.
@@ -56,6 +60,7 @@ class _SendFailed:
     error: Exception
     reason: str
     retryable: bool
+    status: int | None
     retry_after_seconds: float | None
 
 
@@ -67,10 +72,15 @@ def failed_before_sending(error: Exception) -> DeliveryFailure:
     return DeliveryFailure(error=error, cause=f"before sending: {describe_error(error)}")
 
 
-def _failed_after(attempts: int, attempt: _SendFailed) -> DeliveryFailure:
+def _failed_after(
+    attempts: int, attempt: _SendFailed, *, ceiling: bool = False
+) -> DeliveryFailure:
+    suffix = (
+        f" ({INGEST_TOTAL_TIMEOUT_SECONDS:g}s delivery ceiling reached)" if ceiling else ""
+    )
     return DeliveryFailure(
         error=attempt.error,
-        cause=f"after {attempts} attempt{'' if attempts == 1 else 's'}: {attempt.reason}",
+        cause=f"after {attempts} attempt{'' if attempts == 1 else 's'}: {attempt.reason}{suffix}",
     )
 
 
@@ -192,7 +202,7 @@ def ingest_retry_delay_seconds(
     """Delay before retry number ``retry`` (1-based)."""
     backoff = INGEST_RETRY_BASE_DELAY_SECONDS * 2 ** (retry - 1)
     jittered = backoff / 2 + random() * (backoff / 2)
-    return min(INGEST_RETRY_MAX_DELAY_SECONDS, max(jittered, retry_after_seconds or 0.0))
+    return max(min(INGEST_RETRY_MAX_DELAY_SECONDS, jittered), retry_after_seconds or 0.0)
 
 
 def _send_once(post: PostIngest, log_fields: Mapping[str, Any]) -> _SendAttempt:
@@ -215,6 +225,9 @@ def _send_once(post: PostIngest, log_fields: Mapping[str, Any]) -> _SendAttempt:
             **pick_response_headers(headers),
             **({"hint": hint} if hint else {}),
         )
+        retry_after = parse_retry_after_seconds(headers.get("retry-after"))
+        if status != 429 and retry_after is not None:
+            retry_after = min(INGEST_RETRY_MAX_DELAY_SECONDS, retry_after)
         return _SendFailed(
             error=RuntimeError(
                 "uselemma-tracing: failed to ingest trace: "
@@ -222,7 +235,8 @@ def _send_once(post: PostIngest, log_fields: Mapping[str, Any]) -> _SendAttempt:
             ),
             reason=ingest_failure_reason(status, text),
             retryable=is_retryable_ingest_status(status),
-            retry_after_seconds=parse_retry_after_seconds(headers.get("retry-after")),
+            status=status,
+            retry_after_seconds=retry_after,
         )
     except Exception as exc:
         _lemma_debug(
@@ -232,6 +246,7 @@ def _send_once(post: PostIngest, log_fields: Mapping[str, Any]) -> _SendAttempt:
             error=exc,
             reason=describe_error(exc),
             retryable=True,
+            status=None,
             retry_after_seconds=None,
         )
 
@@ -239,7 +254,13 @@ def _send_once(post: PostIngest, log_fields: Mapping[str, Any]) -> _SendAttempt:
 def deliver(
     post: PostIngest, log_fields: Mapping[str, Any], *, max_attempts: int
 ) -> DeliveryResult:
-    """Send up to ``max_attempts`` times, backing off between retryable failures."""
+    """Send up to ``max_attempts`` times, bounding rate-limited retries."""
+    # Leave room for the next send's full timeout. A custom transport owns
+    # its timeout, so the SDK can bound waits between sends only.
+    latest_retry = (
+        monotonic() + INGEST_TOTAL_TIMEOUT_SECONDS - INGEST_REQUEST_TIMEOUT_SECONDS
+    )
+    extended_backoff = False
     attempts = 0
     while True:
         attempts += 1
@@ -249,6 +270,11 @@ def deliver(
         if not attempt.retryable or attempts >= max_attempts:
             return _failed_after(attempts, attempt)
         delay = ingest_retry_delay_seconds(attempts, attempt.retry_after_seconds)
+        check_budget = extended_backoff or (
+            attempt.status == 429 and attempt.retry_after_seconds is not None
+        )
+        if check_budget and monotonic() + delay > latest_retry:
+            return _failed_after(attempts, attempt, ceiling=True)
         _lemma_debug(
             "client",
             "retrying trace ingest",
@@ -258,3 +284,6 @@ def deliver(
             delay_seconds=delay,
         )
         sleep(delay)
+        if check_budget and monotonic() > latest_retry:
+            return _failed_after(attempts, attempt, ceiling=True)
+        extended_backoff = extended_backoff or delay > INGEST_RETRY_MAX_DELAY_SECONDS
