@@ -12,6 +12,7 @@ import {
   place,
   plan,
   scriptedRun,
+  TRAILING_SLASH_URL,
   URL_,
 } from "../testing/mcp.js";
 import { shellWord } from "../shell.js";
@@ -136,7 +137,7 @@ describe("Claude Code's manual add", () => {
 });
 
 describe("Claude Code", () => {
-  const previousEntry = { type: "http", url: "https://old/mcp/" };
+  const previousEntry = { type: "http", url: TRAILING_SLASH_URL };
 
   async function claudeHome(
     entry: Record<string, unknown> | null,

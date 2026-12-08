@@ -22,6 +22,7 @@ meta:
   - **Go string cap:** The same section says the Go SDK’s 65,536-character cap doesn’t apply to identifier fields such as names, IDs, `model`, or `provider`.
   - **Payload byte cap fields:** [Payload shaping hooks and sentinels](/reference/trace-contract#payload-shaping-hooks-and-sentinels) lists every field the payload byte cap truncates, including `tools[].description` and `tools[].parameters`. Only the Python and Go SDKs truncate `error`, `tool_description`, and `user_facing_message`.
   - **Ingest truncation sentinel:** [Payload shaping hooks and sentinels](/reference/trace-contract#payload-shaping-hooks-and-sentinels) lists the `ingest_span_cap` sentinel `kind`, which marks a JSON value ingest truncated to fit a span under its 5&nbsp;MiB cap.
+  - **Setup command:** [Where the lemma server goes for each coding agent](/reference/setup-command#where-the-lemma-server-goes-for-each-coding-agent) gives `https://api.uselemma.ai/mcp` as the URL setup writes for the `lemma` server. A `lemma` server at `/mcp/` keeps working, and running setup again replaces it unless it sends an API key.
 
 </Update>
 
