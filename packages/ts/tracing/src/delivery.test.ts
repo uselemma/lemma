@@ -291,6 +291,64 @@ describe("delivery", () => {
     expect(signal?.aborted).toBe(true);
   });
 
+  it("keeps a 429 Retry-After when its response body stalls", async () => {
+    const post = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(new ReadableStream(), {
+          status: 429,
+          headers: { "retry-after": "23" },
+        }),
+      )
+      .mockResolvedValue(new Response(null, { status: 201 }));
+
+    const { result } = await timed(() => deliver(post, LOG, AWAITED_DELIVERY));
+
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ ok: false, error: { status: 429 } });
+  });
+
+  it("keeps the background delivery deadline when the wall clock moves back", async () => {
+    const post = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 429,
+          headers: { "retry-after": "23" },
+        }),
+      )
+      .mockImplementation(() => new Promise<Response>(() => {}));
+
+    vi.useFakeTimers();
+    const started = performance.now();
+    const pending = deliver(post, LOG, BACKGROUND_DELIVERY);
+    await vi.advanceTimersByTimeAsync(1_000);
+    vi.setSystemTime(Date.now() - 60_000);
+    await vi.runAllTimersAsync();
+
+    await expect(pending).resolves.toMatchObject({ ok: false });
+    expect(post).toHaveBeenCalledTimes(2);
+    expect(performance.now() - started).toBe(33_000);
+  });
+
+  it("reserves a full send when a slow background 429 asks for 23 seconds", async () => {
+    const post = vi.fn(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 9_000));
+      return new Response(null, {
+        status: 429,
+        headers: { "retry-after": "23" },
+      });
+    });
+
+    const { result, elapsedMs } = await timed(() =>
+      deliver(post, LOG, BACKGROUND_DELIVERY),
+    );
+
+    expect(post).toHaveBeenCalledTimes(1);
+    expect(elapsedMs).toBe(9_000);
+    expect(result.ok ? "" : result.cause).toContain("delivery ceiling reached");
+  });
+
   it("names what ingest rejected in a 400's drop cause", async () => {
     const post = respond(
       400,

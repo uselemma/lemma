@@ -60,6 +60,7 @@ class _SendFailed:
     error: Exception
     reason: str
     retryable: bool
+    status: int | None
     retry_after_seconds: float | None
 
 
@@ -74,7 +75,9 @@ def failed_before_sending(error: Exception) -> DeliveryFailure:
 def _failed_after(
     attempts: int, attempt: _SendFailed, *, ceiling: bool = False
 ) -> DeliveryFailure:
-    suffix = f" ({INGEST_TOTAL_TIMEOUT_SECONDS:g}s delivery ceiling reached)" if ceiling else ""
+    suffix = (
+        f" ({INGEST_TOTAL_TIMEOUT_SECONDS:g}s delivery ceiling reached)" if ceiling else ""
+    )
     return DeliveryFailure(
         error=attempt.error,
         cause=f"after {attempts} attempt{'' if attempts == 1 else 's'}: {attempt.reason}{suffix}",
@@ -232,6 +235,7 @@ def _send_once(post: PostIngest, log_fields: Mapping[str, Any]) -> _SendAttempt:
             ),
             reason=ingest_failure_reason(status, text),
             retryable=is_retryable_ingest_status(status),
+            status=status,
             retry_after_seconds=retry_after,
         )
     except Exception as exc:
@@ -242,6 +246,7 @@ def _send_once(post: PostIngest, log_fields: Mapping[str, Any]) -> _SendAttempt:
             error=exc,
             reason=describe_error(exc),
             retryable=True,
+            status=None,
             retry_after_seconds=None,
         )
 
@@ -249,10 +254,13 @@ def _send_once(post: PostIngest, log_fields: Mapping[str, Any]) -> _SendAttempt:
 def deliver(
     post: PostIngest, log_fields: Mapping[str, Any], *, max_attempts: int
 ) -> DeliveryResult:
-    """Send up to ``max_attempts`` times within the retry budget."""
+    """Send up to ``max_attempts`` times, bounding rate-limited retries."""
     # Leave room for the next send's full timeout. A custom transport owns
     # its timeout, so the SDK can bound waits between sends only.
-    latest_retry = monotonic() + INGEST_TOTAL_TIMEOUT_SECONDS - INGEST_REQUEST_TIMEOUT_SECONDS
+    latest_retry = (
+        monotonic() + INGEST_TOTAL_TIMEOUT_SECONDS - INGEST_REQUEST_TIMEOUT_SECONDS
+    )
+    extended_backoff = False
     attempts = 0
     while True:
         attempts += 1
@@ -262,7 +270,10 @@ def deliver(
         if not attempt.retryable or attempts >= max_attempts:
             return _failed_after(attempts, attempt)
         delay = ingest_retry_delay_seconds(attempts, attempt.retry_after_seconds)
-        if monotonic() + delay > latest_retry:
+        check_budget = extended_backoff or (
+            attempt.status == 429 and attempt.retry_after_seconds is not None
+        )
+        if check_budget and monotonic() + delay > latest_retry:
             return _failed_after(attempts, attempt, ceiling=True)
         _lemma_debug(
             "client",
@@ -273,5 +284,6 @@ def deliver(
             delay_seconds=delay,
         )
         sleep(delay)
-        if monotonic() > latest_retry:
+        if check_budget and monotonic() > latest_retry:
             return _failed_after(attempts, attempt, ceiling=True)
+        extended_backoff = extended_backoff or delay > INGEST_RETRY_MAX_DELAY_SECONDS

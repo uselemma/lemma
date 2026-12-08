@@ -13,6 +13,7 @@ import uuid
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from http.client import HTTPException
 from importlib.metadata import PackageNotFoundError, version as package_version
 from typing import TYPE_CHECKING, Any, Callable, Literal, TypeVar
 
@@ -63,6 +64,7 @@ from .delivery import (
     deliver,
     failed_before_sending,
     ingest_failure_hints,
+    parse_retry_after_seconds,
 )
 from . import off_loop
 from .dropped_traces import report_dropped_trace
@@ -2206,4 +2208,13 @@ class Lemma:
                     dict(response.headers),
                 )
         except urllib.error.HTTPError as error:
-            return error.code, error.read().decode(), dict(error.headers)
+            with error:
+                try:
+                    text = error.read().decode()
+                except (OSError, HTTPException, UnicodeDecodeError):
+                    if error.code != 429 or parse_retry_after_seconds(
+                        error.headers.get("Retry-After")
+                    ) is None:
+                        raise
+                    text = ""
+                return error.code, text, dict(error.headers)
