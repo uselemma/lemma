@@ -1,122 +1,141 @@
 ---
-title: "Webhooks"
-description: "Signed HTTP callbacks for issue lifecycle events"
+title: "Configure webhook verification"
+sidebarTitle: "Webhooks"
+description: "Signed callbacks for issue lifecycle events"
 meta:
   contentType: "How-to"
   goal: "Verify and handle signed issue-lifecycle callbacks in your own service"
   audience: "People integrating Lemma issues into another system"
 ---
 
-Project webhooks send a signed HTTP POST request whenever an issue changes state. They are separate from both [Slack](/connections/slack) alerts and [Lemma MCP](/connections/mcp). Open the project’s **Settings → Webhooks** in the [Lemma dashboard](https://platform.uselemma.ai) to configure one.
+Project webhooks send a signed POST request for [subscribed issue events](#webhook-events). They are separate from [Slack](/connections/slack) alerts and Lemma’s [Model Context Protocol (MCP)](/connections/mcp) integration. Open the project’s **Settings → Webhooks** in the [Lemma dashboard](https://platform.uselemma.ai) to configure one.
 
 Lemma doesn’t emit `incident.*` events. Customer alerting follows issues instead. If you find incident-named events in older samples or docs, they’re stale.
 
 ## Webhook events
 
+Choose from these issue events when you configure a subscription:
+
 | Event | When it fires |
 | -- | -- |
-| `issue.created` | A new issue was created |
-| `issue.resolved` | The issue was marked resolved |
-| `issue.dismissed` | The issue was dismissed |
-| `issue.reopened` | A resolved issue reopened from matching evidence. Dismissed issues never reopen this way. |
+| `issue.created` | Lemma creates an issue |
+| `issue.resolved` | You or an integration resolves an issue |
+| `issue.dismissed` | An issue moves to dismissed |
+| `issue.reopened` | You reopen an issue or Lemma records a recurrence. Matching evidence does not reopen a dismissed issue. |
+| `issue.merged` | Lemma merges an issue into another issue |
 
 ## Set up an endpoint
+
+Register a receiver, save its signing secret, and verify deliveries before processing them:
 
 <Steps>
   <Step title="Add an HTTPS endpoint">
     Open the project’s **Settings → Webhooks**, add an HTTPS endpoint, and select the issue events you want.
   </Step>
   <Step title="Save your signing secret">
-    Copy the signing secret when Lemma shows it. It won’t be shown again, and regenerating it replaces the old value, so store it in your receiver’s secret manager immediately.
+    Copy the signing secret to your receiver’s secret manager. Lemma shows it once. If you regenerate it, replace the secret in your receiver.
   </Step>
   <Step title="Verify signature and timestamp">
-    Every request includes an `X-Lemma-Signature` header containing `sha256=<hex>` and an `X-Lemma-Timestamp` header with the Unix delivery time in seconds. Verify the signature against the raw request body, then check the timestamp is recent, before you process anything. A 5-minute tolerance (the convention Stripe and GitHub also use) absorbs normal delivery and retry delay while still rejecting a replayed request.
+    Before requiring V2 on any endpoint, ask the [Lemma support team](/connections/slack#request-the-lemma-support-channel) to confirm the rollout is complete for your environment. That includes finishing in-flight sends from older delivery workers. Until then, the legacy signature can authenticate the body, but it cannot authenticate the send time.
 
-    The signature is a Hash-based Message Authentication Code (HMAC) with SHA-256 over the exact raw body.
+    Verify `X-Lemma-Signature-V2` before you process the event. Compute the hash-based message authentication code (HMAC) with SHA-256 over the exact `X-Lemma-Timestamp` value, one literal `.`, and the raw body bytes. Use the signing secret as a UTF-8 string, not as hex-decoded bytes.
+
+    Pass your raw request body, signing secret, and the values of `X-Lemma-Signature-V2` and `X-Lemma-Timestamp` to either example. Both examples reject timestamps more than five minutes away from the receiver’s clock, in either direction. The Python example requires Python 3.10 or later.
 
     <Tabs>
       <Tab title="Node.js">
-        ```typescript
-        import { createHmac, timingSafeEqual } from "crypto";
+        ```typescript {12-16}
+        import { createHmac, timingSafeEqual } from "node:crypto";
 
         const TOLERANCE_SECONDS = 5 * 60;
 
         function verifyLemmaSignature(
-          rawBody: string,
+          rawBody: Buffer,
           secret: string,
-          signature: string,
-          timestamp: string,
+          signature: string | null,
+          timestamp: string | null,
         ): boolean {
-          const expected =
-            "sha256=" +
-            createHmac("sha256", secret).update(rawBody).digest("hex");
+          if (!signature || !timestamp || /[^0-9]/.test(timestamp)) return false;
+          const digest = createHmac("sha256", secret)
+            .update(`${timestamp}.`, "ascii")
+            .update(rawBody)
+            .digest("hex");
+          const expected = `sha256=${digest}`;
           const a = Buffer.from(expected);
           const b = Buffer.from(signature);
-          const signatureValid =
-            a.length === b.length && timingSafeEqual(a, b);
-
           const ageSeconds = Math.abs(Date.now() / 1000 - Number(timestamp));
-          const timestampFresh =
-            Number.isFinite(ageSeconds) && ageSeconds <= TOLERANCE_SECONDS;
-
-          return signatureValid && timestampFresh;
+          return a.length === b.length && timingSafeEqual(a, b)
+            && ageSeconds <= TOLERANCE_SECONDS;
         }
         ```
       </Tab>
       <Tab title="Python">
-        ```python
-        import hmac, hashlib, time
+        ```python {12-17}
+        import hashlib
+        import hmac
+        import re
+        import time
 
         TOLERANCE_SECONDS = 5 * 60
 
         def verify_lemma_signature(
-            raw_body: bytes, secret: str, signature: str, timestamp: str
+            raw_body: bytes, secret: str,
+            signature: str | None, timestamp: str | None,
         ) -> bool:
+            if not timestamp or not re.fullmatch(r"[0-9]+", timestamp):
+                return False
+            if not signature or not re.fullmatch(r"sha256=[0-9a-f]{64}", signature):
+                return False
+            signed_bytes = timestamp.encode("ascii") + b"." + raw_body
             expected = "sha256=" + hmac.new(
-                secret.encode(), raw_body, hashlib.sha256
+                secret.encode("utf-8"), signed_bytes, hashlib.sha256
             ).hexdigest()
-            signature_valid = hmac.compare_digest(expected, signature)
-
-            try:
-                age_seconds = abs(time.time() - float(timestamp))
-                timestamp_fresh = age_seconds <= TOLERANCE_SECONDS
-            except ValueError:
-                timestamp_fresh = False
-
-            return signature_valid and timestamp_fresh
+            age_seconds = abs(time.time() - float(timestamp))
+            return hmac.compare_digest(expected, signature) and (
+                age_seconds <= TOLERANCE_SECONDS
+            )
         ```
       </Tab>
     </Tabs>
 
     <Warning>
-      Always verify against the raw request body. Parsing and re-serializing the JSON changes whitespace and breaks the signature check.
+      Always verify against the raw request body. Parsing and reserializing JSON can change the signed bytes.
     </Warning>
   </Step>
   <Step title="Test delivery">
-    Send a test event, confirm your endpoint returns `2xx`, and leave it enabled.
+    Send a dashboard test event and confirm the receiver verifies its signature and returns `2xx`. The test uses synthetic IDs. Once your environment is ready, verify V2 on a real issue event before requiring it. A dashboard test does not verify the issue delivery worker.
+
+    Once you require V2, do not fall back to the legacy signature if V2 is missing or invalid.
   </Step>
 </Steps>
 
 ## Headers and verification
 
-Every request carries three headers you’ll use to verify and route it:
+Use these headers to verify the request:
 
-- **`X-Lemma-Signature`**: the `sha256=<hex>` HMAC-SHA256 of the raw body
-- **`X-Lemma-Timestamp`**: Unix seconds; reject requests older than your tolerance to block replays
-- **`X-Lemma-Event`**: the event type; route on this header
+- `X-Lemma-Signature-V2`: the `sha256=<hex>` HMAC-SHA256 of the timestamp, a dot, and the raw body
+- `X-Lemma-Timestamp`: send time as Unix seconds; trust it only after verifying V2
+- `X-Lemma-Signature`: legacy `sha256=<hex>` HMAC-SHA256 of the raw body only; it does not authenticate the send time
+- `X-Lemma-Event`: event type for inspection; route on the verified body’s `event` field instead
 
 ## Payload shape
 
-The envelope always includes `event`, `timestamp`, `projectId`, and an `issue` object with the issue’s ID, status, and related fields. Don’t expect an `incident` object; that shape doesn’t exist anymore.
+An issue event includes the transition `id`, `event`, `occurred_at`, and an `issue` object. Treat the transition `id` as an opaque string. The project is under `issue.project`. For `issue.merged`, `merge.merged_into` identifies the destination issue and `merge.merge_kind` describes the kind of merge.
+
+This example shows the main fields for `issue.created`:
 
 ```json
 {
+  "id": "issue.created:8d03a86a-a0b1-4c43-8185-7fd86fe5cb02:2026-08-28T12:00:00.000Z",
   "event": "issue.created",
-  "timestamp": "2026-08-28T12:00:00.000Z",
-  "projectId": "12345678-1234-1234-1234-123456789012",
+  "occurred_at": "2026-08-28T12:00:00.000Z",
   "issue": {
-    "id": "iss_1234567890123",
-    "status": "open"
+    "id": "8d03a86a-a0b1-4c43-8185-7fd86fe5cb02",
+    "status": "open",
+    "project": {
+      "id": "d44ebc8d-22ce-4b67-983a-34ae618cf3dd",
+      "name": "Example Project"
+    }
   }
 }
 ```
@@ -125,12 +144,16 @@ The envelope always includes `event`, `timestamp`, `projectId`, and an `issue` o
 
 Lemma counts a `2xx` response within 10 seconds as a successful delivery and retries failures with exponential backoff. You can review delivery history, status, and latency (not signing secrets) in **Settings → Webhooks → Delivery log**. Offload slow processing to a background job so you can return `2xx` immediately.
 
+A timestamp check limits the age of a request but doesn’t make it unique. Retries can have a fresh send timestamp and the same transition `id`. Use the verified body’s `id` to process each issue event once.
+
 ## Security checklist
 
-- Verify `X-Lemma-Signature` and reject stale `X-Lemma-Timestamp` values (a 5-minute tolerance works well) on every request
-- Route on `X-Lemma-Event`
+Before processing a delivery:
+
+- Follow the [setup steps](#set-up-an-endpoint) to confirm V2 readiness, then require `X-Lemma-Signature-V2` and reject out-of-window timestamps
+- Route on the verified body’s `event` and deduplicate by its `id`
 - Use HTTPS endpoints only
-- Store the signing secret in an environment variable, never in source control
+- Store the signing secret in your secret manager, never in source control
 - Remember this is distinct from Slack alerts and from Linear’s inbound webhooks to Lemma
 
 ## Related pages
