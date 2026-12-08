@@ -133,7 +133,7 @@ A child that is still open when the trace ends is sent as failed, with the error
 - **Retries**: the client retries a network error, a timeout, a 408, a 429, or a 5xx twice, waiting at most 2 seconds between tries
 - **Timeout**: each request times out after 4 seconds, and `End` returns within 10 seconds when Lemma is unreachable
 - **Blocking**: `End` waits for delivery. Call it after you write the response, or in a goroutine your shutdown waits for
-- **Payload size**: the client cuts any content string longer than 65,536 characters and ends it with `…[truncated N chars]`, as the TypeScript and Python clients do. It sends names, IDs, `model`, and `provider` as given, and Lemma cuts a trace or span name longer than 1,024 characters. A `[]byte` is sent as `[binary N bytes]`. Lemma truncates the largest content in a span over 5&nbsp;MiB until the span fits (see [Size caps and serialization](/reference/trace-contract#size-caps-and-serialization)), and these limits make that less likely
+- **Payload size**: the client cuts any content string longer than 65,536 characters and ends it with `…[truncated N chars]`, as the TypeScript and Python clients do. It sends identifier fields such as names, IDs, `model`, and `provider` as given, and Lemma cuts a trace or span name longer than 1,024 characters. A `[]byte` is sent as `[binary N bytes]`. Lemma truncates the largest content in a span over 5&nbsp;MiB until the span fits (see [Size caps and serialization](/reference/trace-contract#size-caps-and-serialization)), and these limits make that less likely
 
 ## Record work that already happened
 

@@ -563,7 +563,7 @@ const lemma = new Lemma({
 
 ## Trace and Span Size Limits
 
-Lemma rejects a whole trace with `413` when any one span is over 5 MiB as ingest stores it. Ingest stores a generation's messages twice when the span has no `input` or `output`, and a tool's or the root's `input` and `output` twice. A long message history can push one span past that limit even when the whole request is under 5 MiB.
+Lemma truncates the largest content fields of any span over 5 MiB as ingest stores it, and rejects the whole trace with `413` only when the span still doesn't fit. Ingest stores a generation's messages twice when the span has no `input` or `output`, and a tool's or the root's `input` and `output` twice. A long message history can push one span past that limit even when the whole request is under 5 MiB.
 
 Before sending, the client measures each span as sent and trims any span over 2 MiB. The root counts without its child spans, and tool definitions, invocation parameters, prompt template variables, and tool parameters count twice. Other spans are sent unchanged, and debug mode logs each span the client trims. Trimming replaces the span's largest content fields until it fits:
 
@@ -572,7 +572,7 @@ Before sending, the client measures each span as sent and trims any span over 2 
 
 Each string value longer than 65,536 characters also keeps its start and ends with `…[truncated N chars]`.
 
-`maxPayloadBytes` is an optional byte budget for the whole payload, trimmed the same way with `kind: "payload_cap"`. It measures the payload as sent, not each span as ingest stores it, so on its own it can't prevent a `413`; the per-span trim runs after it either way.
+`maxPayloadBytes` is an optional byte budget for the whole payload, trimmed the same way with `kind: "payload_cap"`. It measures the payload as sent, not each span as ingest stores it, so on its own it can't keep a span under ingest's 5 MiB limit; the per-span trim runs after it either way.
 
 ```typescript
 const lemma = new Lemma({ maxPayloadBytes: 1_000_000 });

@@ -13,14 +13,15 @@ meta:
 
   ## Tracing
 
-  - **Go payload size:** [Understand delivery](/tracing/instrumentation/go#understand-delivery) says the Go client sends names, IDs, `model`, and `provider` uncapped, and that Lemma cuts a trace or span name longer than 1,024 characters.
+  - **Go payload size:** [Understand delivery](/tracing/instrumentation/go#understand-delivery) says the Go client sends identifier fields such as names, IDs, `model`, and `provider` uncapped, and that Lemma cuts a trace or span name longer than 1,024 characters.
 
   ## Reference
 
   - **Name and error caps:** [Size caps and serialization](/reference/trace-contract#size-caps-and-serialization) gives the 1,024-character cap on trace and span `name` and the 131,072-character cap on trace and span `error`. Ingest keeps the start of a longer value, appends `…[truncated N chars]`, and stores the trace.
   - **Oversized spans:** The same section says ingest truncates the largest content fields of a span over 5&nbsp;MiB until it fits, and stores the trace.
-  - **Go string cap:** The same section says the Go SDK’s 65,536-character cap doesn’t apply to names, IDs, `model`, or `provider`.
-  - **Ingest truncation sentinel:** [Payload shaping hooks and sentinels](/reference/trace-contract#payload-shaping-hooks-and-sentinels) lists the `ingest_span_cap` sentinel `kind`, which marks a value ingest truncated to fit a span under its 5&nbsp;MiB cap.
+  - **Go string cap:** The same section says the Go SDK’s 65,536-character cap doesn’t apply to identifier fields such as names, IDs, `model`, or `provider`.
+  - **Payload byte cap fields:** [Payload shaping hooks and sentinels](/reference/trace-contract#payload-shaping-hooks-and-sentinels) lists every field the payload byte cap truncates, including `tools[].description` and `tools[].parameters`. Only the Python and Go SDKs truncate `error`, `tool_description`, and `user_facing_message`.
+  - **Ingest truncation sentinel:** [Payload shaping hooks and sentinels](/reference/trace-contract#payload-shaping-hooks-and-sentinels) lists the `ingest_span_cap` sentinel `kind`, which marks a JSON value ingest truncated to fit a span under its 5&nbsp;MiB cap.
 
 </Update>
 

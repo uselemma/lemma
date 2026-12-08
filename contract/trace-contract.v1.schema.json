@@ -447,7 +447,7 @@
     },
     "TruncationSentinel": {
       "type": "object",
-      "description": "Sentinel object emitted when the payload byte cap (max_payload_bytes) or the per-span cap replaces an oversized content field.",
+      "description": "Sentinel object that replaces an oversized content field, emitted by the SDK payload byte cap (max_payload_bytes), the TypeScript SDK per-span budget, or the ingest per-span cap; kind names the source.",
       "additionalProperties": false,
       "required": ["__lemma_truncated__", "kind", "original_bytes"],
       "properties": {
@@ -707,7 +707,7 @@
         },
         "name": {
           "$ref": "#/$defs/NonBlankString",
-          "description": "Non-empty human-readable operation name. Ingest keeps the first 1,024 characters of a longer name and appends `…[truncated N chars]`."
+          "description": "Non-empty human-readable operation name. Ingest keeps at most the first 1,024 characters of a longer name and appends `…[truncated N chars]`."
         },
         "type": {
           "$ref": "#/$defs/SpanType",
@@ -742,7 +742,7 @@
         "error": {
           "type": "string",
           "minLength": 1,
-          "description": "Failure message when this span failed. Non-empty error forces ERROR at ingest. Ingest keeps the first 131,072 characters of a longer error and appends `…[truncated N chars]`."
+          "description": "Failure message when this span failed. Non-empty error forces ERROR at ingest. Ingest keeps at most the first 131,072 characters of a longer error and appends `…[truncated N chars]`."
         },
         "input_mime_type": {
           "$ref": "#/$defs/SingleLineTrimmedString",
@@ -843,7 +843,7 @@
         },
         "name": {
           "$ref": "#/$defs/NonBlankString",
-          "description": "Non-empty agent or workflow name used for grouping and filtering. Ingest keeps the first 1,024 characters of a longer name and appends `…[truncated N chars]`."
+          "description": "Non-empty agent or workflow name used for grouping and filtering. Ingest keeps at most the first 1,024 characters of a longer name and appends `…[truncated N chars]`."
         },
         "input": {
           "$ref": "#/$defs/JsonValue",
@@ -860,7 +860,7 @@
         "error": {
           "type": "string",
           "minLength": 1,
-          "description": "Failure message when the root execution failed. Non-empty error forces ERROR at ingest. Ingest keeps the first 131,072 characters of a longer error and appends `…[truncated N chars]`."
+          "description": "Failure message when the root execution failed. Non-empty error forces ERROR at ingest. Ingest keeps at most the first 131,072 characters of a longer error and appends `…[truncated N chars]`."
         },
         "thread_id": {
           "$ref": "#/$defs/NonBlankString",
