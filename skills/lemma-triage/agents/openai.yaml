@@ -1,0 +1,4 @@
+interface:
+  display_name: "Lemma Triage"
+  short_description: "Verify and prioritize the full Lemma issue queue"
+  default_prompt: "Use $lemma-triage to assess every open issue for this agent and show what needs attention first."
