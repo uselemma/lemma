@@ -9,6 +9,76 @@ meta:
   audience: "People using the Lemma dashboard and API"
 ---
 
+<Update label="December 7, 2026" tags={["Improvements", "Bug fixes", "[Traces]", "[API]", "[Webhooks]", "[Issues]", "[Slack]", "[Dashboard]", "[Artifacts]", "[Analytics]", "[API keys]", "[Settings]"]} rss={{ title: "MCP works at either URL, and webhook signatures include the send time" }}>
+
+  ## Traces
+
+  - **Search window:** Keyword search on [traces](/platform/traces) matches spans created in the selected time range.
+  - **OR:** A search that uses OR says OR groups are not supported, and to run separate searches.
+  - **Still processing:** A trace that is stored but not ready yet shows **Trace still processing** with **Retry**, and the read is HTTP 409. A missing trace stays HTTP 404.
+  - **Select all:** When every loaded row is selected and more traces match, the list offers to select every matching trace. Delete is not available for that full selection.
+  - **Delete:** **Delete** asks you to confirm, then removes the traces, their spans, and their issue occurrences. A trace the server did not delete stays selected.
+
+  ## API
+
+  - **Trace id:** Trace reads, search, a single delete, and a batch delete accept the id the SDK returned or Lemma’s id.
+  - **MCP URL:** `https://api.uselemma.ai/mcp` and `https://api.uselemma.ai/mcp/` both serve MCP, and a token for either path works on either path.
+  - **Authorization:** `Authorization` accepts the Bearer scheme in any letter case.
+  - **SDK ingest:** On SDK ingest, a span over 5&nbsp;MiB is shortened and the trace is stored. A span that still doesn’t fit is HTTP 413. A name longer than 1,024 characters, or an error longer than 131,072 characters, is cut, and the trace is stored.
+  - **Retry-After:** A rate-limited ingest response includes `Retry-After` set to the seconds left in the current window.
+
+  ## Webhooks
+
+  - **Signature:** Each delivery includes `X-Lemma-Signature-V2`, over the timestamp, a `.`, and the raw body, and `X-Lemma-Signature`, over the raw body. See [Webhooks](/connections/webhooks).
+
+  ## Issues
+
+  - **Search:** The [issues](/platform/issues) search keeps a space you type, so the words stay separate.
+  - **Copy:** **Copy to markdown** copies the issue and its 10 most recent occurrences as Markdown.
+  - **Empty release:** A release filter that matches nothing keeps the issues list.
+  - **Dismiss:** Opening **Dismiss** starts with an empty reason and detail.
+  - **Stale tab:** A resolve, dismiss, or similar action from a tab that is behind says the issue was changed elsewhere and shows its current state.
+
+  ## Slack
+
+  - **Monitor alerts:** Project Slack settings and setup say the channel receives this project’s monitor alerts.
+  - **Reconnect:** Reconnecting Slack to a different workspace clears project channels that belonged to the previous workspace.
+  - **One post:** A monitor alert is posted once. A slow send doesn’t post it again.
+
+  ## Dashboard
+
+  - **Feedback:** A [monitor](/platform/monitors) **Feedback** tab shows one row per trace.
+  - **Mark incorrect:** **Mark incorrect** stays marked while a correction is active.
+  - **Missing monitor:** A bad or deleted monitor URL shows **Monitor not found**.
+  - **Board order:** Saving an order that leaves out a live monitor keeps that monitor on the board.
+  - **Templates:** **Added** on the Template tab follows the agent you picked.
+
+  ## Artifacts
+
+  - **Revisions:** On [Artifacts](/platform/artifacts), revision history opens an older version read only.
+  - **Missing agent:** An unknown agent link says the agent was not found.
+  - **Missing version:** A bad version link says the version was not found.
+
+  ## Analytics
+
+  - **Custom range:** A custom date range stays after you pick its dates.
+  - **Per day:** Per-day headlines divide by the calendar days in the range.
+  - **UTC:** The range uses UTC days in every time zone.
+  - **Layout:** The widget arrangement is saved for that project in this browser.
+
+  ## API keys
+
+  - **Name:** **Create New API Key** requires a name.
+
+  ## Settings
+
+  - **Project name:** A project name can be at most 100 characters.
+  - **Organization name:** An organization name can be at most 128 characters.
+  - **Sign-in code:** The sign-in page says the code expires in 10 minutes and to check spam.
+  - **Resend:** A pending invitation can be sent again.
+
+</Update>
+
 <Update label="December 2, 2026" tags={["New releases", "[Slack]"]} rss={{ title: "Slack alerts reply with evidence in their thread" }}>
 
   ## Slack
