@@ -10,7 +10,7 @@
 | [`lemma-tracing`](./lemma-tracing/SKILL.md) | Integrate Lemma tracing into any codebase — supports the direct SDK, Vercel AI SDK v7 (or v6 6.0.111 or newer), OpenAI Agents SDK, LangChain, LangGraph, Langfuse side-by-side installs, trace handles, debug mode, and manual instrumentation |
 | [`lemma-diagnostics`](./lemma-diagnostics/SKILL.md) | Improve the quality of traces already landing in Lemma — audit local instrumentation, score received shape against live docs, and hand off apply-work to `lemma-tracing` |
 | [`lemma-mcp`](./lemma-mcp/SKILL.md) | Drive the Lemma MCP from the terminal — find and read issues, check traces and monitors, and choose the right action (lifecycle, metadata, monitor correction, or ticket) within what the user authorized |
-| [`lemma-brief`](./lemma-brief/SKILL.md) | Answer "what needs me?" from the repository that holds the agent's code — check each Lemma issue against the code at the release on the trace, say which are real, which the detector misread and which need a decision, and wait for a choice before writing anything. Version 0. |
+| [`lemma-triage`](./lemma-triage/SKILL.md) | Triage every open Lemma issue from the repository that holds the agent's code — check each one against its traces and the code at the release on the trace, sort the queue into confirmed (urgent first), not real, and unsure, and wait for a choice before writing anything |
 | [`lemma-analytics`](./lemma-analytics/SKILL.md) | Answer questions about production numbers with the analytics API — volume, latency, tool failures, and estimated cost by agent, model, tool, or day, over the Lemma MCP or REST |
 | [`lemma-artifacts`](./lemma-artifacts/SKILL.md) | Read a codebase and record in Lemma the facts about its agents that no trace shows — tell production agents from examples, propose claims with the evidence behind them, and upload context files only after the user approves the specifics. Lemma generates the agent understanding itself from traces — then, after its closing report, offer to hand off to `lemma-tracing` when the agent it settled on is not instrumented, uploaded or not |
 
@@ -22,7 +22,7 @@
 npx skills add uselemma/lemma --skill "lemma-tracing"
 npx skills add uselemma/lemma --skill "lemma-diagnostics"
 npx skills add uselemma/lemma --skill "lemma-mcp"
-npx skills add uselemma/lemma --skill "lemma-brief"
+npx skills add uselemma/lemma --skill "lemma-triage"
 npx skills add uselemma/lemma --skill "lemma-analytics"
 npx skills add uselemma/lemma --skill "lemma-artifacts"
 ```
@@ -33,7 +33,7 @@ npx skills add uselemma/lemma --skill "lemma-artifacts"
 npx skills add uselemma/lemma --skill "lemma-tracing" --agent cursor
 npx skills add uselemma/lemma --skill "lemma-diagnostics" --agent cursor
 npx skills add uselemma/lemma --skill "lemma-mcp" --agent cursor
-npx skills add uselemma/lemma --skill "lemma-brief" --agent cursor
+npx skills add uselemma/lemma --skill "lemma-triage" --agent cursor
 npx skills add uselemma/lemma --skill "lemma-analytics" --agent cursor
 npx skills add uselemma/lemma --skill "lemma-artifacts" --agent cursor
 ```
@@ -53,7 +53,7 @@ rm -rf lemma-src
 npx skills add uselemma/lemma --skill "lemma-tracing" --agent claude-code
 npx skills add uselemma/lemma --skill "lemma-diagnostics" --agent claude-code
 npx skills add uselemma/lemma --skill "lemma-mcp" --agent claude-code
-npx skills add uselemma/lemma --skill "lemma-brief" --agent claude-code
+npx skills add uselemma/lemma --skill "lemma-triage" --agent claude-code
 npx skills add uselemma/lemma --skill "lemma-analytics" --agent claude-code
 npx skills add uselemma/lemma --skill "lemma-artifacts" --agent claude-code
 ```
@@ -68,7 +68,7 @@ Once installed, the agent will automatically use these skills when relevant — 
 - Debugging instrumentation issues
 - Auditing the shape of traces already in Lemma ("are these traces high quality?")
 - Triaging Lemma issues from the terminal ("any urgent lemma issues?", bulk dismiss / validate)
-- Checking Lemma's issues against your code ("what needs me?", `/lemma-brief`)
+- Triaging Lemma's open issues against your code ("triage my Lemma issues", `/lemma-triage`)
 - Answering questions about production numbers ("which tools fail most this week?", "what did gpt-4o cost us?")
 - Telling Lemma what an agent is for by reading the codebase ("record what this agent does in Lemma"), before any traces exist
 

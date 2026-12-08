@@ -1,55 +1,76 @@
 ---
 title: "Checking issues against your code"
-description: "Run the lemma-brief skill in your repository to learn which Lemma issues are real"
+description: "Run the lemma-triage skill in your repository to sort every open Lemma issue into confirmed, not real, and unsure"
 meta:
   contentType: "How-to"
-  goal: "Run the lemma-brief skill in a repository and decide what to do with each finding"
-  audience: "Engineers who own an agent that Lemma monitors and have its code checked out"
+  goal: "Run the lemma-triage skill in a repository, read the triage sheet, and decide what to do with each issue"
+  audience: "Engineers and product managers who own an agent that Lemma monitors and have its code checked out"
 ---
 
-Lemma reads [traces](/platform/concepts#trace). It can’t read your code, so an [issue](/platform/concepts#issue) can describe a step that later code corrects, or a trace that leaves out what your app sent. The `lemma-brief` skill runs in your coding agent, inside your repository, and checks each issue against the code that produced it. This page shows how to install it, run it, and read what it reports.
+Lemma reads [traces](/platform/concepts#trace). It can’t read your code, so an [issue](/platform/concepts#issue) can describe a step that later code corrects, or a trace that leaves out what your app sent. The `lemma-triage` skill runs in your coding agent, inside your repository, and checks every open issue in your project against the code that produced it. This page shows how to install it, run it, read the triage sheet, and act on what it finds.
 
 <Note>
-  You need a coding agent connected to the [Lemma Model Context Protocol (MCP) server](/connections/mcp), and the repository that holds your agent’s code. The skill is version 0.1.0. Read [the limits of version 0.1.0](/reference/brief-output#limits-of-this-version) before you act on a verdict.
+  You need a coding agent connected to the [Lemma Model Context Protocol (MCP) server](/connections/mcp), and the repository that holds your agent’s code. The skill is version 0.2.0. Read [the limits of this version](/reference/triage-output#limits-of-this-version) before you act on a verdict.
 </Note>
 
-## Install the skill and run a brief
+## Install the skill and run a triage
 
-Install once per machine, then run the brief from the repository whenever you want to know what needs you.
+Install once per machine, then run a triage from the repository whenever you want to know which open issues are real.
 
 <Steps>
   <Step title="Install the skill">
     Run this command in your terminal. Add `--agent cursor` or `--agent claude-code` to install for one agent.
 
     ```bash
-    npx skills add uselemma/lemma --skill "lemma-brief"
+    npx skills add uselemma/lemma --skill "lemma-triage"
     ```
   </Step>
 
   <Step title="Open your coding agent in the repository">
-    Start the agent in the repository that holds your agent’s code. The skill reads the code at the [release](/tracing/instrumentation/instrument-an-agent#set-the-release) recorded on each trace, by commit, and never checks it out. If your traces carry no release, it reads the code as it is now and marks each verdict “version unverified”.
+    Start the agent in the repository that holds your agent’s code. The skill reads the code at the [release](/tracing/instrumentation/instrument-an-agent#set-the-release) recorded on each trace, by commit, without checking it out. If a trace carries no release, the skill reads the code as it is now and marks the result “version unverified”.
   </Step>
 
-  <Step title="Ask for the brief">
-    Type `/lemma-brief`, or ask “what needs me?”. The skill loads your open issues, checks each one, and prints a brief. It asks once before it runs any of your code, and it runs that code only in a scratch copy with no network, database, or credentials.
+  <Step title="Ask for a triage">
+    Type `/lemma-triage`, or ask your agent to triage your Lemma issues. The skill reads every page of your open issues before it checks any of them, then checks each issue against its traces and your code. When it needs to run your code, it runs the smallest piece that loads in a scratch copy, with no network, database, credentials, or sends.
   </Step>
 
-  <Step title="Answer each finding">
-    Reply with the number and letter of a choice, such as `1a`. The skill writes to Lemma or to your tracker only after you answer. [Choices and what each one writes](/reference/brief-output#choices-and-what-each-one-writes) lists each action.
+  <Step title="Read the triage sheet">
+    The skill prints a triage sheet with every issue it checked in one of three groups. [Read the triage sheet](#read-the-triage-sheet) explains what each group means.
   </Step>
 </Steps>
 
-## Read the brief and decide
+## Read the triage sheet
 
-The brief lists what needs you first, then shows up to three findings in full. Each finding says what the person on the other end got, how far the check got, and a verdict: the issue is real, later code corrected it, the trace left something out, or the skill needs a fact or a decision from you. [Brief output](/reference/brief-output) specifies every tag, verdict, and choice.
+The sheet opens with your project name, how many open issues the skill assessed, and the count in each group. Each group lists up to five issues, or three when it has more, with a number before each issue and its ID after it:
 
-The skill can be wrong. Read [the limits of version 0.1.0](/reference/brief-output#limits-of-this-version), and open the quoted line before you act on a verdict or dismiss an issue.
+- **Confirmed**: someone received a result that breaks one of your rules. Urgent issues come first, each with a reason to act now
+- **Not real**: proposed dismissals. Each row names what the detector flagged and what cleared it
+- **Unsure**: each row asks the one question that would settle the issue, either a fact and who has it, or a yes or no product decision
+
+[Triage sheet](/reference/triage-output) specifies the header, the rules for each group, and every view.
+
+## Open an issue or a whole group
+
+Type a reply in the same conversation to see more. Every reply is read-only:
+
+- **An issue’s number**: opens its evidence, code check, and available actions. You can also type its ID, or the start of it
+- **`show all confirmed`**: every confirmed issue, with a short case note for each urgent one
+- **`show all not real`**: every proposed dismissal and what cleared it
+- **`show all unsure`**: every unsure issue and its question
+
+An issue keeps its number in every view of the same sheet. Type `refresh triage` to read the queue again; the new sheet has its own numbers.
+
+## Act on what you find
+
+The skill doesn’t write to Lemma or change your code while it checks, renders, or shows a view. To act, ask for a preview, such as `preview dismissals` or `preview a fix for 1`. A dismissal preview lists the exact issue IDs, the operation, and the reason for each, and the skill applies it only to the IDs you approve. A fix preview is a draft change with a regression test, and it stays read-only.
+
+The skill can be wrong. Read [the limits of this version](/reference/triage-output#limits-of-this-version), and open the quoted line before you act on a verdict or dismiss an issue. [Actions and what each one writes](/reference/triage-output#actions-and-what-each-one-writes) lists every action.
 
 ## Related pages
 
 <CardGroup cols={2}>
-  <Card title="Brief output" href="/reference/brief-output">
-    Every tag, verdict, and choice in a finding.
+  <Card title="Triage sheet" href="/reference/triage-output">
+    Groups, verdicts, views, and actions in a triage.
   </Card>
   <Card title="Turning issues into fixes" href="/guides/turning-issues-into-fixes">
     Take one issue from evidence to a shipped change.
