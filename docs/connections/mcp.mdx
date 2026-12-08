@@ -14,7 +14,7 @@ Lemma has two opposite Model Context Protocol (MCP) directions. Don’t mix them
 
 This page is not the same connection as [Inspect](/platform/inspect). Inspect runs in-product. The Lemma MCP server is for editors and coding agents.
 
-The endpoint is `https://api.uselemma.ai/mcp/` (trailing-slash variants work the same). You connect a coding agent by signing in to Lemma with OAuth, so the agent acts as you. A machine with no person to sign in, such as a CI job, connects with an [organization API key](#connect-a-machine-with-an-api-key) instead.
+The endpoint is `https://api.uselemma.ai/mcp` (trailing-slash variants work the same). You connect a coding agent by signing in to Lemma with OAuth, so the agent acts as you. A machine with no person to sign in, such as a CI job, connects with an [organization API key](#connect-a-machine-with-an-api-key) instead.
 
 Pass a project ID on project-scoped tools. Lemma only records MCP activation for a project after a successful project-scoped tool call, so saving the URL in Cursor isn’t activation by itself.
 
@@ -39,7 +39,7 @@ Add a `lemma` server to your coding agent’s MCP config with only its URL, then
         Run this in your project’s directory:
 
         ```bash
-        claude mcp add --transport http lemma https://api.uselemma.ai/mcp/
+        claude mcp add --transport http lemma https://api.uselemma.ai/mcp
         ```
       </Tab>
       <Tab title="Cursor">
@@ -48,7 +48,7 @@ Add a `lemma` server to your coding agent’s MCP config with only its URL, then
         ```json
         {
           "mcpServers": {
-            "lemma": { "url": "https://api.uselemma.ai/mcp/" }
+            "lemma": { "url": "https://api.uselemma.ai/mcp" }
           }
         }
         ```
@@ -58,7 +58,7 @@ Add a `lemma` server to your coding agent’s MCP config with only its URL, then
 
         ```toml
         [mcp_servers.lemma]
-        url = "https://api.uselemma.ai/mcp/"
+        url = "https://api.uselemma.ai/mcp"
         ```
       </Tab>
       <Tab title="OpenCode">
@@ -70,7 +70,7 @@ Add a `lemma` server to your coding agent’s MCP config with only its URL, then
             "servers": {
               "lemma": {
                 "type": "remote",
-                "url": "https://api.uselemma.ai/mcp/"
+                "url": "https://api.uselemma.ai/mcp"
               }
             }
           }
@@ -85,7 +85,7 @@ Add a `lemma` server to your coding agent’s MCP config with only its URL, then
         ```json
         {
           "mcpServers": {
-            "lemma": { "url": "https://api.uselemma.ai/mcp/" }
+            "lemma": { "url": "https://api.uselemma.ai/mcp" }
           }
         }
         ```
@@ -96,7 +96,7 @@ Add a `lemma` server to your coding agent’s MCP config with only its URL, then
         ```yaml
         mcp_servers:
           lemma:
-            url: https://api.uselemma.ai/mcp/
+            url: https://api.uselemma.ai/mcp
             auth: oauth
         ```
 
@@ -110,7 +110,7 @@ Add a `lemma` server to your coding agent’s MCP config with only its URL, then
           "mcp": {
             "servers": {
               "lemma": {
-                "url": "https://api.uselemma.ai/mcp/",
+                "url": "https://api.uselemma.ai/mcp",
                 "transport": "streamable-http",
                 "auth": "oauth"
               }
@@ -122,7 +122,7 @@ Add a `lemma` server to your coding agent’s MCP config with only its URL, then
         OpenClaw signs in only to a server with `"auth": "oauth"`.
       </Tab>
       <Tab title="Claude Desktop">
-        Add a custom connector with the URL `https://api.uselemma.ai/mcp/`, and choose to sign in. [Anthropic’s custom connector guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) shows where to add it on your plan.
+        Add a custom connector with the URL `https://api.uselemma.ai/mcp`, and choose to sign in. [Anthropic’s custom connector guide](https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp) shows where to add it on your plan.
       </Tab>
       <Tab title="Other">
         Any MCP client that supports Streamable HTTP and OAuth uses the same shape:
@@ -130,7 +130,7 @@ Add a `lemma` server to your coding agent’s MCP config with only its URL, then
         ```json
         {
           "mcpServers": {
-            "lemma": { "url": "https://api.uselemma.ai/mcp/" }
+            "lemma": { "url": "https://api.uselemma.ai/mcp" }
           }
         }
         ```
@@ -190,7 +190,7 @@ A machine with no person to sign in, such as a CI job or a script, sends an orga
 
         ```bash
         claude mcp add --transport http lemma \
-          https://api.uselemma.ai/mcp/ \
+          https://api.uselemma.ai/mcp \
           --header "Authorization: Bearer your_organization_api_key"
         ```
       </Tab>
@@ -201,7 +201,7 @@ A machine with no person to sign in, such as a CI job or a script, sends an orga
         {
           "mcpServers": {
             "lemma": {
-              "url": "https://api.uselemma.ai/mcp/",
+              "url": "https://api.uselemma.ai/mcp",
               "headers": {
                 "Authorization": "Bearer your_organization_api_key"
               }
