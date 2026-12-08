@@ -31,7 +31,7 @@ Install once per machine, then run a triage from the repository whenever you wan
   </Step>
 
   <Step title="Ask for a triage">
-    Type `/lemma-triage`, or ask your agent to triage your Lemma issues. The skill reads every page of your open issues before it checks any of them, then checks each issue against its traces and your code. When it needs to run your code, it runs the smallest piece that loads in a scratch copy, with no network, database, credentials, or sends.
+    Type `/lemma-triage`, or ask your agent to triage your Lemma issues. The skill reads every page of your open issues before it checks any of them, then checks each issue against its traces and your code. It spends up to 25 tool calls on each issue, so a run takes longer as your queue grows. When it needs to run your code, it runs the smallest piece that loads in a scratch copy, with no network, database, credentials, or sends.
   </Step>
 
   <Step title="Read the triage sheet">
@@ -59,6 +59,36 @@ Type a reply in the same conversation to see more. Every reply is read-only:
 - **`show all unsure`**: every unsure issue and its question
 
 An issue keeps its number in every view of the same sheet. Type `refresh triage` to read the queue again; the new sheet has its own numbers.
+
+## Read the evidence for one issue
+
+Opening an issue shows why the skill put it in its group. This example is issue 12 from the skill’s example data, a proposed dismissal. Long lines are wrapped here to fit the page:
+
+```text
+12. Duplicate reminder. 184
+Not real
+Two log events correspond to one provider send.
+
+Misread · demo-cause-184
+Two log events correspond to one provider send.
+Evidence for verdict · Trace   Evidence for cause · Read
+Code check · example/agent/events.py:56 @ demo-r17 —
+  “record('accepted', job.id, receipt.id)”
+Both synthetic events use job R8. One is enqueue and the other records
+the receipt. The complete provider record for R8 contains one accepted
+message. Another accepted provider message for R8 would overturn the
+verdict.
+```
+
+Read it in this order:
+
+- **The group and the summary**: what the detector flagged and what the skill found
+- **The verdict**: `Misread` means the trace doesn’t show what the issue says
+- **The two evidence levels**: how far the check got for the verdict and for its cause
+- **The code check**: the file, line, and release the verdict rests on, with the deciding line quoted. Open that line before you act
+- **The last sentence**: the one observation that would overturn the verdict
+
+[What an issue shows](/reference/triage-output#what-an-issue-shows) lists every part of this view.
 
 ## Act on what you find
 
