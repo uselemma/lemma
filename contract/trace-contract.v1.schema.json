@@ -36,6 +36,18 @@
       "pattern": "^\\S(?:[^\\r\\n\\t]*\\S)?$",
       "description": "Trimmed non-empty single-line string with no leading or trailing whitespace, newlines, carriage returns, or tabs."
     },
+    "NonBlankStringMax1024": {
+      "type": "string",
+      "allOf": [{ "$ref": "#/$defs/NonBlankString" }],
+      "maxLength": 1024,
+      "description": "Non-blank string of at most 1,024 characters, counted in UTF-16 code units. Ingest refuses a longer value with a 400 that names the field."
+    },
+    "SingleLineTrimmedStringMax1024": {
+      "type": "string",
+      "allOf": [{ "$ref": "#/$defs/SingleLineTrimmedString" }],
+      "maxLength": 1024,
+      "description": "Trimmed single-line string of at most 1,024 characters, counted in UTF-16 code units. Ingest refuses a longer value with a 400 that names the field."
+    },
     "Rfc3339Timestamp": {
       "type": "string",
       "format": "date-time",
@@ -508,11 +520,11 @@
       "description": "Fields allowed exclusively on spans with type \"generation\".",
       "properties": {
         "model": {
-          "$ref": "#/$defs/NonBlankString",
+          "$ref": "#/$defs/NonBlankStringMax1024",
           "description": "Model identifier sent to the provider (for example gpt-4o)."
         },
         "provider": {
-          "$ref": "#/$defs/SingleLineTrimmedString",
+          "$ref": "#/$defs/SingleLineTrimmedStringMax1024",
           "description": "Single canonical provider identifier (for example openai, anthropic, google, or bedrock). Replaces llm_provider and llm_system."
         },
         "invocation_parameters": {
@@ -572,11 +584,11 @@
       "description": "Fields allowed exclusively on spans with type \"tool\".",
       "properties": {
         "tool_name": {
-          "$ref": "#/$defs/SingleLineTrimmedString",
+          "$ref": "#/$defs/SingleLineTrimmedStringMax1024",
           "description": "Trimmed non-blank tool identifier (defaults to span.name at ingest when omitted)."
         },
         "tool_call_id": {
-          "$ref": "#/$defs/SingleLineTrimmedString",
+          "$ref": "#/$defs/SingleLineTrimmedStringMax1024",
           "description": "Trimmed non-blank call ID linking this executed tool span to assistant tool_calls[].id and replayed `role: \"tool\"` messages. Omit when unavailable."
         },
         "tool_description": {
@@ -634,11 +646,11 @@
       "description": "Fields allowed exclusively on spans with type \"embedding\".",
       "properties": {
         "model": {
-          "$ref": "#/$defs/NonBlankString",
+          "$ref": "#/$defs/NonBlankStringMax1024",
           "description": "Embedding model identifier (for example text-embedding-3-small)."
         },
         "provider": {
-          "$ref": "#/$defs/SingleLineTrimmedString",
+          "$ref": "#/$defs/SingleLineTrimmedStringMax1024",
           "description": "Canonical provider identifier."
         },
         "invocation_parameters": {
@@ -656,11 +668,11 @@
       "description": "Fields allowed exclusively on spans with type \"reranker\".",
       "properties": {
         "model": {
-          "$ref": "#/$defs/NonBlankString",
+          "$ref": "#/$defs/NonBlankStringMax1024",
           "description": "Reranker model identifier (for example rerank-v3.5)."
         },
         "provider": {
-          "$ref": "#/$defs/SingleLineTrimmedString",
+          "$ref": "#/$defs/SingleLineTrimmedStringMax1024",
           "description": "Canonical provider identifier."
         },
         "reranker_input_documents": {
@@ -695,12 +707,12 @@
       "required": ["name"],
       "properties": {
         "id": {
-          "$ref": "#/$defs/NonBlankString",
+          "$ref": "#/$defs/NonBlankStringMax1024",
           "description": "Stable span ID, unique within the payload; generated server-side when omitted."
         },
         "parent_id": {
           "oneOf": [
-            { "$ref": "#/$defs/NonBlankString" },
+            { "$ref": "#/$defs/NonBlankStringMax1024" },
             { "type": "null" }
           ],
           "description": "Parent span ID. Omit or pass null to attach under the synthetic root span {traceId}:root."
@@ -838,7 +850,7 @@
       "required": ["name"],
       "properties": {
         "id": {
-          "$ref": "#/$defs/NonBlankString",
+          "$ref": "#/$defs/NonBlankStringMax1024",
           "description": "Stable execution ID (UUID preferred), unique per turn; generated server-side if omitted."
         },
         "name": {
@@ -863,11 +875,11 @@
           "description": "Failure message when the root execution failed. Non-empty error forces ERROR at ingest. Ingest keeps at most the first 131,072 characters of a longer error and appends `…[truncated N chars]`."
         },
         "thread_id": {
-          "$ref": "#/$defs/NonBlankString",
+          "$ref": "#/$defs/NonBlankStringMax1024",
           "description": "Canonical conversation ID grouping multi-turn traces (do not send a session_id alias)."
         },
         "user_id": {
-          "$ref": "#/$defs/NonBlankString",
+          "$ref": "#/$defs/NonBlankStringMax1024",
           "description": "End-user identifier for per-user slicing."
         },
         "release": {

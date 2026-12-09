@@ -164,7 +164,7 @@ Enable gzip compression in any SDK by setting `gzip: true` in TypeScript, `gzip=
 Ingest responds with these HTTP status codes:
 
 - **201 Created**: trace accepted
-- **400 Bad Request**: invalid JSON, missing required fields, or an unknown `schema_version`
+- **400 Bad Request**: invalid JSON, missing required fields, an unknown `schema_version`, or an identifier field over 1,024 characters. The response names the field, for example `trace.spans.2.tool_call_id: must be at most 1024 characters` (see [Size caps and serialization](#size-caps-and-serialization))
 - **401 Unauthorized**: missing or invalid API key
 - **404 Not Found**: unknown `project_id` or an API key without access to that project
 - **413 Payload Too Large**: request body exceeds 32&nbsp;MiB, or a span still exceeds 5&nbsp;MiB after ingest truncates its content fields (see [Size caps and serialization](#size-caps-and-serialization))
@@ -205,8 +205,10 @@ Ingest and the SDKs enforce these limits. The SDK caps stop one string or binary
 | **Per-span cap** | Ingest (`POST /traces/ingest`) | 5&nbsp;MiB maximum size for any single span as ingest stores it; ingest truncates a larger span’s largest content fields until the span fits, and stores the trace; if the span still doesn’t fit after those cuts, ingest rejects the whole trace with `413` |
 | **Name cap** | Ingest (`POST /traces/ingest`) | 1,024 characters (UTF-16 code units) for `trace.name` and each `spans[].name`; ingest keeps at most the first 1,024 of a longer name, appends `…[truncated N chars]`, and stores the trace |
 | **Error cap** | Ingest (`POST /traces/ingest`) | 131,072 characters (UTF-16 code units) for `trace.error` and each `spans[].error`; ingest keeps at most the first 131,072 of a longer error, appends `…[truncated N chars]`, and stores the trace |
+| **Identifier field cap** | Ingest (`POST /traces/ingest`) | 1,024 characters (UTF-16 code units) for `trace.id`, `trace.thread_id`, `trace.user_id`, and for each span's `id`, `parent_id`, `tool_name`, `tool_call_id`, `model`, and `provider`; ingest refuses a longer value with a `400` that names the field and stores nothing, never a `413` |
+| **Identity key cap** | Ingest (`POST /traces/ingest`) | 1,024 characters (UTF-16 code units) for the value of an identity key (such as `user.id`, `lemma.thread_id`, `tool.name`, `gen_ai.request.model`, or `deployment.environment`) in `trace.metadata`, `spans[].metadata`, or `spans[].attributes`; a string counts its length and any other JSON value counts the length of its JSON; ingest refuses a longer value with a `400` that names the key, even when a structured field would overwrite it |
 | **Per-span budget** | TypeScript SDK | 2&nbsp;MiB per span as sent, counting the root without `spans` and counting `tools`, `invocation_parameters`, `prompt_template_variables`, and `tool_parameters` twice; a larger span has its largest content fields trimmed until it fits |
-| **Leaf string cap** | TypeScript, Python, and Go SDKs | 65,536 characters per string value (UTF-16 code units in TypeScript; Unicode code points in Python and Go), keeping the start and appending `…[truncated N chars]`; the Go SDK doesn’t cap identifier fields such as names, IDs, `model`, or `provider` |
+| **Leaf string cap** | TypeScript, Python, and Go SDKs | 65,536 characters per string value (UTF-16 code units in TypeScript; Unicode code points in Python and Go), keeping the start and appending `…[truncated N chars]`; the Go SDK doesn’t cap identifier fields such as names, IDs, `model`, or `provider`, which ingest refuses over 1,024 characters |
 | **Binary replacement** | TypeScript, Python, and Go SDKs | Raw binary buffers become `"[binary N bytes]"` instead of serialized bytes or base64 |
 | **Unserializable / cycle replacement** | TypeScript, Python, and Go SDKs | Reference cycles and unserializable values become `"[unserializable: <type>]"` in their own field so the rest of the trace still sends |
 
@@ -234,7 +236,7 @@ The TypeScript SDK replaces binary data, such as an image buffer passed to a mod
 
 The TypeScript SDK caps each string value at 65,536 UTF-16 code units (about 64&nbsp;KB), keeping the start and appending `…[truncated N chars]`.
 
-The Python SDK applies the same 65,536-character cap in Unicode code points and sends `bytes`, `bytearray`, and `memoryview` values as `"[binary N bytes]"`. The Go SDK applies the same 65,536-code-point cap to content values, but not to identifier fields such as names, IDs, `model`, or `provider`. It sends `[]byte` values as `"[binary N bytes]"` when passed directly or nested inside `map[string]any` or `[]any`.
+The Python SDK applies the same 65,536-character cap in Unicode code points and sends `bytes`, `bytearray`, and `memoryview` values as `"[binary N bytes]"`. The Go SDK applies the same 65,536-code-point cap to content values, but not to identifier fields such as names, IDs, `model`, or `provider`, which ingest refuses with a `400` over 1,024 characters. It sends `[]byte` values as `"[binary N bytes]"` when passed directly or nested inside `map[string]any` or `[]any`.
 
 #### Values the Python SDK replaces
 

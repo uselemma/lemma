@@ -9,6 +9,20 @@ meta:
   audience: "People reading the Lemma docs"
 ---
 
+<Update label="December 9, 2026" tags={["Improvements", "[Tracing]", "[Reference]"]} rss={{ title: "Length caps on identifier fields in the trace contract" }}>
+
+  ## Tracing
+
+  - **Identifier fields:** [Understand delivery](/tracing/instrumentation/go#understand-delivery) says Lemma refuses a Go ID, `model`, or `provider` longer than 1,024 characters with a `400` that names the field.
+
+  ## Reference
+
+  - **Identifier field cap:** [Size caps and serialization](/reference/trace-contract#size-caps-and-serialization) gives the 1,024-character cap on trace `id`, `thread_id`, and `user_id`, and on span `id`, `parent_id`, `tool_name`, `tool_call_id`, `model`, and `provider`. Ingest refuses a longer value with a `400` that names the field, instead of rejecting the trace with a `413`.
+  - **Identity key cap:** The same section gives the 1,024-character cap on identity keys such as `user.id` in `metadata` and `attributes`.
+  - **Status codes:** The `400` line lists an identifier field over its cap.
+
+</Update>
+
 <Update label="December 8, 2026" tags={["New releases", "[Guides]", "[Reference]"]} rss={{ title: "The lemma-triage skill replaces lemma-brief" }}>
 
   ## Guides
