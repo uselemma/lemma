@@ -349,7 +349,7 @@ The root `trace` object records execution-level identity, input, final output or
 | `started_at` | `string` (RFC 3339) | No | Wall-clock start time in RFC 3339 UTC format. |
 | `ended_at` | `string` (RFC 3339) | No | Wall-clock end time in RFC 3339 UTC format. |
 | `duration_ms` | `number` | No | Explicit measured duration in milliseconds; otherwise computed from ended_at - started_at. |
-| `metadata` | `Record<string, JsonValue>` | No | Customer JSON metadata attached to the root trace. Keys named lemma or starting with lemma. are reserved for Lemma. Identity keys in this object are length-capped; see Size caps and serialization in the trace contract reference. |
+| `metadata` | `Record<string, JsonValue>` | No | Customer JSON metadata attached to the root trace. Keys named lemma or starting with lemma. are reserved for Lemma. |
 | `spans` | `Span[]` | No | Child spans in the execution tree. Span id values must be unique within the payload when provided. |
 
 {/* END GENERATED: v1-trace-fields */}
@@ -381,8 +381,8 @@ Every child operation is a named object in `trace.spans[]` with common identity,
 | `error` | `string` | No | Failure message when this span failed. Non-empty error forces ERROR at ingest. Ingest keeps at most the first 131,072 characters of a longer error and appends `…[truncated N chars]`. |
 | `input_mime_type` | `string` | No | MIME type of input (for example application/json or text/plain). |
 | `output_mime_type` | `string` | No | MIME type of output (for example application/json or text/plain). |
-| `metadata` | `Record<string, JsonValue>` | No | Customer JSON metadata for this span. Keys named lemma or starting with lemma. are reserved. Identity keys in this object are length-capped; see Size caps and serialization in the trace contract reference. |
-| `attributes` | `SpanAttributes` | No | SDK provenance attributes and customer escape-hatch key-value pairs. Identity keys in this object are length-capped; see Size caps and serialization in the trace contract reference. |
+| `metadata` | `Record<string, JsonValue>` | No | Customer JSON metadata for this span. Keys named lemma or starting with lemma. are reserved. |
+| `attributes` | `SpanAttributes` | No | SDK provenance attributes and customer escape-hatch key-value pairs. |
 
 {/* END GENERATED: v1-span-common-fields */}
 

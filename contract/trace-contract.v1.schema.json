@@ -766,11 +766,11 @@
         },
         "metadata": {
           "$ref": "#/$defs/JsonObject",
-          "description": "Customer JSON metadata for this span. Keys named lemma or starting with lemma. are reserved. Identity keys in this object are length-capped; see Size caps and serialization in the trace contract reference."
+          "description": "Customer JSON metadata for this span. Keys named lemma or starting with lemma. are reserved."
         },
         "attributes": {
           "$ref": "#/$defs/SpanAttributes",
-          "description": "SDK provenance attributes and customer escape-hatch key-value pairs. Identity keys in this object are length-capped; see Size caps and serialization in the trace contract reference."
+          "description": "SDK provenance attributes and customer escape-hatch key-value pairs."
         }
       },
       "allOf": [
@@ -919,7 +919,7 @@
         },
         "metadata": {
           "$ref": "#/$defs/JsonObject",
-          "description": "Customer JSON metadata attached to the root trace. Keys named lemma or starting with lemma. are reserved for Lemma. Identity keys in this object are length-capped; see Size caps and serialization in the trace contract reference."
+          "description": "Customer JSON metadata attached to the root trace. Keys named lemma or starting with lemma. are reserved for Lemma."
         },
         "spans": {
           "type": "array",
