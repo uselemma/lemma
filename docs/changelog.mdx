@@ -9,6 +9,32 @@ meta:
   audience: "People using the Lemma dashboard and API"
 ---
 
+<Update label="December 8, 2026" tags={["Improvements", "Bug fixes", "[Traces]", "[Inspect]", "[Dashboard]", "[Slack]"]} rss={{ title: "A sent trace id opens once processing finishes" }}>
+
+  ## Traces
+
+  - **Sent id:** Opening a [trace](/platform/traces) by the id you sent shows that trace once processing finishes. The address keeps the id you opened.
+
+  ## Inspect
+
+  - **That trace:** [Inspect](/platform/inspect) uses the trace’s Lemma id, so opening by the id you sent doesn’t fail.
+  - **Trace check:** Opening Inspect on a trace no longer fails before the conversation starts.
+  - **Share:** Clicking inside **Share conversation** keeps Inspect open. **Save access** closes the share dialog and leaves Inspect open.
+
+  ## Dashboard
+
+  - **No traces yet:** A monitor learning an agent that has sent no traces says “No traces from this agent yet.” on the card, the overview, and the trace table. See [Monitors](/platform/monitors).
+  - **Duplicate names:** A custom monitor name that matches another live monitor on that agent shows “This agent already has a monitor with this name.” A group name that matches another group on the board shows “This project already has a group with this name.” You can still save.
+  - **Text length:** A monitor or group name stops at 120 characters. **Which traces count**, **Scenario**, **What this monitor looks for**, and **What counts as an issue** stop at 2,000 characters. The API rejects a longer value, and a counter appears once the field reaches 1,600.
+  - **Unsaved edits:** Closing **Edit monitor** or a trace feedback reason with unsaved changes asks “Discard unsaved edits?” **Cancel** keeps the draft.
+  - **Shared view:** A Monitors link keeps the open tab, **Percent** or **Count**, the board’s agent and group, and the timeframe. `?tab=traces` opens the Traces tab.
+
+  ## Slack
+
+  - **Brief cadence:** Projects on weekly [Issue Briefs](/connections/slack) are daily now, so the brief covers the prior 24 hours each day. A new Slack connection starts briefs on daily. You can set weekly again in Slack settings.
+
+</Update>
+
 <Update label="December 2, 2026" tags={["New releases", "[Slack]"]} rss={{ title: "Slack alerts reply with evidence in their thread" }}>
 
   ## Slack

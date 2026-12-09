@@ -9,7 +9,7 @@ meta:
   audience: "People reading the Lemma docs"
 ---
 
-<Update label="December 8, 2026" tags={["New releases", "[Guides]", "[Reference]"]} rss={{ title: "The lemma-triage skill replaces lemma-brief" }}>
+<Update label="December 8, 2026" tags={["New releases", "Bug fixes", "[Guides]", "[Reference]", "[Tracing]"]} rss={{ title: "The lemma-triage skill replaces lemma-brief, and 429 retries honor Retry-After" }}>
 
   ## Guides
 
@@ -19,6 +19,10 @@ meta:
   ## Reference
 
   - **Triage sheet:** [Triage sheet](/reference/triage-output) replaces Brief output. It specifies what puts an issue in each group, the views you can type, what each action writes to Lemma, and the limits of version 0.2.0.
+
+  ## Tracing
+
+  - **Rate-limited uploads:** [Delivery and retries](/tracing/instrumentation/traces#delivery-and-retries) says a 429 with a numeric `Retry-After` waits at least that long when the retry fits the delivery budget. If it can’t fit, the SDK drops the trace and reports the reason.
 
 </Update>
 
