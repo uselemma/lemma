@@ -33,7 +33,7 @@ Lemma groups repeated [trace](/platform/concepts#trace) evidence into an [issue]
     Decide whether the finding is a real defect. Do not write code in this step.
 
     <Info>
-      Start from an open issue in the Issues table, a [Slack](/connections/slack) alert, or an Issue Brief.
+      Start from an open issue in the Issues table or the daily or weekly issue digest in [Slack](/connections/slack).
     </Info>
 
     <Frame>
@@ -185,7 +185,7 @@ Lemma groups repeated [trace](/platform/concepts#trace) evidence into an [issue]
     5. If it reopens, treat that as failed verification. Inspect the new supporting traces.
 
     <Check>
-      The issue is `resolved`, or it reopened and you are investigating again with fresh traces. [Webhooks](/connections/webhooks) send `issue.resolved` and `issue.reopened`. Slack alerts work differently: see [when Slack alerts](/connections/slack#set-up-issue-alerts-in-your-workspace). A reopen from matching evidence adds one comment to the linked [Linear](/connections/linear) ticket instead of creating a new one.
+      The issue is `resolved`, or it reopened and you are investigating again with fresh traces. [Webhooks](/connections/webhooks) send `issue.resolved` and `issue.reopened`. Slack doesn’t post those changes: see [when Lemma posts the digest](/connections/slack#set-up-the-issue-digest-in-your-workspace). A reopen from matching evidence adds one comment to the linked [Linear](/connections/linear) ticket instead of creating a new one.
     </Check>
 
     <Note>
