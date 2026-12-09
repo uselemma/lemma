@@ -33,7 +33,11 @@ Lemma posts the digest at 9:00 AM Pacific time:
 - **Daily issue digest**: arrives each morning and covers the day before
 - **Weekly issue digest**: arrives Monday morning and covers the week before, Monday to Sunday
 
-Lemma doesn’t post a separate Slack message for each issue. It also doesn’t post when an issue is resolved, dismissed, or reopens; [webhooks](/connections/webhooks) report those changes. Lemma skips a digest when the project had no runs in the period or in the period it’s compared with, and has no issues to list.
+Lemma doesn’t post a separate Slack message for each issue. It also doesn’t post when an issue is resolved, dismissed, or reopens; [webhooks](/connections/webhooks) report those changes. Lemma skips a digest only when all of these are true:
+
+- The project has no issues to list
+- The project had no runs in the period
+- The project had no runs in the period it’s compared with
 
 ## What the issue digest contains
 
