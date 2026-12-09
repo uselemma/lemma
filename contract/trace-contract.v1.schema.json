@@ -509,11 +509,15 @@
       "properties": {
         "model": {
           "$ref": "#/$defs/NonBlankString",
-          "description": "Model identifier sent to the provider (for example gpt-4o)."
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Model identifier sent to the provider (for example gpt-4o). Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field."
         },
         "provider": {
           "$ref": "#/$defs/SingleLineTrimmedString",
-          "description": "Single canonical provider identifier (for example openai, anthropic, google, or bedrock). Replaces llm_provider and llm_system."
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Single canonical provider identifier (for example openai, anthropic, google, or bedrock). Replaces llm_provider and llm_system. Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field."
         },
         "invocation_parameters": {
           "$ref": "#/$defs/JsonObject",
@@ -573,11 +577,15 @@
       "properties": {
         "tool_name": {
           "$ref": "#/$defs/SingleLineTrimmedString",
-          "description": "Trimmed non-blank tool identifier (defaults to span.name at ingest when omitted)."
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Trimmed non-blank tool identifier (defaults to span.name at ingest when omitted). Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field."
         },
         "tool_call_id": {
           "$ref": "#/$defs/SingleLineTrimmedString",
-          "description": "Trimmed non-blank call ID linking this executed tool span to assistant tool_calls[].id and replayed `role: \"tool\"` messages. Omit when unavailable."
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Trimmed non-blank call ID linking this executed tool span to assistant tool_calls[].id and replayed `role: \"tool\"` messages. Omit when unavailable. Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field."
         },
         "tool_description": {
           "type": "string",
@@ -635,11 +643,15 @@
       "properties": {
         "model": {
           "$ref": "#/$defs/NonBlankString",
-          "description": "Embedding model identifier (for example text-embedding-3-small)."
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Embedding model identifier (for example text-embedding-3-small). Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field."
         },
         "provider": {
           "$ref": "#/$defs/SingleLineTrimmedString",
-          "description": "Canonical provider identifier."
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Canonical provider identifier. Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field."
         },
         "invocation_parameters": {
           "$ref": "#/$defs/JsonObject",
@@ -657,11 +669,15 @@
       "properties": {
         "model": {
           "$ref": "#/$defs/NonBlankString",
-          "description": "Reranker model identifier (for example rerank-v3.5)."
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Reranker model identifier (for example rerank-v3.5). Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field."
         },
         "provider": {
           "$ref": "#/$defs/SingleLineTrimmedString",
-          "description": "Canonical provider identifier."
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Canonical provider identifier. Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field."
         },
         "reranker_input_documents": {
           "type": "array",
@@ -696,14 +712,20 @@
       "properties": {
         "id": {
           "$ref": "#/$defs/NonBlankString",
-          "description": "Stable span ID, unique within the payload; generated server-side when omitted."
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Stable span ID, unique within the payload; generated server-side when omitted. Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field."
         },
         "parent_id": {
           "oneOf": [
-            { "$ref": "#/$defs/NonBlankString" },
+            {
+              "$ref": "#/$defs/NonBlankString",
+              "type": "string",
+              "maxLength": 1024
+            },
             { "type": "null" }
           ],
-          "description": "Parent span ID. Omit or pass null to attach under the synthetic root span {traceId}:root."
+          "description": "Parent span ID. Omit or pass null to attach under the synthetic root span {traceId}:root. Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field."
         },
         "name": {
           "$ref": "#/$defs/NonBlankString",
@@ -754,11 +776,11 @@
         },
         "metadata": {
           "$ref": "#/$defs/JsonObject",
-          "description": "Customer JSON metadata for this span. Keys named lemma or starting with lemma. are reserved."
+          "description": "Customer JSON metadata for this span. Keys named lemma or starting with lemma. are reserved. Ingest refuses a value for a key it reads as an identity field (such as user.id, lemma.thread_id, tool.name, or gen_ai.request.model) that is longer than 1,024 characters (UTF-16 code units; a non-string value counts its JSON length) with a 400 that names the key."
         },
         "attributes": {
           "$ref": "#/$defs/SpanAttributes",
-          "description": "SDK provenance attributes and customer escape-hatch key-value pairs."
+          "description": "SDK provenance attributes and customer escape-hatch key-value pairs. Ingest refuses a value for a key it reads as an identity field (such as user.id, lemma.thread_id, tool.name, or gen_ai.request.model) that is longer than 1,024 characters (UTF-16 code units; a non-string value counts its JSON length) with a 400 that names the key."
         }
       },
       "allOf": [
@@ -839,7 +861,9 @@
       "properties": {
         "id": {
           "$ref": "#/$defs/NonBlankString",
-          "description": "Stable execution ID (UUID preferred), unique per turn; generated server-side if omitted."
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Stable execution ID (UUID preferred), unique per turn; generated server-side if omitted. Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field."
         },
         "name": {
           "$ref": "#/$defs/NonBlankString",
@@ -864,11 +888,15 @@
         },
         "thread_id": {
           "$ref": "#/$defs/NonBlankString",
-          "description": "Canonical conversation ID grouping multi-turn traces (do not send a session_id alias)."
+          "type": "string",
+          "maxLength": 1024,
+          "description": "Canonical conversation ID grouping multi-turn traces (do not send a session_id alias). Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field."
         },
         "user_id": {
           "$ref": "#/$defs/NonBlankString",
-          "description": "End-user identifier for per-user slicing."
+          "type": "string",
+          "maxLength": 1024,
+          "description": "End-user identifier for per-user slicing. Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field."
         },
         "release": {
           "$ref": "#/$defs/SingleLineTrimmedString",
@@ -907,7 +935,7 @@
         },
         "metadata": {
           "$ref": "#/$defs/JsonObject",
-          "description": "Customer JSON metadata attached to the root trace. Keys named lemma or starting with lemma. are reserved for Lemma."
+          "description": "Customer JSON metadata attached to the root trace. Keys named lemma or starting with lemma. are reserved for Lemma. Ingest refuses a value for a key it reads as an identity field (such as user.id, lemma.thread_id, tool.name, or gen_ai.request.model) that is longer than 1,024 characters (UTF-16 code units; a non-string value counts its JSON length) with a 400 that names the key."
         },
         "spans": {
           "type": "array",
