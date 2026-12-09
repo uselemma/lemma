@@ -258,8 +258,16 @@ describe("Canonical SDK Trace Contract (v1)", () => {
         ["reranker provider", (value) => spanWith({ type: "reranker", provider: value }), /provider/],
       ];
       for (const [label, build, pattern] of cases) {
-        assertInvalid(build(long), /1024/, `${label} over 1,024 characters`);
-        assertInvalid(build(long), pattern, `${label} over 1,024 characters names the field`);
+        const { valid, errors } = validator.validate(build(long));
+        assert.equal(valid, false, `${label} over 1,024 characters should be rejected`);
+        assert.ok(
+          errors.some((error) => /1024/.test(error)),
+          `${label} over 1,024 characters: expected the cap in an error, got:\n${errors.join("\n")}`,
+        );
+        assert.ok(
+          errors.some((error) => pattern.test(error)),
+          `${label} over 1,024 characters: expected the field named, got:\n${errors.join("\n")}`,
+        );
         assert.deepEqual(
           validator.validate(build(exact)).errors.filter((error) => /1024/.test(error)),
           [],

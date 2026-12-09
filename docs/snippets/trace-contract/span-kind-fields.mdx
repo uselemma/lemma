@@ -4,8 +4,8 @@
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `model` | `string` | Model identifier sent to the provider (for example gpt-4o). Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field. |
-| `provider` | `string` | Single canonical provider identifier (for example openai, anthropic, google, or bedrock). Replaces llm_provider and llm_system. Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field. |
+| `model` | `string` | Model identifier sent to the provider (for example gpt-4o). |
+| `provider` | `string` | Single canonical provider identifier (for example openai, anthropic, google, or bedrock). Replaces llm_provider and llm_system. |
 | `invocation_parameters` | `Record<string, JsonValue>` | Model invocation parameters such as temperature, max_tokens, or top_p. |
 | `tools` | `ToolDefinition[]` | Normalized tool definitions exposed to the model. |
 | `llm_input_messages` | `CanonicalMessage[]` | Full ordered message list sent to the model. When supplied and input is omitted, ingest derives input.value from this list. |
@@ -21,8 +21,8 @@
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `tool_name` | `string` | Trimmed non-blank tool identifier (defaults to span.name at ingest when omitted). Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field. |
-| `tool_call_id` | `string` | Trimmed non-blank call ID linking this executed tool span to assistant tool_calls[].id and replayed `role: "tool"` messages. Omit when unavailable. Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field. |
+| `tool_name` | `string` | Trimmed non-blank tool identifier (defaults to span.name at ingest when omitted). |
+| `tool_call_id` | `string` | Trimmed non-blank call ID linking this executed tool span to assistant tool_calls[].id and replayed `role: "tool"` messages. Omit when unavailable. |
 | `tool_description` | `string` | Human-readable description of the tool. |
 | `tool_parameters` | `Record<string, JsonValue>` | JSON Schema object describing the tool parameters. |
 | `user_facing_message` | `string` | Exact text this tool delivered directly to the end user. |
@@ -38,8 +38,8 @@
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `model` | `string` | Embedding model identifier (for example text-embedding-3-small). Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field. |
-| `provider` | `string` | Canonical provider identifier. Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field. |
+| `model` | `string` | Embedding model identifier (for example text-embedding-3-small). |
+| `provider` | `string` | Canonical provider identifier. |
 | `invocation_parameters` | `Record<string, JsonValue>` | Embedding call parameters such as dimensions or encoding_format. |
 | `usage` | `TokenUsage` | Provider-reported token counts (typically input_tokens). |
 
@@ -47,8 +47,8 @@
 
 | Field | Type | Description |
 | --- | --- | --- |
-| `model` | `string` | Reranker model identifier (for example rerank-v3.5). Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field. |
-| `provider` | `string` | Canonical provider identifier. Ingest refuses a value longer than 1,024 characters (UTF-16 code units) with a 400 that names the field. |
+| `model` | `string` | Reranker model identifier (for example rerank-v3.5). |
+| `provider` | `string` | Canonical provider identifier. |
 | `reranker_input_documents` | `Document[]` | Candidate documents supplied to the reranker. |
 | `reranker_output_documents` | `Document[]` | Ranked documents returned by the reranker. |
 
