@@ -1,46 +1,65 @@
 ---
 title: "Slack"
-description: "Issue alerts and Issue Briefs in your Slack workspace, plus the Lemma support channel"
+description: "The daily or weekly issue digest in your Slack workspace, plus the Lemma support channel"
 meta:
   contentType: "How-to"
-  goal: "Configure Slack issue alerts and the Lemma support channel"
+  goal: "Configure the Slack issue digest and the Lemma support channel"
   audience: "Organization owners, admins, and project members"
 ---
 
-Lemma has two separate Slack setups that don’t share configuration: a product integration that delivers alerts into your workspace, and a support channel that connects you directly to the Lemma team. Open a project’s **Settings** in the [Lemma dashboard](https://platform.uselemma.ai) and find **Slack** and **Lemma support channel** to configure either one.
+Lemma has two separate Slack setups that don’t share configuration: a product integration that posts an issue digest in your workspace, and a support channel that connects you directly to the Lemma team. Open a project’s **Settings** in the [Lemma dashboard](https://platform.uselemma.ai) and find **Slack** and **Lemma support channel** to configure either one.
 
-## Set up issue alerts in your workspace
+## Set up the issue digest in your workspace
 
-This delivers issue alerts, and optionally Issue Briefs, into your Slack workspace.
+Lemma posts a daily issue digest or a weekly issue digest in the Slack channel you choose for the project. A digest is one message that sums up the project’s [issues](/platform/issues) and runs for the period.
 
 <Steps>
   <Step title="Connect the Slack workspace">
     Have an organization owner or admin connect the Slack workspace through OAuth. This connection applies to the whole organization, not one project.
   </Step>
   <Step title="Choose this project’s alert channel">
-    Select the alert channel for this project. Channel binding is project-scoped, so a connected workspace without a channel selected won’t deliver anything.
+    Select the alert channel for this project. Channel binding is project-scoped, so a connected workspace without a channel selected won’t deliver anything. The first time you connect an alert channel, Lemma turns on the daily issue digest for the project.
   </Step>
   <Step title="Send a test message">
-    Confirm delivery works before you rely on it for real alerts.
+    Confirm delivery works before you rely on it for the digest.
   </Step>
-  <Step title="Optionally enable Issue Briefs">
-    Turn on Issue Briefs and pick daily or weekly cadence. Briefs post to the same project alert channel, so they need that binding too. Daily briefs cover the prior 24 hours; weekly briefs cover the prior seven days and send Mondays in UTC.
+  <Step title="Choose daily or weekly">
+    In the **Issue digest** card, set **How often** to **Daily** or **Weekly**. Turn off **Send digest** to stop the digest. The card needs a connected alert channel.
   </Step>
 </Steps>
 
-Slack alerts on each issue at most twice. A **Watch** alert comes when the issue reaches P1, and an **Urgent** alert, marked ⚠️, when it reaches P0. Priority comes from how severe the issue is and how many conversations it affects. An issue can go straight to Urgent. Slack doesn’t post when an issue is resolved, dismissed, or reopens; [webhooks](/connections/webhooks) report those changes.
+Lemma posts the digest at 9:00 AM Pacific time:
 
-Each alert shows:
+- **Daily issue digest**: arrives each morning and covers the day before
+- **Weekly issue digest**: arrives Monday morning and covers the week before, Monday to Sunday
 
-- The issue’s title and an example of what went wrong
-- How many conversations it affected, when it was first seen, and the agent
-- Its occurrences, with a chart of the last two weeks
+Lemma doesn’t post a separate Slack message for each issue. It also doesn’t post when an issue is resolved, dismissed, or reopens; [webhooks](/connections/webhooks) report those changes. Lemma skips a digest when the project had no runs in the period or in the period it’s compared with, and has no issues to list.
 
-**Open issue in Lemma** opens the issue, and **Download issue as Markdown** gives you its details as a file for your notes or your coding agent.
+## What the issue digest contains
 
-Right after the alert, Lemma replies in its thread with evidence from one occurrence: quotes from the user, the agent, its system prompt, and its tool calls, each labeled by its source. A call that failed is marked with its status and how long it ran. Open the issue in Lemma for every occurrence.
+Each digest reads from top to bottom in the same order:
 
-Disconnecting the workspace stops delivery for the whole organization; reconnect from the same settings to restore it. Connecting Slack never creates Linear tickets and never files issues on its own; it only notifies you about issues Lemma already detected. Owners and admins are the only ones who can connect or disconnect the workspace, but once it’s connected, any project member can set the alert channel and briefs, subject to their own Slack channel membership.
+1. **Verdict**: one line on how the agent did in the runs Lemma checked, such as a bad day or a quiet week.
+2. **What stood out**: a second line that says what stood out and which issue to start with. The words that name that issue link to it.
+3. **Agent health**: weekly only. See [Agent health in the weekly issue digest](#agent-health-in-the-weekly-issue-digest).
+4. **Most important**: up to three issues. Each shows its priority, its title linked to the issue, and how many times Lemma saw it in the period against the period before. An issue that’s new says **First seen**, and one whose sightings jumped says **Jump in sightings**.
+5. **Chart**: the daily issue digest charts the issues Lemma saw each day over the last 14 days. The weekly issue digest charts the different issues Lemma saw each day, last week against the week before.
+6. **Run numbers**: one line with the runs in the period, how many failed, and how many of the checked runs had issues.
+7. **Next step**: when the digest lists at least one issue, a closing line tells you to run `/lemma-triage` in your coding agent. That skill checks the issues against your code; see [Checking issues against your code](/guides/checking-issues-against-your-code).
+
+### Agent health in the weekly issue digest
+
+The **Agent health** section compares your agents over last week. It lists up to four agents, those with the most checked runs. For each agent it shows:
+
+- The share of its checked runs that had a problem last week
+- A line for each day, Monday to Sunday
+- A trend: **Steady**, **High, steady**, **Getting worse**, or **Few runs**
+
+Orange marks an agent that needs attention. A sentence under the section names the agent with the highest problem rate. The section appears only when the project has at least two named agents and at least one has enough checked runs to judge.
+
+## Who can change Slack settings
+
+Disconnecting the workspace stops delivery for the whole organization; reconnect from the same settings to restore it. Connecting Slack never creates Linear tickets and never files issues on its own; it only reports on issues Lemma already detected. Owners and admins are the only ones who can connect or disconnect the workspace. Once it’s connected, any project member can set the alert channel and the digest, subject to their own Slack channel membership.
 
 ## Request the Lemma support channel
 
@@ -61,7 +80,7 @@ Availability depends on plan and environment, so treat an unavailable or failed 
 
 <CardGroup cols={2}>
   <Card title="Issues" href="/platform/issues">
-    The issues Slack alerts and briefs report on.
+    The issues the digest reports on.
   </Card>
   <Card title="Inspect" href="/platform/inspect">
     In-Slack investigations use the customer integration, not support Connect.

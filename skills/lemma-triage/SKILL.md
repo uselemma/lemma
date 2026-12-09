@@ -2,7 +2,7 @@
 name: lemma-triage
 description: Triage every open Lemma issue for the selected product agent against traces and its codebase. Use for Lemma Triage, “lemma triage”, “lemma brief”, a supplied queue snapshot, “show all confirmed”, an issue number, or a follow-up from a triage sheet. Produce the compact overview, ranked case notes, issue evidence, or a scoped action preview.
 metadata:
-  version: 0.2.0
+  version: 0.2.1
 ---
 
 # Lemma Triage
@@ -14,7 +14,7 @@ Help the engineer or PM answer three questions. How much of the open queue did w
 - For a new triage, use the authorized Lemma connection and the agent's matching local codebase. Resolve project, environment and agent from reliable context. Clarify only an ambiguous scope. Read [queue and verdicts](references/queue-and-verdicts.md).
 - For a follow-up such as “show me all 10 confirmed”, “which can I dismiss?”, “show the receipts”, or a bare sheet number or issue ID, reuse that conversation's scoped ledger. A count in a previous sheet names its view; never use it as an arbitrary limit. Keep the snapshot stable during navigation. Provide exactly the requested view. “Refresh triage” starts a fresh inventory. See [interaction and actions](references/actions.md).
 - For a user-supplied snapshot, work only with evidence the user provided or explicitly included. Label snapshot coverage. If they explicitly ask for a demo, use [the invented Acme queue](examples/acme-demo.json) in example mode. Never substitute examples for inaccessible customer data.
-- No connector and no selected snapshot means no live queue. Identify the missing input in one sentence. A verified empty, fully retrieved queue is a different result. A Slack alert can identify the project and starting issue; the initial triage still inventories the entire open queue.
+- No connector and no selected snapshot means no live queue. Identify the missing input in one sentence. A verified empty, fully retrieved queue is a different result. A daily or weekly issue digest in Slack can identify the project and the issues to start from; the initial triage still inventories the entire open queue.
 
 ## Collect, check, classify
 

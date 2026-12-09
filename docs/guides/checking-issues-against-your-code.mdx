@@ -10,7 +10,7 @@ meta:
 Lemma reads [traces](/platform/concepts#trace). It can’t read your code, so an [issue](/platform/concepts#issue) can describe a step that later code corrects, or a trace that leaves out what your app sent. The `lemma-triage` skill runs in your coding agent, inside your repository, and checks every open issue in your project against the code that produced it. This page shows how to install it, run it, read the triage sheet, and act on what it finds.
 
 <Note>
-  You need a coding agent connected to the [Lemma Model Context Protocol (MCP) server](/connections/mcp), and the repository that holds your agent’s code. The skill is version 0.2.0. Read [the limits of this version](/reference/triage-output#limits-of-this-version) before you act on a verdict.
+  You need a coding agent connected to the [Lemma Model Context Protocol (MCP) server](/connections/mcp), and the repository that holds your agent’s code. The skill is version 0.2.1. Read [the limits of this version](/reference/triage-output#limits-of-this-version) before you act on a verdict.
 </Note>
 
 ## Install the skill and run a triage
@@ -32,6 +32,8 @@ Install once per machine, then run a triage from the repository whenever you wan
 
   <Step title="Ask for a triage">
     Type `/lemma-triage`, or ask your agent to triage your Lemma issues. The skill reads every page of your open issues before it checks any of them, then checks each issue against its traces and your code. It spends up to 25 tool calls on each issue, so a run takes longer as your queue grows. When it needs to run your code, it runs the smallest piece that loads in a scratch copy, with no network, database, credentials, or sends.
+
+    The daily or weekly [issue digest](/connections/slack#what-the-issue-digest-contains) in Slack is one place to start: it lists the issues to look at first. When it lists at least one, it ends with this command.
   </Step>
 
   <Step title="Read the triage sheet">

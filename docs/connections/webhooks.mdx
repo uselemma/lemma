@@ -8,7 +8,7 @@ meta:
   audience: "People integrating Lemma issues into another system"
 ---
 
-Project webhooks send a signed POST request for [subscribed issue events](#webhook-events). They are separate from [Slack](/connections/slack) alerts and Lemma’s [Model Context Protocol (MCP)](/connections/mcp) integration. Open the project’s **Settings → Webhooks** in the [Lemma dashboard](https://platform.uselemma.ai) to configure one.
+Project webhooks send a signed POST request for [subscribed issue events](#webhook-events). They are separate from the [Slack](/connections/slack) issue digest and Lemma’s [Model Context Protocol (MCP)](/connections/mcp) integration. Open the project’s **Settings → Webhooks** in the [Lemma dashboard](https://platform.uselemma.ai) to configure one.
 
 Lemma doesn’t emit `incident.*` events. Customer alerting follows issues instead. If you find incident-named events in older samples or docs, they’re stale.
 
@@ -158,7 +158,7 @@ Before processing a delivery:
 - Route on the verified body’s `event` and deduplicate by its `id`
 - Use HTTPS endpoints only
 - Store the signing secret in your secret manager, never in source control
-- Remember this is distinct from Slack alerts and from Linear’s inbound webhooks to Lemma
+- Remember this is distinct from the Slack issue digest and from Linear’s inbound webhooks to Lemma
 
 ## Related pages
 
@@ -167,7 +167,7 @@ Before processing a delivery:
     The lifecycle these events report.
   </Card>
   <Card title="Slack" href="/connections/slack">
-    Human-readable issue alerts in Slack instead of HTTP.
+    A daily or weekly issue digest in Slack instead of HTTP.
   </Card>
   <Card title="Connect your workflow" href="/connections/overview">
     When to use webhooks versus Slack, Linear, or MCP.
