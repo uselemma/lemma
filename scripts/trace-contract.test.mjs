@@ -235,6 +235,47 @@ describe("Canonical SDK Trace Contract (v1)", () => {
       );
     });
 
+    it("rejects an identifier field over 1,024 characters and accepts exactly 1,024", () => {
+      const long = "x".repeat(1025);
+      const exact = "x".repeat(1024);
+      const spanWith = (span) =>
+        minimalPayload({
+          trace: { name: "a", spans: [{ id: "parent", name: "p" }, { name: "s", ...span }] },
+        });
+      const cases = [
+        ["trace.id", (value) => minimalPayload({ trace: { name: "a", id: value } }), /id/],
+        ["trace.thread_id", (value) => minimalPayload({ trace: { name: "a", thread_id: value } }), /thread_id/],
+        ["trace.user_id", (value) => minimalPayload({ trace: { name: "a", user_id: value } }), /user_id/],
+        ["span.id", (value) => spanWith({ id: value }), /id/],
+        ["span.parent_id", (value) => spanWith({ parent_id: value }), /parent_id/],
+        ["tool_name", (value) => spanWith({ type: "tool", tool_name: value }), /tool_name/],
+        ["tool_call_id", (value) => spanWith({ type: "tool", tool_call_id: value }), /tool_call_id/],
+        ["generation model", (value) => spanWith({ type: "generation", model: value }), /model/],
+        ["generation provider", (value) => spanWith({ type: "generation", provider: value }), /provider/],
+        ["embedding model", (value) => spanWith({ type: "embedding", model: value }), /model/],
+        ["embedding provider", (value) => spanWith({ type: "embedding", provider: value }), /provider/],
+        ["reranker model", (value) => spanWith({ type: "reranker", model: value }), /model/],
+        ["reranker provider", (value) => spanWith({ type: "reranker", provider: value }), /provider/],
+      ];
+      for (const [label, build, pattern] of cases) {
+        const { valid, errors } = validator.validate(build(long));
+        assert.equal(valid, false, `${label} over 1,024 characters should be rejected`);
+        assert.ok(
+          errors.some((error) => /1024/.test(error)),
+          `${label} over 1,024 characters: expected the cap in an error, got:\n${errors.join("\n")}`,
+        );
+        assert.ok(
+          errors.some((error) => pattern.test(error)),
+          `${label} over 1,024 characters: expected the field named, got:\n${errors.join("\n")}`,
+        );
+        assert.deepEqual(
+          validator.validate(build(exact)).errors.filter((error) => /1024/.test(error)),
+          [],
+          `${label} at exactly 1,024 characters`,
+        );
+      }
+    });
+
     it("rejects invalid span.type values outside the closed 7-kind enum", () => {
       for (const badType of ["agent", "llm", "chain", "workflow", "unknown"]) {
         assertInvalid(

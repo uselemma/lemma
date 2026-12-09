@@ -563,7 +563,7 @@ const lemma = new Lemma({
 
 ## Trace and Span Size Limits
 
-Lemma truncates the largest content fields of any span over 5 MiB as ingest stores it, and rejects the whole trace with `413` only when the span still doesn't fit. Ingest stores a generation's messages twice when the span has no `input` or `output`, and a tool's or the root's `input` and `output` twice. A long message history can push one span past that limit even when the whole request is under 5 MiB.
+Lemma truncates the largest content fields of any span over 5 MiB as ingest stores it, and rejects the whole trace with `413` only when the span still doesn't fit. Ingest refuses an ID, `tool_name`, `tool_call_id`, `model`, or `provider` longer than 1,024 characters with a `400` that names the field, rather than a `413`. Ingest stores a generation's messages twice when the span has no `input` or `output`, and a tool's or the root's `input` and `output` twice. A long message history can push one span past that limit even when the whole request is under 5 MiB.
 
 Before sending, the client measures each span as sent and trims any span over 2 MiB. The root counts without its child spans, and tool definitions, invocation parameters, prompt template variables, and tool parameters count twice. Other spans are sent unchanged, and debug mode logs each span the client trims. Trimming replaces the span's largest content fields until it fits:
 
