@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { automerge, codeLines, commitsProblem, newCodeLine, docsProblem, fileCountProblem, filesProblem, pullProblem, reviewProblem } from "./automerge-autopilot.mjs";
+import { automerge, commitsProblem, docsProblem, fileCountProblem, filesProblem, pullProblem, reviewProblem } from "./automerge-autopilot.mjs";
 
 const API = "https://api.github.com/repos/uselemma/lemma";
 const SHA = "a".repeat(40);
@@ -8,6 +8,8 @@ const BASE = "f".repeat(40);
 const OPEN = `${API}/pulls?state=open&per_page=100`;
 const AUTOPILOT_COMMIT = { sha: "c1", author: { login: "mintlify[bot]" }, committer: { login: "web-flow" }, commit: { verification: { verified: true } } };
 const b64 = (text) => ({ encoding: "base64", content: Buffer.from(text).toString("base64") });
+/** Linear's replies in order; empty means "the review issue already exists". */
+let LINEAR_REPLIES = [];
 const STATUSES = `${API}/commits/${SHA}/statuses?per_page=100`;
 const REVIEW_OK = { context: "Thermo-Nuclear Review", state: "success", creator: { login: "lemma-code-review-publisher[bot]" } };
 const json = (body, init = {}) => new Response(JSON.stringify(body), { status: 200, ...init });
@@ -33,6 +35,7 @@ const passing = (over = {}) => ({
   [`GET ${API}/contents/docs/tracing/spans.mdx?ref=${SHA}`]: json(b64("<CardGroup cols={2}>\nnew text\n")),
   [`GET ${API}/contents/docs/tracing/spans.mdx?ref=${BASE}`]: json(b64("<CardGroup cols={2}>\nold\n")),
   [`PUT ${API}/pulls/7/merge`]: json({ merged: true }),
+  [`POST https://api.linear.app/graphql`]: () => json(LINEAR_REPLIES.shift() ?? { data: { issues: { nodes: [{ identifier: "ENG-1" }] } } }),
   ...over,
 });
 
@@ -43,18 +46,19 @@ function fake(routes, seen) {
     seen.push({ key, opts });
     const hit = routes[key];
     if (hit === undefined) return new Response("{}", { status: 404 });
-    return typeof hit === "function" ? hit() : hit;
+    return typeof hit === "function" ? hit() : hit.clone();
   };
 }
 
 async function run(routes, sha = SHA) {
   const seen = [];
   const lines = [];
-  const out = await automerge({ token: "t", repo: "uselemma/lemma", sha, fetchImpl: fake(routes, seen), log: (l) => lines.push(l) });
+  const out = await automerge({ token: "t", repo: "uselemma/lemma", sha, linearKey: "lin", fetchImpl: fake(routes, seen), log: (l) => lines.push(l) });
   return { ...out, seen, lines, puts: seen.filter((s) => s.key.startsWith("PUT")) };
 }
 
 test("squash-merges an Autopilot docs PR when every gate passes, pinned to the head it checked", async () => {
+  LINEAR_REPLIES = [];
   const { ok, merged, puts } = await run(passing());
   assert.equal(ok, true);
   assert.deepEqual(merged, [7]);
@@ -82,7 +86,7 @@ for (const [name, over, reason] of [
   ["a PR whose commit list GitHub cut short", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 300, changed_files: 1 })) }, /listed 1 of its 300 commits/],
   ["a page that adds an export", {
     [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/a.mdx", status: "modified" }]),
-    [`GET ${API}/contents/docs/a.mdx?ref=${SHA}`]: json(b64("text\nexport const X = () => null\n")),
+    [`GET ${API}/contents/docs/a.mdx?ref=${SHA}`]: json(b64("text\n\nexport const X = () => null\n")),
     [`GET ${API}/contents/docs/a.mdx?ref=${BASE}`]: json(b64("text\n")),
   }, /docs\/a\.mdx adds code/],
   ["a PR that deletes an opening fence", {
@@ -120,7 +124,7 @@ test("a refused merge fails the run instead of passing quietly", async () => {
 test("without a commit, sweeps every open Autopilot PR and skips the rest", async () => {
   const human = pr({ number: 9, user: { login: "someone" } });
   const seen = [];
-  const out = await automerge({ token: "t", repo: "uselemma/lemma", fetchImpl: fake(passing({ [`GET ${OPEN}`]: json([pr(), human]) }), seen), log: () => {} });
+  const out = await automerge({ token: "t", repo: "uselemma/lemma", linearKey: "lin", fetchImpl: fake(passing({ [`GET ${OPEN}`]: json([pr(), human]) }), seen), log: () => {} });
   assert.deepEqual(out.merged, [7]);
   assert.ok(!seen.some((s) => s.key.includes("/pulls/9")), "a human's PR isn't even looked up");
 });
@@ -146,12 +150,6 @@ test("the gate helpers pass a clean case", () => {
   assert.match(filesProblem([{ filename: "docs/logo.svg" }]), /isn't a docs page/);
   assert.equal(filesProblem([{ filename: "docs/images/spans.png" }]), null);
   assert.match(commitsProblem([], 0), /no commits/);
-  const page = ["Intro {x}", "```ts", "start({ a: 1 })", "```", "Use `cols={2}` here", '<a onclick="x()">', "    ```", "<iframe src=x>"].join("\n");
-  assert.deepEqual(codeLines(page), ["Intro {x}", "Use `cols={2}` here", '<a onclick="x()">'], "braces in a fence don't count; inline code does; an indented fence is a fence");
-  assert.deepEqual(codeLines("```js `x`\n{a}"), ["{a}"], "a backtick fence whose info has a backtick isn't a fence");
-  assert.deepEqual(codeLines("~~~\n{a}\n~~~ x\n{b}\n~~~"), [], "a closing fence can't have an info string");
-  assert.equal(newCodeLine("<C x={1}>\n<C x={1}>", "<C x={1}>\n<C x={1}>"), null);
-  assert.equal(newCodeLine("<C x={1}>", "<C x={1}>\n<C x={1}>"), "<C x={1}>", "a second copy counts as new");
   assert.match(fileCountProblem({}, []), /didn't say/);
   assert.match(filesProblem([{ filename: "docs/changelog.mdx" }]), /changelog/);
   assert.match(filesProblem([]), /no files/);
@@ -160,4 +158,38 @@ test("the gate helpers pass a clean case", () => {
   assert.match(docsProblem({ status: "in_progress", pull_requests: [{ number: 7 }] }, [], 7), /in_progress/);
   assert.match(docsProblem(null, [], 7), /no Docs run/);
   assert.match(docsProblem({ id: 5, status: "completed", pull_requests: [{ number: 7 }] }, [{ name: "checks", conclusion: "success" }], 7), /release job didn't run/);
+});
+
+test("files a Docs review issue after merging, assigned to the key's owner", async () => {
+  LINEAR_REPLIES = [
+    { data: { issues: { nodes: [] } } },
+    { data: { viewer: { id: "me" }, teams: { nodes: [{ id: "t", states: { nodes: [{ id: "s", name: "Todo" }] }, labels: { nodes: [{ id: "l" }] } }] }, projects: { nodes: [{ id: "p" }] } } },
+    { data: { issueCreate: { success: true, issue: { identifier: "ENG-9" } } } },
+  ];
+  const { ok, merged, seen, lines } = await run(passing({ [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 1, changed_files: 1, title: "Show typed spans", html_url: "https://github.com/uselemma/lemma/pull/7", body: "Based on #5" })) }));
+  assert.equal(ok, true);
+  assert.deepEqual(merged, [7]);
+  const create = JSON.parse(seen.filter((s) => s.key.startsWith("POST")).at(-1).opts.body);
+  assert.equal(create.variables.input.title, "Review docs: #7 Show typed spans");
+  assert.deepEqual([create.variables.input.assigneeId, create.variables.input.labelIds, create.variables.input.projectId, create.variables.input.stateId], ["me", ["l"], "p", "s"]);
+  assert.match(create.variables.input.description, /Based on #5/);
+  assert.equal(seen.filter((s) => s.key.startsWith("POST"))[0].opts.headers.Authorization, "lin");
+  assert.ok(lines.some((l) => /ENG-9/.test(l)));
+});
+
+test("a merged PR whose review issue fails fails the run, naming the PR", async () => {
+  LINEAR_REPLIES = [{ errors: [{ message: "bad key" }] }];
+  const { ok, merged, lines } = await run(passing());
+  assert.equal(ok, false);
+  assert.deepEqual(merged, [7]);
+  assert.ok(lines.some((l) => /::error::#7 merged/.test(l) && /bad key/.test(l)));
+});
+
+test("without a Linear key nothing merges", async () => {
+  const seen = [];
+  const lines = [];
+  const out = await automerge({ token: "t", repo: "uselemma/lemma", sha: SHA, fetchImpl: fake(passing(), seen), log: (l) => lines.push(l) });
+  assert.deepEqual(out.merged, []);
+  assert.equal(seen.length, 0);
+  assert.match(lines[0], /LINEAR_API_KEY/);
 });

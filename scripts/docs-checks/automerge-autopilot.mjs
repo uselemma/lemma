@@ -7,6 +7,8 @@
 import { fileURLToPath } from "node:url";
 import { isDocs } from "./release-sdks.mjs";
 import { makeClient } from "./release-client.mjs";
+import { newCodePart } from "./mdx-code.mjs";
+import { fileReviewIssue } from "./linear-review.mjs";
 
 /** The account Mintlify Autopilot opens PRs as. Only its PRs auto-merge; human and Cursor PRs stay manual. */
 export const AUTOPILOT_LOGIN = "mintlify[bot]";
@@ -74,52 +76,14 @@ export function commitsProblem(commits, expected) {
   return null;
 }
 
-/** Outside code blocks, MDX runs `{…}` expressions, imports, exports and tag attributes as code on the docs site, and
- * HTML can embed other pages. A line with any of these that the current page doesn't already have sends the PR to a
- * person, even a harmless `cols={2}` or a brace in inline code. */
-const CODE_OUTSIDE_FENCES = /\{|\son[a-z]+\s*=|<script|javascript:|<(iframe|object|embed)\b|srcdoc|^\s*(import|export)\s/i;
-/** A fence opener at any indent, since MDX turns off indented code and nests fences inside components such as <Tabs>.
- * A backtick fence's info string has no backtick. */
-const FENCE_OPEN = /^\s*(`{3,}(?=[^`]*$)|~{3,})/;
-
-/** Every line outside a fenced code block that can run code, trimmed. A fence is closed only by a bare run of the same
- * character at least as long; an unclosed fence runs to the end of the file. */
-export function codeLines(text) {
-  const found = [];
-  let fence = null;
-  for (const line of text.split("\n")) {
-    if (fence === null) {
-      const open = FENCE_OPEN.exec(line);
-      if (open) fence = open[1];
-      else if (CODE_OUTSIDE_FENCES.test(line)) found.push(line.trim());
-    } else if (new RegExp(`^\\s*${fence[0] === "`" ? "`" : "~"}{${fence.length},}\\s*$`).test(line)) {
-      fence = null;
-    }
-  }
-  return found;
-}
-
-/** The first code line in `head` that `base` doesn't have as many times, or null. Comparing whole pages, not only added
- * lines, catches a removed fence that turns an old code sample into live code. */
-export function newCodeLine(base, head) {
-  const left = new Map();
-  for (const l of codeLines(base)) left.set(l, (left.get(l) ?? 0) + 1);
-  for (const l of codeLines(head)) {
-    const n = left.get(l) ?? 0;
-    if (n === 0) return l;
-    left.set(l, n - 1);
-  }
-  return null;
-}
-
-/** Why a changed page rules the PR out, or null when no page gains a line that can run code. `fileText(path, side)`
+/** Why a changed page rules the PR out, or null when no page gains a part that can run code (see mdx-code.mjs). `fileText(path, side)`
  * reads a page at the PR's head ("head") or its base ("base"); a page new to the PR has no base text. */
 export async function codeProblem(files, fileText) {
   for (const f of files) {
     if (!/\.mdx?$/i.test(f.filename) || f.status === "removed") continue;
     const base = f.status === "added" ? "" : await fileText(f.previous_filename ?? f.filename, "base");
-    const hit = newCodeLine(base, await fileText(f.filename, "head"));
-    if (hit) return `${f.filename} adds code outside a code block (${hit.slice(0, 60)}), so a person checks it`;
+    const hit = newCodePart(base, await fileText(f.filename, "head"));
+    if (hit) return `${f.filename} adds code (${hit.slice(0, 80)}), so a person checks it`;
   }
   return null;
 }
@@ -144,16 +108,50 @@ export function docsProblem(run, jobs, n) {
   return null;
 }
 
+/** Why PR `n` can't merge at `head`, or null. Reads the PR as it is now, not as the list showed it, and runs the cheap
+ * metadata gates before the Docs run lookup and the per-page content check. */
+export async function mergeBlocker(github, n, head, repo) {
+  const pr = await github.pullDetails(n);
+  if (!pr) return "it no longer exists";
+  const files = await github.pullFiles(n);
+  const gates = [
+    async () => pullProblem(pr, repo),
+    async () => (pr.head?.sha !== head ? "its head moved while checking" : null),
+    async () => fileCountProblem(pr, files),
+    async () => filesProblem(files),
+    async () => commitsProblem(await github.pullCommits(n), pr.commits),
+    async () => reviewProblem(await github.commitStatuses(head)),
+    async () => docsProblemForHead(github, head, n),
+    async () => codeProblem(files, (path, side) => github.fileText(path, side === "head" ? head : pr.base.sha)),
+  ];
+  for (const gate of gates) {
+    const problem = await gate();
+    if (problem) return problem;
+  }
+  return null;
+}
+
+/** Why the newest Docs run for `head` rules PR `n` out, or null. */
+export async function docsProblemForHead(github, head, n) {
+  const run = await github.latestDocsRunForHead(head);
+  return docsProblem(run, run?.status === "completed" ? await github.runJobs(run.id) : [], n);
+}
+
 /**
  * Merges each open Autopilot PR that passes every gate: the PRs whose head is `sha` when it's given, else every open
  * Autopilot PR (the scheduled sweep, which catches a gate that turned green without an event). A PR that doesn't
  * qualify yet is logged and left alone; `ok` is false only when a request failed, a merge included, so a refused merge
  * shows as a failed run.
  */
-export async function automerge({ token, repo, sha, fetchImpl = fetch, client, log = console.log, timeoutMs = 20_000 }) {
+export async function automerge({ token, repo, sha, linearKey, fetchImpl = fetch, client, log = console.log, timeoutMs = 20_000 }) {
   if (!token || !repo || (sha && !/^[0-9a-f]{40}$/.test(sha))) {
     log(`::error::${!token ? "GITHUB_TOKEN is not set" : !repo ? "GITHUB_REPOSITORY is not set" : `HEAD_SHA "${sha}" is not a commit id`}.`);
     return { ok: false, merged: [] };
+  }
+  // Every auto-merged PR needs its review issue, so nothing merges until Linear can take one.
+  if (!linearKey) {
+    log("::warning::LINEAR_API_KEY is not set, so nothing merges: each merged PR needs a Docs review issue in Linear.");
+    return { ok: true, merged: [] };
   }
   const github = client ?? makeClient({ token, repo, fetchImpl, timeoutMs });
 
@@ -172,27 +170,23 @@ export async function automerge({ token, repo, sha, fetchImpl = fetch, client, l
     const n = listed.number;
     const head = String(listed.head?.sha ?? "");
     try {
-      // The PR as it is now, not as the list showed it; its head must still be the commit every gate checks.
-      const pr = await github.pullDetails(n);
-      const files = await github.pullFiles(n);
-      const problem = (pr ? pullProblem(pr, repo) : "it no longer exists")
-        ?? (pr.head?.sha !== head ? "its head moved while checking" : null)
-        ?? fileCountProblem(pr, files)
-        ?? filesProblem(files)
-        ?? await codeProblem(files, (path, side) => github.fileText(path, side === "head" ? head : pr.base.sha))
-        ?? commitsProblem(await github.pullCommits(n), pr.commits)
-        ?? reviewProblem(await github.commitStatuses(head))
-        ?? await (async () => {
-          const run = await github.latestDocsRunForHead(head);
-          return docsProblem(run, run?.status === "completed" ? await github.runJobs(run.id) : [], n);
-        })();
+      const problem = await mergeBlocker(github, n, head, repo);
       if (problem) {
         log(`#${n}: not merging, ${problem}.`);
         continue;
       }
       await github.squashMerge(n, head);
       merged.push(n);
-      log(`#${n}: squash-merged ${head}. Review it from Linear's Docs review queue.`);
+      log(`#${n}: squash-merged ${head}.`);
+      // A merged PR without its issue would drop out of review, so a failure here fails the run, naming the PR.
+      try {
+        const pr = await github.pullDetails(n);
+        const id = await fileReviewIssue({ apiKey: linearKey, pr, files: await github.pullFiles(n), fetchImpl, timeoutMs });
+        log(`#${n}: review issue ${id}.`);
+      } catch (err) {
+        ok = false;
+        log(`::error::#${n} merged, but its Docs review issue wasn't created; file it by hand: ${err.message}`);
+      }
     } catch (err) {
       ok = false;
       log(`::error::#${n}: ${err.message}`);
@@ -206,6 +200,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
     token: process.env.GITHUB_TOKEN,
     repo: process.env.GITHUB_REPOSITORY,
     sha: process.env.HEAD_SHA || undefined,
+    linearKey: process.env.LINEAR_API_KEY,
   });
   process.exitCode = ok ? 0 : 1;
 }

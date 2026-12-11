@@ -63,13 +63,14 @@ export function makeClient({ token, repo, fetchImpl = fetch, timeoutMs = 20_000 
     return { res, data: method === "GET" ? await readJson(res, url) : null };
   }
 
-  /** GET every page of a GitHub list, following Link rel="next". */
-  async function githubList(url) {
+  /** GET every page of a GitHub list, following Link rel="next". `key` names the list inside a wrapping object. */
+  async function githubList(url, key) {
     const items = [];
     for (let next = url; next; ) {
       const { res, data } = await github(next);
-      if (!Array.isArray(data)) throw new Unavailable(`${next} did not return a list.`);
-      items.push(...data);
+      const page = key ? data?.[key] : data;
+      if (!Array.isArray(page)) throw new Unavailable(`${next} did not return a list.`);
+      items.push(...page);
       next = /<([^>]+)>;\s*rel="next"/.exec(res.headers.get("link") ?? "")?.[1];
     }
     return items;
@@ -97,10 +98,7 @@ export function makeClient({ token, repo, fetchImpl = fetch, timeoutMs = 20_000 
     },
 
     /** The jobs of a workflow run's latest attempt. */
-    async runJobs(id) {
-      const { data } = await github(`${base}/actions/runs/${id}/jobs?per_page=100`);
-      return data?.jobs ?? [];
-    },
+    runJobs: (id) => githubList(`${base}/actions/runs/${id}/jobs?per_page=100`, "jobs"),
 
     /** Every status on a commit, newest first, with who posted each. */
     commitStatuses: (sha) => githubList(`${base}/commits/${sha}/statuses?per_page=100`),

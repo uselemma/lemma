@@ -1,8 +1,8 @@
 name: Docs auto-merge
 
 # Merges Mintlify Autopilot's docs PRs once the Docs checks, the release check
-# and the Thermo-Nuclear review all pass; the owner reviews them afterwards
-# from Linear's Docs review queue (ENG-4083). Either event can be the last one
+# and the Thermo-Nuclear review all pass, and files a Docs review issue in
+# Linear for each, where the owner reviews them afterwards (ENG-4083). Either event can be the last one
 # to finish, so both start a check. Converting a PR to a draft holds it.
 on:
   status:
@@ -45,13 +45,23 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
+      - uses: pnpm/action-setup@v4
+
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          cache: pnpm
+
+      # Only the root's packages (the MDX parser), from the default branch's
+      # lockfile; no PR code is installed.
+      - name: Install the MDX parser
+        run: pnpm install --frozen-lockfile --filter .
 
       # Without a commit (the sweep), it checks every open Autopilot PR.
       - name: Merge the Autopilot PR if every gate passed
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          # Files each merged PR's Docs review issue; without it nothing merges.
+          LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           HEAD_SHA: ${{ github.event.sha || github.event.workflow_run.head_sha }}
         run: node scripts/docs-checks/automerge-autopilot.mjs
