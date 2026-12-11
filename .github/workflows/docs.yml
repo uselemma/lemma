@@ -71,6 +71,11 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: node scripts/docs-checks/scope.mjs
 
+      # The auto-merge's MDX check needs the parser; only the root's packages.
+      - name: Install the MDX parser
+        if: steps.scope.outputs.docs == 'true'
+        run: corepack enable && pnpm install --frozen-lockfile --filter .
+
       - name: Test the checks
         if: steps.scope.outputs.docs == 'true'
         run: node --test 'scripts/docs-checks/*.test.mjs' scripts/check-skill-mcp-tools.test.mjs scripts/docs-agent-rules.test.mjs

@@ -24,10 +24,10 @@ export function makeClient({ token, repo, fetchImpl = fetch, timeoutMs = 20_000 
   const base = `${GITHUB}/repos/${repo}`;
 
   /** Fetches a URL; returns the Response (404 included), throws Unavailable on other failures. */
-  async function request(url, headers, method = "GET") {
+  async function request(url, headers, method = "GET", body) {
     let res;
     try {
-      res = await fetchImpl(url, { method, headers, signal: AbortSignal.timeout(timeoutMs) });
+      res = await fetchImpl(url, { method, headers, body, signal: AbortSignal.timeout(timeoutMs) });
     } catch (err) {
       throw new Unavailable(`Could not reach ${new URL(url).host}: ${err.message}`);
     }
@@ -43,15 +43,19 @@ export function makeClient({ token, repo, fetchImpl = fetch, timeoutMs = 20_000 
     }
   }
 
-  /** Calls a GitHub URL; returns { res, data } with data null on 404 when allow404, else 404 is Unavailable. Only a GET's body is read. */
-  async function github(url, { allow404 = false, method = "GET" } = {}) {
+  /**
+   * Calls a GitHub URL; returns { res, data } with data null on 404 when allow404, else 404 is Unavailable. Only a GET's
+   * body is read. `body` is sent as JSON.
+   */
+  async function github(url, { allow404 = false, method = "GET", body } = {}) {
     if (!token) throw new Unavailable("GITHUB_TOKEN is not set");
     if (!repo) throw new Unavailable("GITHUB_REPOSITORY is not set");
     const res = await request(url, {
       Accept: "application/vnd.github+json",
       Authorization: `Bearer ${token}`,
       "X-GitHub-Api-Version": "2022-11-28",
-    }, method);
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    }, method, body === undefined ? undefined : JSON.stringify(body));
     if (res.status === 404) {
       if (allow404) return { res, data: null };
       throw new Unavailable(`GitHub answered 404 for ${method} ${url}.`);
@@ -59,13 +63,14 @@ export function makeClient({ token, repo, fetchImpl = fetch, timeoutMs = 20_000 
     return { res, data: method === "GET" ? await readJson(res, url) : null };
   }
 
-  /** GET every page of a GitHub list, following Link rel="next". */
-  async function githubList(url) {
+  /** GET every page of a GitHub list, following Link rel="next". `key` names the list inside a wrapping object. */
+  async function githubList(url, key) {
     const items = [];
     for (let next = url; next; ) {
       const { res, data } = await github(next);
-      if (!Array.isArray(data)) throw new Unavailable(`${next} did not return a list.`);
-      items.push(...data);
+      const page = key ? data?.[key] : data;
+      if (!Array.isArray(page)) throw new Unavailable(`${next} did not return a list.`);
+      items.push(...page);
       next = /<([^>]+)>;\s*rel="next"/.exec(res.headers.get("link") ?? "")?.[1];
     }
     return items;
@@ -90,6 +95,34 @@ export function makeClient({ token, repo, fetchImpl = fetch, timeoutMs = 20_000 
     async latestDocsRunForHead(sha) {
       const { data } = await github(`${base}/actions/workflows/docs.yml/runs?event=pull_request&head_sha=${sha}&per_page=1`);
       return data?.workflow_runs?.[0] ?? null;
+    },
+
+    /** The jobs of a workflow run's latest attempt. */
+    runJobs: (id) => githubList(`${base}/actions/runs/${id}/jobs?per_page=100`, "jobs"),
+
+    /** Every status on a commit, newest first, with who posted each. */
+    commitStatuses: (sha) => githubList(`${base}/commits/${sha}/statuses?per_page=100`),
+
+    /** A pull request as GitHub returns it, or null when there is none. */
+    async pullDetails(n) {
+      const { data } = await github(`${base}/pulls/${n}`, { allow404: true });
+      return data;
+    },
+
+    /** A file's text at a commit. */
+    async fileText(path, ref) {
+      const url = `${base}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${ref}`;
+      const { data } = await github(url);
+      if (data?.encoding !== "base64" || typeof data.content !== "string") throw new Unavailable(`GitHub didn't return the text of ${path}.`);
+      return Buffer.from(data.content, "base64").toString("utf8");
+    },
+
+    /** Every commit on a pull request, as GitHub returns them. */
+    pullCommits: (n) => githubList(`${base}/pulls/${n}/commits?per_page=100`),
+
+    /** Squash-merges a pull request, only if its head is still `sha`. */
+    async squashMerge(n, sha) {
+      await github(`${base}/pulls/${n}/merge`, { method: "PUT", body: { merge_method: "squash", sha } });
     },
 
     /** Reruns a workflow run. */
