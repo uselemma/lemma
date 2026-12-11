@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addedLines, automerge, codeLine, commitsProblem, docsProblem, fileCountProblem, filesProblem, pullProblem, reviewProblem } from "./automerge-autopilot.mjs";
+import { automerge, codeLines, commitsProblem, newCodeLine, docsProblem, fileCountProblem, filesProblem, pullProblem, reviewProblem } from "./automerge-autopilot.mjs";
 
 const API = "https://api.github.com/repos/uselemma/lemma";
 const SHA = "a".repeat(40);
+const BASE = "f".repeat(40);
 const OPEN = `${API}/pulls?state=open&per_page=100`;
 const AUTOPILOT_COMMIT = { sha: "c1", author: { login: "mintlify[bot]" }, committer: { login: "web-flow" }, commit: { verification: { verified: true } } };
 const b64 = (text) => ({ encoding: "base64", content: Buffer.from(text).toString("base64") });
@@ -16,7 +17,7 @@ const pr = (over = {}) => ({
   draft: false,
   user: { login: "mintlify[bot]" },
   head: { sha: SHA, repo: { full_name: "uselemma/lemma" } },
-  base: { ref: "main", repo: { default_branch: "main" } },
+  base: { ref: "main", sha: BASE, repo: { default_branch: "main" } },
   ...over,
 });
 
@@ -29,7 +30,8 @@ const passing = (over = {}) => ({
   [`GET ${STATUSES}`]: json([REVIEW_OK]),
   [`GET ${API}/actions/workflows/docs.yml/runs?event=pull_request&head_sha=${SHA}&per_page=1`]: json({ workflow_runs: [{ id: 5, status: "completed", pull_requests: [{ number: 7 }] }] }),
   [`GET ${API}/actions/runs/5/jobs?per_page=100`]: json({ jobs: [{ name: "checks", conclusion: "success" }, { name: "release", conclusion: "success" }] }),
-  [`GET ${API}/contents/docs/tracing/spans.mdx?ref=${SHA}`]: json(b64("old\nnew text\n")),
+  [`GET ${API}/contents/docs/tracing/spans.mdx?ref=${SHA}`]: json(b64("<CardGroup cols={2}>\nnew text\n")),
+  [`GET ${API}/contents/docs/tracing/spans.mdx?ref=${BASE}`]: json(b64("<CardGroup cols={2}>\nold\n")),
   [`PUT ${API}/pulls/7/merge`]: json({ merged: true }),
   ...over,
 });
@@ -79,10 +81,15 @@ for (const [name, over, reason] of [
   ["a pushed commit that claims Autopilot's email", { [`GET ${API}/pulls/7/commits?per_page=100`]: json([{ ...AUTOPILOT_COMMIT, committer: { login: "someone" }, commit: { verification: { verified: false } } }]) }, /made and signed through GitHub/],
   ["a PR whose commit list GitHub cut short", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 300, changed_files: 1 })) }, /listed 1 of its 300 commits/],
   ["a page that adds an export", {
-    [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/a.mdx", patch: "@@ -1 +1,2 @@\n text\n+export const X = () => null" }]),
+    [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/a.mdx", status: "modified" }]),
     [`GET ${API}/contents/docs/a.mdx?ref=${SHA}`]: json(b64("text\nexport const X = () => null\n")),
-  }, /docs\/a\.mdx:2 adds code/],
-  ["a page whose diff GitHub left out", { [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/a.mdx" }]) }, /didn't show the diff/],
+    [`GET ${API}/contents/docs/a.mdx?ref=${BASE}`]: json(b64("text\n")),
+  }, /docs\/a\.mdx adds code/],
+  ["a PR that deletes an opening fence", {
+    [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/a.mdx", status: "modified" }]),
+    [`GET ${API}/contents/docs/a.mdx?ref=${SHA}`]: json(b64("prose\n<div onClick={x}>\n```\n")),
+    [`GET ${API}/contents/docs/a.mdx?ref=${BASE}`]: json(b64("prose\n```\n<div onClick={x}>\n```\n")),
+  }, /adds code/],
   ["a PR whose file list GitHub cut short", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 1, changed_files: 4000 })) }, /listed 1 of its 4000/],
   ["a PR that changes docs.json", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 1, changed_files: 2 })), [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/a.mdx" }, { filename: "docs/docs.json" }]) }, /docs\/docs\.json/],
   ["a skipped release job", { [`GET ${API}/actions/runs/5/jobs?per_page=100`]: json({ jobs: [{ name: "checks", conclusion: "success" }, { name: "release", conclusion: "skipped" }] }) }, /release job is skipped/],
@@ -139,12 +146,12 @@ test("the gate helpers pass a clean case", () => {
   assert.match(filesProblem([{ filename: "docs/logo.svg" }]), /isn't a docs page/);
   assert.equal(filesProblem([{ filename: "docs/images/spans.png" }]), null);
   assert.match(commitsProblem([], 0), /no commits/);
-  assert.deepEqual(addedLines("@@ -1,3 +1,4 @@\n a\n-b\n+c\n+d\n e\n@@ -10 +11,2 @@\n f\n+g"), [2, 3, 12]);
-  const page = ["Intro {x}", "```ts", "start({ a: 1 })", "```", "Use `cols={2}` here", "<CardGroup cols={2}>", '<a onclick="x()">'].join("\n");
-  assert.equal(codeLine(page, [3, 5]), null, "braces in a code block or inline code are fine");
-  assert.equal(codeLine(page, [6]).line, 6);
-  assert.equal(codeLine(page, [7]).line, 7);
-  assert.equal(codeLine(page, [2]), null, "a fence line itself isn't checked");
+  const page = ["Intro {x}", "```ts", "start({ a: 1 })", "```", "Use `cols={2}` here", '<a onclick="x()">', "    ```", "<iframe src=x>"].join("\n");
+  assert.deepEqual(codeLines(page), ["Intro {x}", "Use `cols={2}` here", '<a onclick="x()">'], "braces in a fence don't count; inline code does; an indented fence is a fence");
+  assert.deepEqual(codeLines("```js `x`\n{a}"), ["{a}"], "a backtick fence whose info has a backtick isn't a fence");
+  assert.deepEqual(codeLines("~~~\n{a}\n~~~ x\n{b}\n~~~"), [], "a closing fence can't have an info string");
+  assert.equal(newCodeLine("<C x={1}>\n<C x={1}>", "<C x={1}>\n<C x={1}>"), null);
+  assert.equal(newCodeLine("<C x={1}>", "<C x={1}>\n<C x={1}>"), "<C x={1}>", "a second copy counts as new");
   assert.match(fileCountProblem({}, []), /didn't say/);
   assert.match(filesProblem([{ filename: "docs/changelog.mdx" }]), /changelog/);
   assert.match(filesProblem([]), /no files/);

@@ -74,51 +74,52 @@ export function commitsProblem(commits, expected) {
   return null;
 }
 
-/** Outside code blocks, MDX runs `{…}` expressions, imports, exports and tag attributes as code on the docs site. Any
- * of these on an added line sends the PR to a person, even a harmless `cols={2}`. Inline code is ignored. */
-const CODE_OUTSIDE_FENCES = /\{|\son[a-z]+\s*=|<script|javascript:|^\s*(import|export)\s/i;
-const FENCE = /^\s*(`{3,}|~{3,})/;
+/** Outside code blocks, MDX runs `{…}` expressions, imports, exports and tag attributes as code on the docs site, and
+ * HTML can embed other pages. A line with any of these that the current page doesn't already have sends the PR to a
+ * person, even a harmless `cols={2}` or a brace in inline code. */
+const CODE_OUTSIDE_FENCES = /\{|\son[a-z]+\s*=|<script|javascript:|<(iframe|object|embed)\b|srcdoc|^\s*(import|export)\s/i;
+/** A fence opener at any indent, since MDX turns off indented code and nests fences inside components such as <Tabs>.
+ * A backtick fence's info string has no backtick. */
+const FENCE_OPEN = /^\s*(`{3,}(?=[^`]*$)|~{3,})/;
 
-/** The new-file line numbers a unified diff adds. */
-export function addedLines(patch) {
-  const added = [];
-  let line = 0;
-  for (const text of patch.split("\n")) {
-    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text);
-    if (hunk) line = Number(hunk[1]);
-    else if (text.startsWith("+")) added.push(line++);
-    else if (!text.startsWith("-") && !text.startsWith("\\")) line++;
+/** Every line outside a fenced code block that can run code, trimmed. A fence is closed only by a bare run of the same
+ * character at least as long; an unclosed fence runs to the end of the file. */
+export function codeLines(text) {
+  const found = [];
+  let fence = null;
+  for (const line of text.split("\n")) {
+    if (fence === null) {
+      const open = FENCE_OPEN.exec(line);
+      if (open) fence = open[1];
+      else if (CODE_OUTSIDE_FENCES.test(line)) found.push(line.trim());
+    } else if (new RegExp(`^\\s*${fence[0] === "`" ? "`" : "~"}{${fence.length},}\\s*$`).test(line)) {
+      fence = null;
+    }
   }
-  return added;
+  return found;
 }
 
-/** The first added line (1-based numbers) outside a code block that can run code, or null. */
-export function codeLine(text, added) {
-  const want = new Set(added);
-  let fence = null;
-  const lines = text.split("\n");
-  for (let i = 0; i < lines.length; i++) {
-    const open = FENCE.exec(lines[i]);
-    if (open) {
-      if (fence === null) fence = open[1];
-      else if (lines[i].trim().startsWith(fence[0].repeat(fence.length))) fence = null;
-      continue;
-    }
-    if (fence !== null || !want.has(i + 1)) continue;
-    if (CODE_OUTSIDE_FENCES.test(lines[i].replace(/`[^`]*`/g, ""))) return { line: i + 1, text: lines[i].trim() };
+/** The first code line in `head` that `base` doesn't have as many times, or null. Comparing whole pages, not only added
+ * lines, catches a removed fence that turns an old code sample into live code. */
+export function newCodeLine(base, head) {
+  const left = new Map();
+  for (const l of codeLines(base)) left.set(l, (left.get(l) ?? 0) + 1);
+  for (const l of codeLines(head)) {
+    const n = left.get(l) ?? 0;
+    if (n === 0) return l;
+    left.set(l, n - 1);
   }
   return null;
 }
 
-/** Why a changed page rules the PR out, or null when no added line outside code blocks can run code. */
+/** Why a changed page rules the PR out, or null when no page gains a line that can run code. `fileText(path, side)`
+ * reads a page at the PR's head ("head") or its base ("base"); a page new to the PR has no base text. */
 export async function codeProblem(files, fileText) {
   for (const f of files) {
     if (!/\.mdx?$/i.test(f.filename) || f.status === "removed") continue;
-    if (typeof f.patch !== "string") return `GitHub didn't show the diff of ${f.filename}`;
-    const added = addedLines(f.patch);
-    if (added.length === 0) continue;
-    const hit = codeLine(await fileText(f.filename), added);
-    if (hit) return `${f.filename}:${hit.line} adds code outside a code block (${hit.text.slice(0, 60)}), so a person checks it`;
+    const base = f.status === "added" ? "" : await fileText(f.previous_filename ?? f.filename, "base");
+    const hit = newCodeLine(base, await fileText(f.filename, "head"));
+    if (hit) return `${f.filename} adds code outside a code block (${hit.slice(0, 60)}), so a person checks it`;
   }
   return null;
 }
@@ -178,7 +179,7 @@ export async function automerge({ token, repo, sha, fetchImpl = fetch, client, l
         ?? (pr.head?.sha !== head ? "its head moved while checking" : null)
         ?? fileCountProblem(pr, files)
         ?? filesProblem(files)
-        ?? await codeProblem(files, (path) => github.fileText(path, head))
+        ?? await codeProblem(files, (path, side) => github.fileText(path, side === "head" ? head : pr.base.sha))
         ?? commitsProblem(await github.pullCommits(n), pr.commits)
         ?? reviewProblem(await github.commitStatuses(head))
         ?? await (async () => {
