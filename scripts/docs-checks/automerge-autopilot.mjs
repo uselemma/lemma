@@ -74,15 +74,51 @@ export function commitsProblem(commits, expected) {
   return null;
 }
 
-/** Added page lines that can run code on the docs site: MDX can import and export components. */
-const CODE_LINE = /^\+(?!\+\+)\s*(import\s|export\s)|<script/im;
+/** Outside code blocks, MDX runs `{…}` expressions, imports, exports and tag attributes as code on the docs site. Any
+ * of these on an added line sends the PR to a person, even a harmless `cols={2}`. Inline code is ignored. */
+const CODE_OUTSIDE_FENCES = /\{|\son[a-z]+\s*=|<script|javascript:|^\s*(import|export)\s/i;
+const FENCE = /^\s*(`{3,}|~{3,})/;
 
-/** Why a page's diff rules the PR out, or null when no page adds an import, export or script. */
-export function codeProblem(files) {
+/** The new-file line numbers a unified diff adds. */
+export function addedLines(patch) {
+  const added = [];
+  let line = 0;
+  for (const text of patch.split("\n")) {
+    const hunk = /^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/.exec(text);
+    if (hunk) line = Number(hunk[1]);
+    else if (text.startsWith("+")) added.push(line++);
+    else if (!text.startsWith("-") && !text.startsWith("\\")) line++;
+  }
+  return added;
+}
+
+/** The first added line (1-based numbers) outside a code block that can run code, or null. */
+export function codeLine(text, added) {
+  const want = new Set(added);
+  let fence = null;
+  const lines = text.split("\n");
+  for (let i = 0; i < lines.length; i++) {
+    const open = FENCE.exec(lines[i]);
+    if (open) {
+      if (fence === null) fence = open[1];
+      else if (lines[i].trim().startsWith(fence[0].repeat(fence.length))) fence = null;
+      continue;
+    }
+    if (fence !== null || !want.has(i + 1)) continue;
+    if (CODE_OUTSIDE_FENCES.test(lines[i].replace(/`[^`]*`/g, ""))) return { line: i + 1, text: lines[i].trim() };
+  }
+  return null;
+}
+
+/** Why a changed page rules the PR out, or null when no added line outside code blocks can run code. */
+export async function codeProblem(files, fileText) {
   for (const f of files) {
     if (!/\.mdx?$/i.test(f.filename) || f.status === "removed") continue;
     if (typeof f.patch !== "string") return `GitHub didn't show the diff of ${f.filename}`;
-    if (CODE_LINE.test(f.patch)) return `${f.filename} adds an import, export or script, so a person checks it`;
+    const added = addedLines(f.patch);
+    if (added.length === 0) continue;
+    const hit = codeLine(await fileText(f.filename), added);
+    if (hit) return `${f.filename}:${hit.line} adds code outside a code block (${hit.text.slice(0, 60)}), so a person checks it`;
   }
   return null;
 }
@@ -142,7 +178,7 @@ export async function automerge({ token, repo, sha, fetchImpl = fetch, client, l
         ?? (pr.head?.sha !== head ? "its head moved while checking" : null)
         ?? fileCountProblem(pr, files)
         ?? filesProblem(files)
-        ?? codeProblem(files)
+        ?? await codeProblem(files, (path) => github.fileText(path, head))
         ?? commitsProblem(await github.pullCommits(n), pr.commits)
         ?? reviewProblem(await github.commitStatuses(head))
         ?? await (async () => {

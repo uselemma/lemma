@@ -111,6 +111,14 @@ export function makeClient({ token, repo, fetchImpl = fetch, timeoutMs = 20_000 
       return data;
     },
 
+    /** A file's text at a commit. */
+    async fileText(path, ref) {
+      const url = `${base}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${ref}`;
+      const { data } = await github(url);
+      if (data?.encoding !== "base64" || typeof data.content !== "string") throw new Unavailable(`GitHub didn't return the text of ${path}.`);
+      return Buffer.from(data.content, "base64").toString("utf8");
+    },
+
     /** Every commit on a pull request, as GitHub returns them. */
     pullCommits: (n) => githubList(`${base}/pulls/${n}/commits?per_page=100`),
 

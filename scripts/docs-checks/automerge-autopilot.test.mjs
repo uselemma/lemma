@@ -1,11 +1,12 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { automerge, codeProblem, commitsProblem, docsProblem, fileCountProblem, filesProblem, pullProblem, reviewProblem } from "./automerge-autopilot.mjs";
+import { addedLines, automerge, codeLine, commitsProblem, docsProblem, fileCountProblem, filesProblem, pullProblem, reviewProblem } from "./automerge-autopilot.mjs";
 
 const API = "https://api.github.com/repos/uselemma/lemma";
 const SHA = "a".repeat(40);
 const OPEN = `${API}/pulls?state=open&per_page=100`;
 const AUTOPILOT_COMMIT = { sha: "c1", author: { login: "mintlify[bot]" }, committer: { login: "web-flow" }, commit: { verification: { verified: true } } };
+const b64 = (text) => ({ encoding: "base64", content: Buffer.from(text).toString("base64") });
 const STATUSES = `${API}/commits/${SHA}/statuses?per_page=100`;
 const REVIEW_OK = { context: "Thermo-Nuclear Review", state: "success", creator: { login: "lemma-code-review-publisher[bot]" } };
 const json = (body, init = {}) => new Response(JSON.stringify(body), { status: 200, ...init });
@@ -28,6 +29,7 @@ const passing = (over = {}) => ({
   [`GET ${STATUSES}`]: json([REVIEW_OK]),
   [`GET ${API}/actions/workflows/docs.yml/runs?event=pull_request&head_sha=${SHA}&per_page=1`]: json({ workflow_runs: [{ id: 5, status: "completed", pull_requests: [{ number: 7 }] }] }),
   [`GET ${API}/actions/runs/5/jobs?per_page=100`]: json({ jobs: [{ name: "checks", conclusion: "success" }, { name: "release", conclusion: "success" }] }),
+  [`GET ${API}/contents/docs/tracing/spans.mdx?ref=${SHA}`]: json(b64("old\nnew text\n")),
   [`PUT ${API}/pulls/7/merge`]: json({ merged: true }),
   ...over,
 });
@@ -76,7 +78,10 @@ for (const [name, over, reason] of [
   ["a PR with a person's commit", { [`GET ${API}/pulls/7/commits?per_page=100`]: json([AUTOPILOT_COMMIT, { ...AUTOPILOT_COMMIT, sha: "c2abcdef", author: { login: "someone" } }]), [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 2, changed_files: 1 })) }, /c2abcde is by someone/],
   ["a pushed commit that claims Autopilot's email", { [`GET ${API}/pulls/7/commits?per_page=100`]: json([{ ...AUTOPILOT_COMMIT, committer: { login: "someone" }, commit: { verification: { verified: false } } }]) }, /made and signed through GitHub/],
   ["a PR whose commit list GitHub cut short", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 300, changed_files: 1 })) }, /listed 1 of its 300 commits/],
-  ["a page that adds an export", { [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/a.mdx", patch: "@@ -1 +1,2 @@\n text\n+export const X = () => null" }]) }, /docs\/a\.mdx adds an import/],
+  ["a page that adds an export", {
+    [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/a.mdx", patch: "@@ -1 +1,2 @@\n text\n+export const X = () => null" }]),
+    [`GET ${API}/contents/docs/a.mdx?ref=${SHA}`]: json(b64("text\nexport const X = () => null\n")),
+  }, /docs\/a\.mdx:2 adds code/],
   ["a page whose diff GitHub left out", { [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/a.mdx" }]) }, /didn't show the diff/],
   ["a PR whose file list GitHub cut short", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 1, changed_files: 4000 })) }, /listed 1 of its 4000/],
   ["a PR that changes docs.json", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 1, changed_files: 2 })), [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/a.mdx" }, { filename: "docs/docs.json" }]) }, /docs\/docs\.json/],
@@ -134,9 +139,12 @@ test("the gate helpers pass a clean case", () => {
   assert.match(filesProblem([{ filename: "docs/logo.svg" }]), /isn't a docs page/);
   assert.equal(filesProblem([{ filename: "docs/images/spans.png" }]), null);
   assert.match(commitsProblem([], 0), /no commits/);
-  assert.equal(codeProblem([{ filename: "docs/a.mdx", patch: "+Use `import x` in your code\n-export const old = 1" }]), null);
-  assert.match(codeProblem([{ filename: "docs/a.mdx", patch: "+<script>alert(1)</script>" }]), /script/);
-  assert.equal(codeProblem([{ filename: "docs/a.png" }]), null);
+  assert.deepEqual(addedLines("@@ -1,3 +1,4 @@\n a\n-b\n+c\n+d\n e\n@@ -10 +11,2 @@\n f\n+g"), [2, 3, 12]);
+  const page = ["Intro {x}", "```ts", "start({ a: 1 })", "```", "Use `cols={2}` here", "<CardGroup cols={2}>", '<a onclick="x()">'].join("\n");
+  assert.equal(codeLine(page, [3, 5]), null, "braces in a code block or inline code are fine");
+  assert.equal(codeLine(page, [6]).line, 6);
+  assert.equal(codeLine(page, [7]).line, 7);
+  assert.equal(codeLine(page, [2]), null, "a fence line itself isn't checked");
   assert.match(fileCountProblem({}, []), /didn't say/);
   assert.match(filesProblem([{ filename: "docs/changelog.mdx" }]), /changelog/);
   assert.match(filesProblem([]), /no files/);
