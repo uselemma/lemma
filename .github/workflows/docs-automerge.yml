@@ -45,17 +45,16 @@ jobs:
           ref: ${{ github.event.repository.default_branch }}
           persist-credentials: false
 
-      - uses: pnpm/action-setup@v4
-
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          cache: pnpm
 
       # Only the root's packages (the MDX parser), from the default branch's
-      # lockfile; no PR code is installed.
+      # lockfile; no PR code is installed. corepack ships with Node and reads
+      # the pinned pnpm from package.json, so no third-party action runs in a
+      # job that can merge.
       - name: Install the MDX parser
-        run: pnpm install --frozen-lockfile --filter .
+        run: corepack enable && pnpm install --frozen-lockfile --filter .
 
       # Without a commit (the sweep), it checks every open Autopilot PR.
       - name: Merge the Autopilot PR if every gate passed
