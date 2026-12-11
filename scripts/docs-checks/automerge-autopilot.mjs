@@ -108,27 +108,30 @@ export function docsProblem(run, jobs, n) {
   return null;
 }
 
-/** Why PR `n` can't merge at `head`, or null. Reads the PR as it is now, not as the list showed it, and runs the cheap
- * metadata gates before the Docs run lookup and the per-page content check. */
+/** Checks PR `n` at `head`; `problem` is why it can't merge, or null. Reads the PR as it is now, not as the list showed
+ * it, runs the metadata gates first and fetches the file list only when they pass, then checks page code last. Returns
+ * the PR and its files for the review issue. */
 export async function mergeBlocker(github, n, head, repo) {
   const pr = await github.pullDetails(n);
-  if (!pr) return "it no longer exists";
-  const files = await github.pullFiles(n);
+  if (!pr) return { problem: "it no longer exists" };
+  let files = null;
   const gates = [
     async () => pullProblem(pr, repo),
     async () => (pr.head?.sha !== head ? "its head moved while checking" : null),
-    async () => fileCountProblem(pr, files),
-    async () => filesProblem(files),
     async () => commitsProblem(await github.pullCommits(n), pr.commits),
     async () => reviewProblem(await github.commitStatuses(head)),
     async () => docsProblemForHead(github, head, n),
+    async () => {
+      files = await github.pullFiles(n);
+      return fileCountProblem(pr, files) ?? filesProblem(files);
+    },
     async () => codeProblem(files, (path, side) => github.fileText(path, side === "head" ? head : pr.base.sha)),
   ];
   for (const gate of gates) {
     const problem = await gate();
-    if (problem) return problem;
+    if (problem) return { problem, pr, files };
   }
-  return null;
+  return { problem: null, pr, files };
 }
 
 /** Why the newest Docs run for `head` rules PR `n` out, or null. */
@@ -170,7 +173,7 @@ export async function automerge({ token, repo, sha, linearKey, fetchImpl = fetch
     const n = listed.number;
     const head = String(listed.head?.sha ?? "");
     try {
-      const problem = await mergeBlocker(github, n, head, repo);
+      const { problem, pr, files } = await mergeBlocker(github, n, head, repo);
       if (problem) {
         log(`#${n}: not merging, ${problem}.`);
         continue;
@@ -180,8 +183,7 @@ export async function automerge({ token, repo, sha, linearKey, fetchImpl = fetch
       log(`#${n}: squash-merged ${head}.`);
       // A merged PR without its issue would drop out of review, so a failure here fails the run, naming the PR.
       try {
-        const pr = await github.pullDetails(n);
-        const id = await fileReviewIssue({ apiKey: linearKey, pr, files: await github.pullFiles(n), fetchImpl, timeoutMs });
+        const id = await fileReviewIssue({ apiKey: linearKey, pr, files, fetchImpl, timeoutMs });
         log(`#${n}: review issue ${id}.`);
       } catch (err) {
         ok = false;
