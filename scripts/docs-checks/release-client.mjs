@@ -102,11 +102,17 @@ export function makeClient({ token, repo, fetchImpl = fetch, timeoutMs = 20_000 
       return data?.jobs ?? [];
     },
 
-    /** A commit's statuses, the latest one per context. */
-    async latestStatuses(sha) {
-      const { data } = await github(`${base}/commits/${sha}/status?per_page=100`);
-      return data?.statuses ?? [];
+    /** Every status on a commit, newest first, with who posted each. */
+    commitStatuses: (sha) => githubList(`${base}/commits/${sha}/statuses?per_page=100`),
+
+    /** A pull request as GitHub returns it, or null when there is none. */
+    async pullDetails(n) {
+      const { data } = await github(`${base}/pulls/${n}`, { allow404: true });
+      return data;
     },
+
+    /** Every commit on a pull request, as GitHub returns them. */
+    pullCommits: (n) => githubList(`${base}/pulls/${n}/commits?per_page=100`),
 
     /** Squash-merges a pull request, only if its head is still `sha`. */
     async squashMerge(n, sha) {

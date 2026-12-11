@@ -9,19 +9,26 @@ on:
   workflow_run:
     workflows: ["Docs"]
     types: [completed]
+  # A gate can turn green with no event this workflow sees: a Docs rerun after
+  # an SDK publish, a resolved review thread, or a run that failed on an API
+  # error. The sweep checks every open Autopilot PR every 30 minutes.
+  schedule:
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
 
 # One check per commit at a time; a newer event for the same commit waits
 # rather than racing it to the merge.
 concurrency:
-  group: docs-automerge-${{ github.event.sha || github.event.workflow_run.head_sha }}
+  group: docs-automerge-${{ github.event.sha || github.event.workflow_run.head_sha || 'sweep' }}
 
 permissions: {}
 
 jobs:
   merge:
     # Only a finished review or a Docs run for a pull request can complete the
-    # gates; every other status skips the job.
+    # gates; every other status skips the job. The sweep always runs.
     if: >-
+      github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
       (github.event_name == 'status' && github.event.context == 'Thermo-Nuclear Review' && github.event.state == 'success') ||
       (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
@@ -42,6 +49,7 @@ jobs:
         with:
           node-version: 24
 
+      # Without a commit (the sweep), it checks every open Autopilot PR.
       - name: Merge the Autopilot PR if every gate passed
         env:
           GITHUB_TOKEN: ${{ github.token }}

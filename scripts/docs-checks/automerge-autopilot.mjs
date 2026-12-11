@@ -10,19 +10,26 @@ import { makeClient } from "./release-client.mjs";
 
 /** The account Mintlify Autopilot opens PRs as. Only its PRs auto-merge; human and Cursor PRs stay manual. */
 export const AUTOPILOT_LOGIN = "mintlify[bot]";
-/** The status the Thermo-Nuclear review posts on each commit. */
+/** The status the Thermo-Nuclear review posts on each commit, and the app that posts it. Anyone who can write a status
+ * could post the same context, so only this app's status counts. */
 export const REVIEW_STATUS = "Thermo-Nuclear Review";
+export const REVIEW_PUBLISHER = "lemma-code-review-publisher[bot]";
 /** Docs workflow jobs that must succeed. `release` must have run, not been skipped. */
 export const REQUIRED_DOCS_JOBS = ["checks", "release"];
+/** A person adds this label to waive the release check, so the PR waits for that person. */
+const RELEASE_SKIP_LABEL = "release-check: skip";
 /** Changelog pages stay manual: a changelog entry announces a release, so a person decides when it goes out. */
 const CHANGELOG = /^docs\/changelog(\.mdx|\/)/;
+/** Pages and raster images only. `docs.json` (navigation, redirects), scripts, styles and SVGs, which can carry script,
+ * always wait for a person. */
+const PAGE_OR_IMAGE = /\.(mdx|md|png|jpe?g|gif|webp)$/i;
 
 /** Why a PR's files rule it out, or null when every file is a docs page other than the changelog. */
 export function filesProblem(files) {
   if (files.length === 0) return "it changes no files";
   for (const f of files) {
     for (const path of [f.filename, f.previous_filename].filter(Boolean)) {
-      if (!isDocs(path)) return `it changes ${path}, which isn't a docs page`;
+      if (!isDocs(path) || !PAGE_OR_IMAGE.test(path)) return `it changes ${path}, which isn't a docs page or image`;
       if (CHANGELOG.test(path)) return `it changes the changelog (${path})`;
     }
   }
@@ -31,24 +38,44 @@ export function filesProblem(files) {
 
 /** Why the PR itself is ruled out, or null. */
 export function pullProblem(pr, repo) {
+  if (pr.state !== "open") return `it's ${pr.state}`;
   if (pr.user?.login !== AUTOPILOT_LOGIN) return `it was opened by ${pr.user?.login}, not Autopilot`;
   if (pr.draft) return "it's a draft";
+  if ((pr.labels ?? []).some((l) => l.name === RELEASE_SKIP_LABEL)) return `it has the ${RELEASE_SKIP_LABEL} label, so a person decides`;
   if (pr.base?.ref !== pr.base?.repo?.default_branch) return `it targets ${pr.base?.ref}, not the default branch`;
   if (pr.head?.repo?.full_name !== repo) return "its branch is in another repository";
   return null;
 }
 
-/** Why the review status rules the commit out, or null when it's `success`. */
+/** Why the review rules the commit out, or null when its newest status (statuses come newest first) is the review
+ * app's `success`. */
 export function reviewProblem(statuses) {
   const review = statuses.find((s) => s.context === REVIEW_STATUS);
   if (!review) return `${REVIEW_STATUS} hasn't reported`;
+  if (review.creator?.login !== REVIEW_PUBLISHER) return `its newest ${REVIEW_STATUS} status was posted by ${review.creator?.login}, not the review app`;
   if (review.state !== "success") return `${REVIEW_STATUS} is ${review.state}`;
   return null;
 }
 
-/** Why the Docs run rules the commit out, or null when it completed and every required job succeeded. */
-export function docsProblem(run, jobs) {
+/** Why the PR's commits rule it out, or null when Autopilot wrote every one. A person's commit on its branch means a
+ * person should review it before it merges. */
+export function commitsProblem(commits) {
+  if (commits.length === 0) return "it has no commits";
+  const other = commits.find((c) => c.author?.login !== AUTOPILOT_LOGIN);
+  return other ? `commit ${String(other.sha).slice(0, 7)} is by ${other.author?.login ?? other.commit?.author?.email}, not Autopilot` : null;
+}
+
+/** Why the file list can't be trusted, or null when it has every file GitHub counts. */
+export function fileCountProblem(details, files) {
+  if (typeof details?.changed_files !== "number") return "GitHub didn't say how many files it changes";
+  if (files.length !== details.changed_files) return `GitHub listed ${files.length} of its ${details.changed_files} files`;
+  return null;
+}
+
+/** Why the Docs run rules PR `n` out, or null when its run completed and every required job succeeded. */
+export function docsProblem(run, jobs, n) {
   if (!run) return "it has no Docs run";
+  if (!(run.pull_requests ?? []).some((p) => p.number === n)) return `its newest Docs run ${run.id} is for another PR`;
   if (run.status !== "completed") return `its Docs run is ${run.status}`;
   for (const name of REQUIRED_DOCS_JOBS) {
     const job = jobs.find((j) => j.name === name);
@@ -59,11 +86,13 @@ export function docsProblem(run, jobs) {
 }
 
 /**
- * Merges each open Autopilot PR whose head is `sha` and passes every gate. A PR that doesn't qualify yet is logged and
- * left alone; `ok` is false only when a request failed, a merge included, so a refused merge shows as a failed run.
+ * Merges each open Autopilot PR that passes every gate: the PRs whose head is `sha` when it's given, else every open
+ * Autopilot PR (the scheduled sweep, which catches a gate that turned green without an event). A PR that doesn't
+ * qualify yet is logged and left alone; `ok` is false only when a request failed, a merge included, so a refused merge
+ * shows as a failed run.
  */
 export async function automerge({ token, repo, sha, fetchImpl = fetch, client, log = console.log, timeoutMs = 20_000 }) {
-  if (!token || !repo || !/^[0-9a-f]{40}$/.test(sha ?? "")) {
+  if (!token || !repo || (sha && !/^[0-9a-f]{40}$/.test(sha))) {
     log(`::error::${!token ? "GITHUB_TOKEN is not set" : !repo ? "GITHUB_REPOSITORY is not set" : `HEAD_SHA "${sha}" is not a commit id`}.`);
     return { ok: false, merged: [] };
   }
@@ -71,32 +100,39 @@ export async function automerge({ token, repo, sha, fetchImpl = fetch, client, l
 
   let prs;
   try {
-    prs = (await github.listOpenPulls()).filter((pr) => pr.head?.sha === sha);
+    prs = (await github.listOpenPulls()).filter((pr) => (sha ? pr.head?.sha === sha : pr.user?.login === AUTOPILOT_LOGIN));
   } catch (err) {
     log(`::error::Could not list open PRs: ${err.message}`);
     return { ok: false, merged: [] };
   }
-  if (prs.length === 0) log(`No open PR has head ${sha}.`);
+  if (prs.length === 0) log(sha ? `No open PR has head ${sha}.` : "No open Autopilot PRs.");
 
   let ok = true;
   const merged = [];
-  for (const pr of prs) {
-    const n = pr.number;
+  for (const listed of prs) {
+    const n = listed.number;
+    const head = String(listed.head?.sha ?? "");
     try {
-      const problem = pullProblem(pr, repo)
-        ?? filesProblem(await github.pullFiles(n))
-        ?? reviewProblem(await github.latestStatuses(sha))
+      // The PR as it is now, not as the list showed it; its head must still be the commit every gate checks.
+      const pr = await github.pullDetails(n);
+      const files = await github.pullFiles(n);
+      const problem = (pr ? pullProblem(pr, repo) : "it no longer exists")
+        ?? (pr.head?.sha !== head ? "its head moved while checking" : null)
+        ?? fileCountProblem(pr, files)
+        ?? filesProblem(files)
+        ?? commitsProblem(await github.pullCommits(n))
+        ?? reviewProblem(await github.commitStatuses(head))
         ?? await (async () => {
-          const run = await github.latestDocsRunForHead(sha);
-          return docsProblem(run, run?.status === "completed" ? await github.runJobs(run.id) : []);
+          const run = await github.latestDocsRunForHead(head);
+          return docsProblem(run, run?.status === "completed" ? await github.runJobs(run.id) : [], n);
         })();
       if (problem) {
         log(`#${n}: not merging, ${problem}.`);
         continue;
       }
-      await github.squashMerge(n, sha);
+      await github.squashMerge(n, head);
       merged.push(n);
-      log(`#${n}: squash-merged ${sha}. Review it from Linear's Docs review queue.`);
+      log(`#${n}: squash-merged ${head}. Review it from Linear's Docs review queue.`);
     } catch (err) {
       ok = false;
       log(`::error::#${n}: ${err.message}`);
@@ -109,7 +145,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   const { ok } = await automerge({
     token: process.env.GITHUB_TOKEN,
     repo: process.env.GITHUB_REPOSITORY,
-    sha: process.env.HEAD_SHA,
+    sha: process.env.HEAD_SHA || undefined,
   });
   process.exitCode = ok ? 0 : 1;
 }

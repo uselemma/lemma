@@ -68,9 +68,11 @@ It skips a PR whose last Docs run is over 30 days old, since GitHub won't rerun 
 
 [`automerge-autopilot.mjs`](automerge-autopilot.mjs), run by the [Docs auto-merge workflow](../../.github/workflows/docs-automerge.yml), squash-merges a PR without waiting for a person when all of these hold for its head commit:
 
-- Mintlify Autopilot (`mintlify[bot]`) opened it, from a branch in this repository, against the default branch, and it isn't a draft.
-- It changes only docs pages: nothing outside `docs/`, nothing in the generated `docs/.mintlify/`, and no changelog page.
-- The `Thermo-Nuclear Review` status is `success`.
-- The Docs run's `checks` and `release` jobs both succeeded. A skipped `release` job doesn't count.
+- Mintlify Autopilot (`mintlify[bot]`) opened it and wrote every commit on it, from a branch in this repository, against the default branch. It isn't a draft and doesn't have the `release-check: skip` label.
+- It changes only docs pages and raster images under `docs/`: `.mdx`, `.md`, `.png`, `.jpg`, `.gif`, `.webp`. Not `docs.json`, scripts, styles, SVGs, the generated `docs/.mintlify/` or the changelog. GitHub's file list must have every file the PR changes.
+- The newest `Thermo-Nuclear Review` status is `success` and was posted by the review app (`lemma-code-review-publisher[bot]`).
+- The PR's newest Docs run completed with both `checks` and `release` succeeding. A skipped `release` job doesn't count.
 
-The workflow starts when the review status or a Docs run finishes, since either can be last. It runs the default branch's script and never checks out PR code. It merges only the commit it checked, so a push after the check makes the merge fail instead of merging unchecked text. A PR that doesn't qualify yet is logged and left alone; a refused merge fails the run. To hold a PR, convert it to a draft. Human, Cursor and changelog PRs always wait for a person. The owner reviews merged PRs afterwards from the Docs review queue in Linear.
+The workflow starts when the review status or a Docs run finishes, since either can be last, and sweeps every open Autopilot PR every 30 minutes for a gate that turned green without an event. It runs the default branch's script and never checks out PR code. It reads the PR again before checking and merges only the commit it checked, so a push after the check makes the merge fail instead of merging unchecked text. A PR that doesn't qualify yet is logged and left alone; a refused merge or an API error fails the run. To hold a PR, convert it to a draft. Human, Cursor and changelog PRs always wait for a person. The owner reviews merged PRs afterwards from the Docs review queue in Linear.
+
+A merge made with the workflow's token starts no `push` workflows, so the Docs run on `main` doesn't follow it; the PR's own Docs run already checked the same tree.
