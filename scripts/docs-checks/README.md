@@ -68,8 +68,8 @@ It skips a PR whose last Docs run is over 30 days old, since GitHub won't rerun 
 
 [`automerge-autopilot.mjs`](automerge-autopilot.mjs), run by the [Docs auto-merge workflow](../../.github/workflows/docs-automerge.yml), squash-merges a PR without waiting for a person when all of these hold for its head commit:
 
-- Mintlify Autopilot (`mintlify[bot]`) opened it and wrote every commit on it, from a branch in this repository, against the default branch. It isn't a draft and doesn't have the `release-check: skip` label.
-- It changes only docs pages and raster images under `docs/`: `.mdx`, `.md`, `.png`, `.jpg`, `.gif`, `.webp`. Not `docs.json`, scripts, styles, SVGs, the generated `docs/.mintlify/` or the changelog. GitHub's file list must have every file the PR changes.
+- Mintlify Autopilot (`mintlify[bot]`) opened it and made every commit on it through GitHub (committed by `web-flow` and signed by GitHub, so a local push claiming Autopilot's email doesn't count), from a branch in this repository, against the default branch. It isn't a draft and doesn't have the `release-check: skip` label.
+- It changes only docs pages and raster images under `docs/`: `.mdx`, `.md`, `.png`, `.jpg`, `.gif`, `.webp`. Not `docs.json`, scripts, styles, SVGs, the generated `docs/.mintlify/` or the changelog. No added page line imports, exports or adds a `<script>`, since MDX can run components on the site. GitHub's file and commit lists must be complete.
 - The newest `Thermo-Nuclear Review` status is `success` and was posted by the review app (`lemma-code-review-publisher[bot]`).
 - The PR's newest Docs run completed with both `checks` and `release` succeeding. A skipped `release` job doesn't count.
 

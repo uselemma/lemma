@@ -57,12 +57,34 @@ export function reviewProblem(statuses) {
   return null;
 }
 
-/** Why the PR's commits rule it out, or null when Autopilot wrote every one. A person's commit on its branch means a
- * person should review it before it merges. */
-export function commitsProblem(commits) {
+/** Autopilot's commits are made through GitHub's API: committed by web-flow and signed by GitHub. A local push can
+ * claim Autopilot's author email but can't carry that signature. */
+const API_COMMITTER = "web-flow";
+
+/** Why the PR's commits rule it out, or null when Autopilot made every one through GitHub. A person's commit on its
+ * branch means a person should review it before it merges. */
+export function commitsProblem(commits, expected) {
   if (commits.length === 0) return "it has no commits";
-  const other = commits.find((c) => c.author?.login !== AUTOPILOT_LOGIN);
-  return other ? `commit ${String(other.sha).slice(0, 7)} is by ${other.author?.login ?? other.commit?.author?.email}, not Autopilot` : null;
+  if (commits.length !== expected) return `GitHub listed ${commits.length} of its ${expected} commits`;
+  for (const c of commits) {
+    const id = String(c.sha).slice(0, 7);
+    if (c.author?.login !== AUTOPILOT_LOGIN) return `commit ${id} is by ${c.author?.login ?? c.commit?.author?.email}, not Autopilot`;
+    if (c.committer?.login !== API_COMMITTER || c.commit?.verification?.verified !== true) return `commit ${id} wasn't made and signed through GitHub`;
+  }
+  return null;
+}
+
+/** Added page lines that can run code on the docs site: MDX can import and export components. */
+const CODE_LINE = /^\+(?!\+\+)\s*(import\s|export\s)|<script/im;
+
+/** Why a page's diff rules the PR out, or null when no page adds an import, export or script. */
+export function codeProblem(files) {
+  for (const f of files) {
+    if (!/\.mdx?$/i.test(f.filename) || f.status === "removed") continue;
+    if (typeof f.patch !== "string") return `GitHub didn't show the diff of ${f.filename}`;
+    if (CODE_LINE.test(f.patch)) return `${f.filename} adds an import, export or script, so a person checks it`;
+  }
+  return null;
 }
 
 /** Why the file list can't be trusted, or null when it has every file GitHub counts. */
@@ -120,7 +142,8 @@ export async function automerge({ token, repo, sha, fetchImpl = fetch, client, l
         ?? (pr.head?.sha !== head ? "its head moved while checking" : null)
         ?? fileCountProblem(pr, files)
         ?? filesProblem(files)
-        ?? commitsProblem(await github.pullCommits(n))
+        ?? codeProblem(files)
+        ?? commitsProblem(await github.pullCommits(n), pr.commits)
         ?? reviewProblem(await github.commitStatuses(head))
         ?? await (async () => {
           const run = await github.latestDocsRunForHead(head);

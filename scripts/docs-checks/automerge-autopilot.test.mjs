@@ -1,10 +1,11 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { automerge, commitsProblem, docsProblem, fileCountProblem, filesProblem, pullProblem, reviewProblem } from "./automerge-autopilot.mjs";
+import { automerge, codeProblem, commitsProblem, docsProblem, fileCountProblem, filesProblem, pullProblem, reviewProblem } from "./automerge-autopilot.mjs";
 
 const API = "https://api.github.com/repos/uselemma/lemma";
 const SHA = "a".repeat(40);
 const OPEN = `${API}/pulls?state=open&per_page=100`;
+const AUTOPILOT_COMMIT = { sha: "c1", author: { login: "mintlify[bot]" }, committer: { login: "web-flow" }, commit: { verification: { verified: true } } };
 const STATUSES = `${API}/commits/${SHA}/statuses?per_page=100`;
 const REVIEW_OK = { context: "Thermo-Nuclear Review", state: "success", creator: { login: "lemma-code-review-publisher[bot]" } };
 const json = (body, init = {}) => new Response(JSON.stringify(body), { status: 200, ...init });
@@ -21,9 +22,9 @@ const pr = (over = {}) => ({
 /** Routes for a PR that passes every gate; tests override one route to fail one gate. */
 const passing = (over = {}) => ({
   [`GET ${OPEN}`]: json([pr()]),
-  [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/tracing/spans.mdx" }]),
-  [`GET ${API}/pulls/7`]: json(pr({ state: "open", changed_files: 1 })),
-  [`GET ${API}/pulls/7/commits?per_page=100`]: json([{ sha: "c1", author: { login: "mintlify[bot]" } }]),
+  [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/tracing/spans.mdx", patch: "@@ -1 +1 @@\n-old\n+new text" }]),
+  [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 1, changed_files: 1 })),
+  [`GET ${API}/pulls/7/commits?per_page=100`]: json([AUTOPILOT_COMMIT]),
   [`GET ${STATUSES}`]: json([REVIEW_OK]),
   [`GET ${API}/actions/workflows/docs.yml/runs?event=pull_request&head_sha=${SHA}&per_page=1`]: json({ workflow_runs: [{ id: 5, status: "completed", pull_requests: [{ number: 7 }] }] }),
   [`GET ${API}/actions/runs/5/jobs?per_page=100`]: json({ jobs: [{ name: "checks", conclusion: "success" }, { name: "release", conclusion: "success" }] }),
@@ -58,23 +59,27 @@ test("squash-merges an Autopilot docs PR when every gate passes, pinned to the h
 });
 
 for (const [name, over, reason] of [
-  ["a human's PR", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", changed_files: 1, user: { login: "someone" } })) }, /not Autopilot/],
-  ["a draft", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", changed_files: 1, draft: true })) }, /draft/],
-  ["a PR someone labeled to skip the release check", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", changed_files: 1, labels: [{ name: "release-check: skip" }] })) }, /release-check: skip/],
-  ["a PR whose head moved", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", changed_files: 1, head: { sha: "b".repeat(40), repo: { full_name: "uselemma/lemma" } } })) }, /head moved/],
-  ["a PR from a fork", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", changed_files: 1, head: { sha: SHA, repo: { full_name: "x/lemma" } } })) }, /another repository/],
+  ["a human's PR", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 1, changed_files: 1, user: { login: "someone" } })) }, /not Autopilot/],
+  ["a draft", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 1, changed_files: 1, draft: true })) }, /draft/],
+  ["a PR someone labeled to skip the release check", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 1, changed_files: 1, labels: [{ name: "release-check: skip" }] })) }, /release-check: skip/],
+  ["a PR whose head moved", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 1, changed_files: 1, head: { sha: "b".repeat(40), repo: { full_name: "uselemma/lemma" } } })) }, /head moved/],
+  ["a PR from a fork", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 1, changed_files: 1, head: { sha: SHA, repo: { full_name: "x/lemma" } } })) }, /another repository/],
   ["a Docs run still going", { [`GET ${API}/actions/workflows/docs.yml/runs?event=pull_request&head_sha=${SHA}&per_page=1`]: json({ workflow_runs: [{ id: 5, status: "in_progress", pull_requests: [{ number: 7 }] }] }) }, /in_progress/],
   ["a Docs run for another PR", { [`GET ${API}/actions/workflows/docs.yml/runs?event=pull_request&head_sha=${SHA}&per_page=1`]: json({ workflow_runs: [{ id: 5, status: "completed", pull_requests: [{ number: 8 }] }] }) }, /another PR/],
   ["a PR with a non-page file under docs/", { [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/custom.js" }]) }, /docs\/custom\.js/],
   ["a rename into the changelog", { [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/changelog/python.mdx", previous_filename: "docs/a.mdx" }]) }, /changelog/],
-  ["a PR that changes a skill", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", changed_files: 2 })), [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/a.mdx" }, { filename: "skills/lemma-tracing/SKILL.md" }]) }, /skills\/lemma-tracing/],
+  ["a PR that changes a skill", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 1, changed_files: 2 })), [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/a.mdx" }, { filename: "skills/lemma-tracing/SKILL.md" }]) }, /skills\/lemma-tracing/],
   ["a changelog PR", { [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/changelog/python.mdx" }]) }, /changelog/],
   ["a review that asked for changes", { [`GET ${STATUSES}`]: json([{ ...REVIEW_OK, state: "failure" }, REVIEW_OK]) }, /failure/],
   ["a review still running", { [`GET ${STATUSES}`]: json([]) }, /hasn't reported/],
   ["a review status posted by someone other than the review app", { [`GET ${STATUSES}`]: json([{ ...REVIEW_OK, creator: { login: "someone" } }]) }, /not the review app/],
-  ["a PR with a person's commit", { [`GET ${API}/pulls/7/commits?per_page=100`]: json([{ sha: "c1", author: { login: "mintlify[bot]" } }, { sha: "c2abcdef", author: { login: "someone" } }]) }, /c2abcde is by someone/],
-  ["a PR whose file list GitHub cut short", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", changed_files: 4000 })) }, /listed 1 of its 4000/],
-  ["a PR that changes docs.json", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", changed_files: 2 })), [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/a.mdx" }, { filename: "docs/docs.json" }]) }, /docs\/docs\.json/],
+  ["a PR with a person's commit", { [`GET ${API}/pulls/7/commits?per_page=100`]: json([AUTOPILOT_COMMIT, { ...AUTOPILOT_COMMIT, sha: "c2abcdef", author: { login: "someone" } }]), [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 2, changed_files: 1 })) }, /c2abcde is by someone/],
+  ["a pushed commit that claims Autopilot's email", { [`GET ${API}/pulls/7/commits?per_page=100`]: json([{ ...AUTOPILOT_COMMIT, committer: { login: "someone" }, commit: { verification: { verified: false } } }]) }, /made and signed through GitHub/],
+  ["a PR whose commit list GitHub cut short", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 300, changed_files: 1 })) }, /listed 1 of its 300 commits/],
+  ["a page that adds an export", { [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/a.mdx", patch: "@@ -1 +1,2 @@\n text\n+export const X = () => null" }]) }, /docs\/a\.mdx adds an import/],
+  ["a page whose diff GitHub left out", { [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/a.mdx" }]) }, /didn't show the diff/],
+  ["a PR whose file list GitHub cut short", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 1, changed_files: 4000 })) }, /listed 1 of its 4000/],
+  ["a PR that changes docs.json", { [`GET ${API}/pulls/7`]: json(pr({ state: "open", commits: 1, changed_files: 2 })), [`GET ${API}/pulls/7/files?per_page=100`]: json([{ filename: "docs/a.mdx" }, { filename: "docs/docs.json" }]) }, /docs\/docs\.json/],
   ["a skipped release job", { [`GET ${API}/actions/runs/5/jobs?per_page=100`]: json({ jobs: [{ name: "checks", conclusion: "success" }, { name: "release", conclusion: "skipped" }] }) }, /release job is skipped/],
   ["a failed release check", { [`GET ${API}/actions/runs/5/jobs?per_page=100`]: json({ jobs: [{ name: "checks", conclusion: "success" }, { name: "release", conclusion: "failure" }] }) }, /release job is failure/],
 ]) {
@@ -128,7 +133,10 @@ test("the gate helpers pass a clean case", () => {
   assert.match(filesProblem([{ filename: "docs/.mintlify/AGENTS.md" }]), /isn't a docs page/);
   assert.match(filesProblem([{ filename: "docs/logo.svg" }]), /isn't a docs page/);
   assert.equal(filesProblem([{ filename: "docs/images/spans.png" }]), null);
-  assert.match(commitsProblem([]), /no commits/);
+  assert.match(commitsProblem([], 0), /no commits/);
+  assert.equal(codeProblem([{ filename: "docs/a.mdx", patch: "+Use `import x` in your code\n-export const old = 1" }]), null);
+  assert.match(codeProblem([{ filename: "docs/a.mdx", patch: "+<script>alert(1)</script>" }]), /script/);
+  assert.equal(codeProblem([{ filename: "docs/a.png" }]), null);
   assert.match(fileCountProblem({}, []), /didn't say/);
   assert.match(filesProblem([{ filename: "docs/changelog.mdx" }]), /changelog/);
   assert.match(filesProblem([]), /no files/);
