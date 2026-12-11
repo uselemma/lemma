@@ -45,6 +45,11 @@ test("imports, exports, expressions, unknown elements and script attributes are 
   assert.ok(parts.some((p) => p.includes("javascript:alert")));
 });
 
+test("URLs given as expressions and unsafe Markdown links are code", () => {
+  const parts = codeParts('<a href={"javascript:x"}>a</a>\n\n[b](javascript:alert(1)) and ![c](data:text/html,x)\n\n[d]: vbscript:x\n\n[ok](/docs/a) ![ok](https://a.com/x.png)');
+  assert.equal(parts.length, 4, parts.join("\n"));
+});
+
 test("a page the parser rejects counts as code", () => {
   assert.match(codeParts("<div>\n")[0], /unparsable/);
 });

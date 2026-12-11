@@ -41,8 +41,8 @@ export function safeUrl(value) {
 
 /**
  * Every part of an MDX page that can run code, as its source text: imports and exports, non-literal `{…}` expressions,
- * elements outside the allowlist, and attributes that are spread, script handlers, non-literal expressions or unsafe
- * URLs. Fenced and inline code are text to the parser, so they never count. A page that doesn't parse returns one
+ * elements outside the allowlist, attributes that are spread, script handlers, non-literal expressions, URLs given as
+ * expressions or unsafe URLs, and Markdown links, images and definitions with unsafe URLs. Fenced and inline code are text to the parser, so they never count. A page that doesn't parse returns one
  * entry saying so.
  */
 export function codeParts(text) {
@@ -56,6 +56,7 @@ export function codeParts(text) {
   const source = (node) => text.slice(node.position.start.offset, node.position.end.offset);
   (function walk(node) {
     if (node.type === "mdxjsEsm") parts.push(source(node));
+    if ((node.type === "link" || node.type === "image" || node.type === "definition") && !safeUrl(node.url ?? "")) parts.push(`${node.type} to ${node.url}`);
     if ((node.type === "mdxFlowExpression" || node.type === "mdxTextExpression") && !inert(node.data?.estree)) parts.push(source(node));
     if (node.type === "mdxJsxFlowElement" || node.type === "mdxJsxTextElement") {
       const name = node.name ?? "<>";
@@ -66,9 +67,10 @@ export function codeParts(text) {
           continue;
         }
         const value = attr.value;
+        const isUrl = URL_ATTRIBUTE.test(attr.name);
         const bad = SCRIPT_ATTRIBUTE.test(attr.name)
-          || (value && typeof value === "object" && !inert(value.data?.estree))
-          || (typeof value === "string" && URL_ATTRIBUTE.test(attr.name) && !safeUrl(value));
+          || (value && typeof value === "object" && (isUrl || !inert(value.data?.estree)))
+          || (typeof value === "string" && isUrl && !safeUrl(value));
         if (bad) parts.push(`<${name} ${attr.name}=${typeof value === "string" ? JSON.stringify(value) : `{${value?.value ?? ""}}`}>`);
       }
     }
