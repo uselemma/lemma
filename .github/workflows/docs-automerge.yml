@@ -1,0 +1,49 @@
+name: Docs auto-merge
+
+# Merges Mintlify Autopilot's docs PRs once the Docs checks, the release check
+# and the Thermo-Nuclear review all pass; the owner reviews them afterwards
+# from Linear's Docs review queue (ENG-4083). Either event can be the last one
+# to finish, so both start a check. Converting a PR to a draft holds it.
+on:
+  status:
+  workflow_run:
+    workflows: ["Docs"]
+    types: [completed]
+
+# One check per commit at a time; a newer event for the same commit waits
+# rather than racing it to the merge.
+concurrency:
+  group: docs-automerge-${{ github.event.sha || github.event.workflow_run.head_sha }}
+
+permissions: {}
+
+jobs:
+  merge:
+    # Only a finished review or a Docs run for a pull request can complete the
+    # gates; every other status skips the job.
+    if: >-
+      (github.event_name == 'status' && github.event.context == 'Thermo-Nuclear Review' && github.event.state == 'success') ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+      contents: write
+      pull-requests: write
+      statuses: read
+    steps:
+      # The default branch's script, never PR code: this job can merge.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Merge the Autopilot PR if every gate passed
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.sha || github.event.workflow_run.head_sha }}
+        run: node scripts/docs-checks/automerge-autopilot.mjs

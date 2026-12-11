@@ -63,3 +63,14 @@ The label turns Part A's failures into warnings, and the summary says the label 
 A PR's result goes stale when an SDK releases after the check ran. The workflow's `rerun` job runs when the "Publish uselemma-tracing (PyPI)" or "Publish @uselemma/tracing (npm)" workflow completes successfully, and on new `packages/go/tracing/v*` tags. After an npm or PyPI publish, [`rerun-docs-prs.mjs`](rerun-docs-prs.mjs) first waits until each registry serves the version in the default branch's version file, since their caches can serve the old one for a few minutes; it polls with backoff from 10 seconds to a minute, and after 15 minutes it warns naming the SDK and both versions and reruns anyway. A Go tag needs no wait. It then finds the open PRs that change docs pages and reruns the latest completed Docs run for each PR's head commit. Its GitHub and registry requests go through [`release-client.mjs`](release-client.mjs), like the release checks'. It's the only job that can rerun workflows (`actions: write`): it never runs on pull requests and checks out only the default branch, never PR code. The `checks` job doesn't run on those events, since they have no PR to check.
 
 It skips a PR whose last Docs run is over 30 days old, since GitHub won't rerun it (push to the PR instead), and posts a notice for a run still in progress, which may have started before the release; rerun that one by hand.
+
+## Auto-merge for Autopilot PRs
+
+[`automerge-autopilot.mjs`](automerge-autopilot.mjs), run by the [Docs auto-merge workflow](../../.github/workflows/docs-automerge.yml), squash-merges a PR without waiting for a person when all of these hold for its head commit:
+
+- Mintlify Autopilot (`mintlify[bot]`) opened it, from a branch in this repository, against the default branch, and it isn't a draft.
+- It changes only docs pages: nothing outside `docs/`, nothing in the generated `docs/.mintlify/`, and no changelog page.
+- The `Thermo-Nuclear Review` status is `success`.
+- The Docs run's `checks` and `release` jobs both succeeded. A skipped `release` job doesn't count.
+
+The workflow starts when the review status or a Docs run finishes, since either can be last. It runs the default branch's script and never checks out PR code. It merges only the commit it checked, so a push after the check makes the merge fail instead of merging unchecked text. A PR that doesn't qualify yet is logged and left alone; a refused merge fails the run. To hold a PR, convert it to a draft. Human, Cursor and changelog PRs always wait for a person. The owner reviews merged PRs afterwards from the Docs review queue in Linear.
