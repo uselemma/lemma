@@ -9,7 +9,7 @@ meta:
   audience: "People using the Lemma dashboard and API"
 ---
 
-<Update label="December 9, 2026" tags={["New releases", "[Slack]"]} rss={{ title: "Daily and weekly issue digests replace per-issue Slack alerts" }}>
+<Update label="December 9, 2026" tags={["New releases", "Improvements", "Bug fixes", "[Slack]", "[Dashboard]", "[Traces]", "[API]", "[MCP]"]} rss={{ title: "Daily and weekly issue digests replace per-issue Slack alerts, and monitors show judged traces" }}>
 
   ## Slack
 
@@ -18,6 +18,25 @@ meta:
   - **Daily by default:** Lemma moved every existing project to **Daily**, which covers the day before. A project with the digest turned off stays off.
   - **Weekly:** Set **How often** to **Weekly** in the project’s **Issue digest** settings to get one digest each Monday about the week before.
   - **Agent health:** The weekly issue digest adds an [Agent health](/connections/slack#agent-health-in-the-weekly-issue-digest) section. It shows the share of each agent’s checked runs that had a problem last week, day by day.
+  - **Instrumentation digest:** An instrumentation digest lists findings in a table: the finding, what it breaks, **Must fix** or **Should fix**, and how many sampled traces failed. The channel message shows at most six findings. The thread reply holds the fix plan.
+
+  ## Dashboard
+
+  - **Setting up:** While a [monitor](/platform/monitors) is still reading traces, the chip says **Setting up** and the panel says **Finding traces that fit.** Issue and trace counts stay hidden until results show.
+  - **Backfill:** While a monitor is **Backfilling**, it shows how many retained traces it has judged out of the total, once that total is known. Until then it says **Backfilling past traces**.
+
+  ## Traces
+
+  - **Long lists:** You can read a span that has a very long message, tool, or attribute list.
+
+  ## API
+
+  - **Identifier length:** Ingest refuses an identifier field or identity key longer than 1,024 characters with a `400` that names the field. It stores nothing, and it does not answer `413`. See [Size caps and serialization](/reference/trace-contract#size-caps-and-serialization).
+
+  ## MCP
+
+  - **Tool titles:** Each tool in the MCP catalog includes a title, the summary of its API operation.
+  - **Direct catalog:** `POST /mcp/direct` lists every tool with those titles. It leaves out `search_tools`, `list_tools`, and `call_tool`, and a `tools` query doesn’t change the list. See [Lemma MCP server](/connections/mcp).
 
 </Update>
 
