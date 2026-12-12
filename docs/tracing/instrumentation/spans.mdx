@@ -1,36 +1,91 @@
 ---
 title: "Spans"
-description: "Trace retrieval, ranking, and app logic as child spans"
+description: "Trace retrieval, embedding, reranking, guardrail checks, and app logic as child spans"
 meta:
   contentType: "How-to"
   goal: "Time non-LLM work such as retrieval and ranking inside a trace"
   audience: "Engineers using the Lemma SDK directly"
 ---
 
-A **span** is a unit of work inside a trace that is not an LLM call or a tool call: retrieval, reranking, planning, validation, parsing, a database query, or any app operation you want to see and time.
+A **span** is a unit of work inside a trace that is not an LLM call or a tool call. Retrieval, embedding, reranking, and guardrail checks each have a typed span. Everything else, such as planning, validation, parsing, a database query, or any app operation you want to see and time, is a generic span.
+
+## Record retrieval, embedding, reranker, and guardrail spans
+
+Each typed span has its own helper, which sets the span’s `type` and accepts the fields that kind carries:
+
+| Work | Live helper | Completed helper | Fields |
+| --- | --- | --- | --- |
+| Retrieval | `startRetrieval` / `start_retrieval` | `recordRetrieval` / `record_retrieval` | `retrievalDocuments` / `retrieval_documents` |
+| Embedding | `startEmbedding` / `start_embedding` | `recordEmbedding` / `record_embedding` | `model`, `provider`, `usage` |
+| Reranking | `startReranker` / `start_reranker` | `recordReranker` / `record_reranker` | `model`, `rerankerInputDocuments` / `reranker_input_documents`, `rerankerOutputDocuments` / `reranker_output_documents` |
+| Guardrail | `startGuardrail` / `start_guardrail` | `recordGuardrail` / `record_guardrail` | `guardrailTriggered` / `guardrail_triggered` |
+
+Go has the same helpers on its trace, such as `StartRetrieval` and `RecordGuardrail`; see [Go](/tracing/instrumentation/go).
+
+This retrieval span records the documents your search returned:
+
+<Tabs>
+  <Tab title="TypeScript">
+    ```typescript
+    const span = trace.startRetrieval({
+      name: "search-knowledge-base",
+      input: query,
+    });
+
+    const hits = await vectorStore.search(query);
+    span.end({
+      output: { count: hits.length },
+      retrievalDocuments: hits.map((hit) => ({
+        id: hit.id,
+        content: hit.text,
+        score: hit.score,
+      })),
+    });
+    ```
+  </Tab>
+  <Tab title="Python">
+    ```python
+    span = trace.start_retrieval(
+        name="search-knowledge-base",
+        input=query,
+    )
+
+    hits = vector_store.search(query)
+    span.end(
+        output={"count": len(hits)},
+        retrieval_documents=[
+            {"id": hit.id, "content": hit.text, "score": hit.score}
+            for hit in hits
+        ],
+    )
+    ```
+  </Tab>
+</Tabs>
+
+Each document needs `content`; `id`, `score`, and `metadata` are optional. The full field list for each kind is in [Native contract props](/reference/trace-contract#native-contract-props).
 
 ## Record a completed span
 
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    const ranked = await rerank(candidates);
+    const plan = await planSteps(goal);
 
     trace.recordSpan({
-      name: "rerank-results",
-      input: { candidates: candidates.length },
-      output: { kept: ranked.length },
+      name: "plan-steps",
+      input: { goal },
+      output: { steps: plan.length },
     });
     ```
   </Tab>
   <Tab title="Python">
     ```python
-    ranked = rerank(candidates)
+    plan = plan_steps(goal)
 
     trace.record_span(
-        name="rerank-results",
-        input={"candidates": len(candidates)},
-        output={"kept": len(ranked)},
+        name="plan-steps",
+        input={"goal": goal},
+        output={"steps": len(plan)},
     )
     ```
   </Tab>
@@ -44,14 +99,14 @@ Use `startSpan()` / `start_span()` when you want the SDK to measure duration:
   <Tab title="TypeScript">
     ```typescript
     const span = trace.startSpan({
-      name: "retrieve-context",
-      input: query,
+      name: "load-account",
+      input: { accountId },
     });
 
     try {
-      const docs = await retrieve(query);
-      span.end({ output: docs, durationMs: 250 });
-      return docs;
+      const account = await db.accounts.find(accountId);
+      span.end({ output: account, durationMs: 250 });
+      return account;
     } catch (error) {
       span.end({ status: "ERROR", error });
       throw error;
@@ -61,14 +116,14 @@ Use `startSpan()` / `start_span()` when you want the SDK to measure duration:
   <Tab title="Python">
     ```python
     span = trace.start_span(
-        name="retrieve-context",
-        input=query,
+        name="load-account",
+        input={"account_id": account_id},
     )
 
     try:
-        docs = retrieve(query)
-        span.end(output=docs, duration_ms=250)
-        return docs
+        account = db.accounts.find(account_id)
+        span.end(output=account, duration_ms=250)
+        return account
     except Exception as error:
         span.end(status="ERROR", error=error)
         raise
@@ -81,40 +136,40 @@ The shorter handle form is useful when you also want to attach child work to the
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    const span = trace.startSpan("retrieve-context");
+    const span = trace.startSpan("handle-refund");
 
-    const docs = await searchDocs(query);
+    const order = await lookupOrder(orderId);
     span.recordTool({
-      name: "search_docs",
-      input: { query },
-      output: docs,
+      name: "lookup_order",
+      input: { orderId },
+      output: order,
     });
 
-    span.end({ output: { count: docs.length }, durationMs: 250 });
+    span.end({ output: { status: order.status }, durationMs: 250 });
     ```
   </Tab>
   <Tab title="Python">
     ```python
-    span = trace.start_span(name="retrieve-context")
+    span = trace.start_span(name="handle-refund")
 
-    docs = search_docs(query)
+    order = lookup_order(order_id)
     tool = trace.start_tool(
-        name="search_docs",
-        input={"query": query},
+        name="lookup_order",
+        input={"order_id": order_id},
         parent_id=span.id,
     )
-    tool.end(output=docs)
+    tool.end(output=order)
 
-    span.end(output={"count": len(docs)}, duration_ms=250)
+    span.end(output={"status": order.status}, duration_ms=250)
     ```
   </Tab>
 </Tabs>
 
 Pass `durationMs` / `duration_ms` on `trace.recordSpan(...)` / `trace.record_span(...)`, `trace.recordGeneration(...)` / `trace.record_generation(...)`, `trace.recordTool(...)` / `trace.record_tool(...)`, or span `end(...)` when you already measured the operation. If you omit child duration, Lemma splits the parent span’s remaining unclaimed duration equally across siblings that also omitted duration. For handle spans, duration is only finalized when the handle ends.
 
-The same handle pattern exists for typed children: use `trace.startTool(...)` / `trace.start_tool(...)` for live tool calls and `trace.startGeneration(...)` / `trace.start_generation(...)` for live model calls.
+The same handle pattern exists for typed children: use `trace.startTool(...)` / `trace.start_tool(...)` for live tool calls, `trace.startGeneration(...)` / `trace.start_generation(...)` for live model calls, and the helpers in [the table above](#record-retrieval-embedding-reranker-and-guardrail-spans) for retrieval, embedding, reranking, and guardrail checks.
 
-Pass contract fields as native props such as `embeddingModelName` and `rerankerOutputDocuments`. The full supported list is in [Native contract props](/reference/trace-contract#native-contract-props). Use `attributes` only when you need to send raw span attributes that do not yet have a native SDK prop.
+Pass contract fields as native props such as `model` and `rerankerOutputDocuments`. The full supported list is in [Native contract props](/reference/trace-contract#native-contract-props). Use `attributes` only when you need to send raw span attributes that do not yet have a native SDK prop.
 
 ## Attach by trace ID
 
@@ -124,10 +179,10 @@ If a helper receives only IDs, create the span from the client. This detached he
 const span = lemma.startSpan({
   traceId,
   parentSpanId,
-  name: "rerank-results",
+  name: "plan-steps",
 });
 
-span.end({ output: { kept: ranked.length } });
+span.end({ output: { steps: plan.length } });
 ```
 
 `traceId` must be the ID of a trace this client started and hasn’t ended. Otherwise, the call warns and records nothing. To nest the span under another span, pass that span’s ID as `parentSpanId` or `parentId`. When you pass both, `parentSpanId` wins.
@@ -138,8 +193,8 @@ Spans, generations, and tools recorded during `lemma.trace()` become children of
 
 ```text
 support-agent              <- trace root
-└── retrieve-context       <- span
-    ├── search_docs        <- tool call
+└── handle-refund          <- span
+    ├── lookup_order       <- tool call
     └── draft-reply        <- generation
 ```
 
