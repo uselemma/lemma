@@ -205,7 +205,7 @@ Use debug mode like this:
 2. Confirm `sending trace` happens after the child work ran.
 3. Check `spanCount` (`span_count` in Python). If the count is too low, the child recording code did not execute inside the active trace.
 4. Check each span summary's `parentId` / `parent_id`. A missing parent ID means the span will be root-level inside the trace.
-5. Move `recordTool(...)`, `recordGeneration(...)`, and `recordSpan(...)` inside the `lemma.trace(...)` callback, record from the parent span handle, or pass `traceId` / `parentSpanId` to detached helpers.
+5. Move `recordTool(...)`, `recordGeneration(...)`, the typed span helpers such as `recordRetrieval(...)`, and `recordSpan(...)` inside the `lemma.trace(...)` callback, record from the parent span handle, or pass `traceId` / `parentSpanId` to detached helpers.
 
 For TypeScript handles, make sure helpers receive the handle or IDs from the same root trace. For Python, keep the callback trace as the root boundary and record children on the callback trace context.
 

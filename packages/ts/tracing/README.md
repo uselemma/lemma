@@ -27,10 +27,10 @@ const answer = await lemma.trace(
   },
   async (trace) => {
     const docs = await searchDocs(userMessage);
-    trace.recordTool({
-      name: "search_docs",
-      input: { query: userMessage },
-      output: docs,
+    trace.recordRetrieval({
+      name: "search-docs",
+      input: userMessage,
+      retrievalDocuments: docs.map((doc) => ({ id: doc.id, content: doc.text })),
     });
 
     const response = await callModel(userMessage, docs);
@@ -125,9 +125,9 @@ try {
 ```
 
 ```typescript
-const tool = trace.startTool({ name: "search_docs", input: { query } });
-const docs = await searchDocs(query);
-tool.end({ output: docs });
+const tool = trace.startTool({ name: "lookup_order", input: { orderId } });
+const order = await lookupOrder(orderId);
+tool.end({ output: order });
 
 const generation = trace.startGeneration({
   name: "answer",
@@ -177,7 +177,7 @@ const context = new TraceContext({
   input: prompt,
   threadId: conversationId,
 });
-context.recordTool({ name: "search_docs", input, output, durationMs });
+context.recordTool({ name: "lookup_order", input, output, durationMs });
 context.recordGeneration({ name: "answer", model: "gpt-4o", output });
 context.output(finalAnswer);
 
@@ -270,7 +270,7 @@ In the child process, do not construct `Lemma` and do not call `/traces/ingest`:
 import { attachTurn } from "@uselemma/tracing";
 
 const local = attachTurn(process.env.LEMMA_TURN);
-local.recordTool({ name: "search_docs", input: query, output: docs });
+local.recordTool({ name: "lookup_order", input: { orderId }, output: order });
 const generation = local.startGeneration({ name: "answer", model: "gpt-4o" });
 generation.end({ output: answer });
 process.stdout.write(JSON.stringify(local.records()));
@@ -532,10 +532,10 @@ Each detached call needs the `traceId` of a trace this client started and hasn't
 ```typescript
 import type { TraceContext } from "@uselemma/tracing";
 
-export function recordSearch(trace: TraceContext, docs: unknown[]) {
-  trace.recordTool({
-    name: "search_docs",
-    output: docs,
+export function recordSearch(trace: TraceContext, docs: string[]) {
+  trace.recordRetrieval({
+    name: "search-docs",
+    retrievalDocuments: docs,
   });
 }
 ```

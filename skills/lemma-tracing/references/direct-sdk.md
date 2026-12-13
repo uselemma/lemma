@@ -177,22 +177,20 @@ const trace = lemma.trace({
   userId,
 });
 
-const retrieve = trace.startRetrieval({
-  name: "search-knowledge-base",
-  input: userMessage,
+const refund = trace.startSpan({
+  name: "handle-refund",
+  input: { orderId },
 });
 
-const docs = await searchDocs(userMessage);
-retrieve.end({
-  output: { count: docs.length },
-  retrievalDocuments: docs.map((doc) => ({
-    id: doc.id,
-    content: doc.text,
-    score: doc.score,
-  })),
+const order = await lookupOrder(orderId);
+refund.recordTool({
+  name: "lookup_order",
+  input: { orderId },
+  output: order,
 });
+refund.end({ output: { status: order.status } });
 
-const response = await callModel(userMessage, docs);
+const response = await callModel(userMessage, order);
 trace.recordGeneration({
   name: "answer",
   model: response.model,
@@ -202,6 +200,8 @@ trace.recordGeneration({
 
 await trace.end({ output: response.text });
 ```
+
+Record retrieval on a handle with `trace.startRetrieval(...)`, as in [Typed Spans](#typed-spans).
 
 Do not invent a final trace duration before the work is done. The SDK knows the final elapsed time when `trace.end(...)` runs. Pass `durationMs` only if the application has already measured the completed operation.
 

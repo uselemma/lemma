@@ -17,11 +17,12 @@ lemma = Lemma()
 
 def run(trace):
     docs = search_docs(user_message)
-    trace.record_tool(
-        name="search_docs",
-        input={"query": user_message},
-        output=docs,
-        tool_parameters={"query": "string"},
+    trace.record_retrieval(
+        name="search-docs",
+        input=user_message,
+        retrieval_documents=[
+            {"id": doc.id, "content": doc.text} for doc in docs
+        ],
     )
 
     response = call_model(user_message, docs)
@@ -123,9 +124,9 @@ unchanged.
 The same handle pattern is available for tool calls and generations:
 
 ```python
-tool = trace.start_tool(name="search_docs", input={"query": query})
-docs = search_docs(query)
-tool.end(output=docs)
+tool = trace.start_tool(name="lookup_order", input={"order_id": order_id})
+order = lookup_order(order_id)
+tool.end(output=order)
 
 generation = trace.start_generation(name="answer", input=messages)
 response = call_model(messages)
@@ -149,7 +150,7 @@ context = TraceContext(
     input=prompt,
     thread_id=conversation_id,
 )
-context.record_tool(name="search_docs", input=query, output=docs, duration_ms=25)
+context.record_tool(name="lookup_order", input=order_id, output=order, duration_ms=25)
 context.record_generation(name="answer", model="gpt-4o", output=final_answer)
 context.output(final_answer)
 
@@ -248,7 +249,7 @@ import os
 from uselemma_tracing import attach_turn
 
 local = attach_turn(os.environ["LEMMA_TURN"])
-local.record_tool(name="search_docs", input=query, output=docs)
+local.record_tool(name="lookup_order", input={"order_id": order_id}, output=order)
 print(json.dumps(local.records()))
 ```
 
