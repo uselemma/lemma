@@ -85,6 +85,36 @@ meta:
 
 </Update>
 
+<Update label="7.16.1" description="December 3, 2026" tags={["Bug fixes", "[Tracing]", "[Mastra]"]} rss={{ title: "Spans with an unusable parent go under the trace root" }}>
+
+  ## Tracing
+
+  - **Unusable parent IDs:** A span whose `parentId` names no span in the trace, names itself, or closes a loop is sent under the trace root. The rest of the tree keeps its nesting, and the trace passes ingest’s checks. See [Flat or incorrectly nested traces](/tracing/troubleshooting/debug-mode#flat-or-incorrectly-nested-traces).
+
+  ## Mastra
+
+  - **Multi-step tool results:** On a run with several model steps, `LemmaMastraExporter` links each replayed tool result to the tool call that produced it. Before, Mastra’s summarized `[tool-result: <name>]` messages arrived without a tool call ID or name.
+
+</Update>
+
+<Update label="7.16.0" description="December 3, 2026" tags={["New releases", "[Tracing]", "[LangChain]", "[OpenAI Agents]"]} rss={{ title: "Typed retrieval, embedding, reranker, and guardrail spans" }}>
+
+  ## Tracing
+
+  - **Typed spans:** `startRetrieval`/`recordRetrieval`, `startEmbedding`/`recordEmbedding`, `startReranker`/`recordReranker`, and `startGuardrail`/`recordGuardrail` record those steps as their own span types, with fields such as `retrievalDocuments` and `guardrailTriggered`. See [Typed children](/reference/trace-contract#typed-children).
+  - **Environment and tags:** Set `environment` and `tags` on `new Lemma({ ... })` for every trace, or on `lemma.trace({ ... })` for one. See [Trace record](/reference/trace-contract#trace-record).
+  - **Compression:** `new Lemma({ gzip: true })` sends each trace gzip-compressed. See [Transport and headers](/reference/trace-contract#transport-and-headers).
+
+  ## LangChain
+
+  - **Retrievers:** LangChain retriever runs are recorded as retrieval spans with the documents they returned.
+
+  ## OpenAI Agents
+
+  - **Guardrails:** Agent guardrails are recorded as guardrail spans that say whether the guardrail triggered.
+
+</Update>
+
 <Update label="7.15.3" description="December 2, 2026" tags={["Improvements", "[Debug]"]} rss={{ title: "Drop warnings name the real cause" }}>
 
   ## Debug
