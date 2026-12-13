@@ -55,10 +55,11 @@ Set `LEMMA_RELEASE` to the deployed version, such as the commit SHA, to stamp it
 Use one-off calls when the work already happened and you want to record it:
 
 ```typescript
-trace.recordSpan({
+trace.recordReranker({
   name: "rerank-results",
-  input: { candidates: candidates.length },
-  output: { kept: ranked.length },
+  model: "rerank-v3.5",
+  rerankerInputDocuments: candidates,
+  rerankerOutputDocuments: ranked,
 });
 
 trace.recordTool({
