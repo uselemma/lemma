@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { automerge, commitsProblem, docsProblem, fileCountProblem, filesProblem, pullProblem, reviewProblem } from "./automerge-autopilot.mjs";
+import { automerge, fileForMergedPr, commitsProblem, docsProblem, fileCountProblem, filesProblem, pullProblem, reviewProblem } from "./automerge-autopilot.mjs";
 
 const API = "https://api.github.com/repos/uselemma/lemma";
 const SHA = "a".repeat(40);
@@ -182,7 +182,7 @@ test("a merged PR whose review issue fails fails the run, naming the PR", async 
   const { ok, merged, lines } = await run(passing());
   assert.equal(ok, false);
   assert.deepEqual(merged, [7]);
-  assert.ok(lines.some((l) => /::error::#7 merged/.test(l) && /bad key/.test(l)));
+  assert.ok(lines.some((l) => /::error::#7 has no Docs review issue/.test(l) && /bad key/.test(l)));
 });
 
 test("without a Linear key nothing merges", async () => {
@@ -192,4 +192,47 @@ test("without a Linear key nothing merges", async () => {
   assert.deepEqual(out.merged, []);
   assert.equal(seen.length, 0);
   assert.match(lines[0], /LINEAR_API_KEY/);
+});
+
+test("files the review issue for a merged PR on demand, naming who merged it", async () => {
+  LINEAR_REPLIES = [
+    { data: { issues: { nodes: [] } } },
+    { data: { viewer: { id: "me" }, teams: { nodes: [{ id: "t", states: { nodes: [{ id: "s", name: "Todo" }] }, labels: { nodes: [{ id: "l" }] } }] }, projects: { nodes: [{ id: "p" }] } } },
+    { data: { issueCreate: { success: true, issue: { identifier: "ENG-10" } } } },
+  ];
+  const seen = [];
+  const lines = [];
+  const routes = passing({ [`GET ${API}/pulls/7`]: json(pr({ state: "closed", merged: true, changed_files: 1, merged_by: { login: "someone" }, title: "Typed spans", html_url: "https://github.com/uselemma/lemma/pull/7" })) });
+  const out = await fileForMergedPr({ token: "t", repo: "uselemma/lemma", prNumber: "7", linearKey: "lin", fetchImpl: fake(routes, seen), log: (l) => lines.push(l) });
+  assert.equal(out.ok, true);
+  assert.equal(out.id, "ENG-10");
+  const create = JSON.parse(seen.filter((s) => s.key.startsWith("POST")).at(-1).opts.body);
+  assert.match(create.variables.input.description, /was merged by someone/);
+  assert.equal(seen.filter((s) => s.key.startsWith("PUT")).length, 0, "nothing is merged");
+});
+
+test("on demand, refuses an unmerged PR, a bad number and a missing key", async () => {
+  const lines = [];
+  const routes = passing({ [`GET ${API}/pulls/7`]: json(pr({ state: "open", merged: false })) });
+  assert.equal((await fileForMergedPr({ token: "t", repo: "uselemma/lemma", prNumber: "7", linearKey: "lin", fetchImpl: fake(routes, []), log: (l) => lines.push(l) })).ok, false);
+  assert.ok(lines.some((l) => /isn't merged/.test(l)));
+  assert.equal((await fileForMergedPr({ token: "t", repo: "uselemma/lemma", prNumber: "7; rm", linearKey: "lin", log: () => {} })).ok, false);
+  assert.equal((await fileForMergedPr({ token: "t", repo: "uselemma/lemma", prNumber: "7", log: () => {} })).ok, false);
+});
+
+test("on demand, reuses the review issue that already exists", async () => {
+  LINEAR_REPLIES = [{ data: { issues: { nodes: [{ identifier: "ENG-3" }] } } }];
+  const seen = [];
+  const routes = passing({ [`GET ${API}/pulls/7`]: json(pr({ state: "closed", merged: true, changed_files: 1 })) });
+  const out = await fileForMergedPr({ token: "t", repo: "uselemma/lemma", prNumber: "7", linearKey: "lin", fetchImpl: fake(routes, seen), log: () => {} });
+  assert.equal(out.id, "ENG-3");
+  assert.equal(seen.filter((s) => s.key.startsWith("POST")).length, 1, "only the lookup, no create");
+});
+
+test("on demand, refuses a file list GitHub cut short", async () => {
+  const lines = [];
+  const routes = passing({ [`GET ${API}/pulls/7`]: json(pr({ state: "closed", merged: true, changed_files: 4000 })) });
+  const out = await fileForMergedPr({ token: "t", repo: "uselemma/lemma", prNumber: "7", linearKey: "lin", fetchImpl: fake(routes, []), log: (l) => lines.push(l) });
+  assert.equal(out.ok, false);
+  assert.ok(lines.some((l) => /listed 1 of its 4000/.test(l) && /review_issue_for_pr=7/.test(l)));
 });

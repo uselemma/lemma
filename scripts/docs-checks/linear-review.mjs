@@ -8,6 +8,8 @@ export const LINEAR_PROJECT = "Auto docs pilot";
 export const LINEAR_LABEL = "Docs review";
 export const LINEAR_STATE = "Todo";
 const LINEAR_API = "https://api.linear.app/graphql";
+/** The account the auto-merge merges as; any other merger is named in the description. */
+const AUTO_MERGER = "github-actions[bot]";
 
 /** The title prefix that identifies PR `n`'s review issue; the trailing space keeps #31 from matching #310. */
 export const titlePrefix = (n) => `Review docs: #${n} `;
@@ -16,7 +18,9 @@ export const titlePrefix = (n) => `Review docs: #${n} `;
 export function reviewDescription(pr, files) {
   const basedOn = (pr.body ?? "").split("\n").filter((l) => /^\s*Based on\b/i.test(l)).map((l) => l.trim());
   return [
-    `Autopilot's [#${pr.number}](${pr.html_url}) merged on its own after the Docs checks, the release check and the Thermo-Nuclear review passed.`,
+    pr.merged_by?.login && pr.merged_by.login !== AUTO_MERGER
+      ? `[#${pr.number}](${pr.html_url}) was merged by ${pr.merged_by.login}.`
+      : `Autopilot's [#${pr.number}](${pr.html_url}) merged on its own after the Docs checks, the release check and the Thermo-Nuclear review passed.`,
     "",
     "**Files**",
     ...files.map((f) => `* \`${f.filename}\``),
