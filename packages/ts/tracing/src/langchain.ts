@@ -1819,6 +1819,7 @@ export class LemmaLangChainCallbackHandler {
    */
   async flush(): Promise<void> {
     await Promise.all(this.pending);
+    Lemma.reportPendingDroppedTraceWarnings({ force: false });
   }
 
   /** Finalize and send every trace, open ones included, and reset state. */
@@ -1831,6 +1832,7 @@ export class LemmaLangChainCallbackHandler {
     ]);
     this.runs.clear();
     this.traces.clear();
+    Lemma.reportPendingDroppedTraceWarnings({ force: true });
   }
 }
 

@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import { EXIT_CODES } from "./errors.js";
 import { cursorConfigPath } from "./mcp/paths.js";
 import { setupPaths } from "./setup-paths.js";
+import { TRAILING_SLASH_URL } from "./testing/mcp.js";
 import {
   approved,
   keyDescription,
@@ -192,7 +193,7 @@ describe("existing keys", () => {
         `Add LEMMA_BASE_URL=${run.api.url} where the app loads its environment`,
       );
       expect(await cursorEntry(run.home)).toEqual({
-        url: `${run.api.url}/mcp/`,
+        url: `${run.api.url}/mcp`,
       });
       expect(printed(run)).not.toContain("Lemma setup finished.");
     },
@@ -301,7 +302,7 @@ describe("existing keys", () => {
     "leaves a lemma server that sends %s as it is, never asking Lemma about it or signing in",
     async (_case, authorization) => {
       const lemma = {
-        url: "https://api.uselemma.ai/mcp/",
+        url: TRAILING_SLASH_URL,
         headers: { Authorization: authorization },
       };
       const run = await withCursorServer(lemma);
@@ -325,7 +326,7 @@ describe("existing keys", () => {
   );
 
   it("replaces a lemma server that sends no key, and signs in to it", async () => {
-    const run = await withCursorServer({ url: "https://old/mcp/" });
+    const run = await withCursorServer({ url: TRAILING_SLASH_URL });
     await run.start();
     expect(run.api.paths()).toEqual(["POST /setup/device-authorizations"]);
     await expect(run.wait()).resolves.toEqual({ status: "approved" });

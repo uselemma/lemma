@@ -7,7 +7,9 @@ import {
 } from "../mcp/targets.js";
 
 const API_URL = "https://api.uselemma.ai";
-export const URL_ = `${API_URL}/mcp/`;
+export const URL_ = `${API_URL}/mcp`;
+/** The `lemma` server URL earlier releases wrote, which the server still serves. */
+export const TRAILING_SLASH_URL = `${API_URL}/mcp/`;
 /** A key an existing `lemma` server sends, which setup must leave alone. */
 export const OLD = "lemma_sk_old_admin_0123456789";
 
@@ -54,9 +56,10 @@ export function notKept(
 export async function place(
   target: McpTarget,
   run: RunCommand = scriptedRun().run,
+  url: string = URL_,
 ) {
   if (target.kind === "manual" || target.kind === "kept") {
     throw new Error(`a ${target.kind} target is not placed`);
   }
-  return placeMcpServer({ target, url: URL_, run });
+  return placeMcpServer({ target, url, run });
 }

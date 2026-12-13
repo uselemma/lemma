@@ -420,6 +420,77 @@ def test_manual_error_precedence_truncation_and_deduplication_conform():
     assert "output" not in spans["search"]
 
 
+def test_manual_deferred_tool_result_conforms():
+    captured: list[dict[str, Any]] = []
+    lemma = Lemma(
+        api_key="key",
+        project_id=PROJECT_ID,
+        transport=_capture_transport(captured),
+    )
+
+    def run(trace):
+        trace.record_tool_result(
+            name="search_codebase",
+            tool_call_id="call_search_1",
+            output={"matches": 3},
+        )
+        trace.record_tool_result(
+            name="search_docs",
+            tool_call_id="call_docs_1",
+            error="search timed out",
+        )
+        parent = trace.start_span(name="handle-result")
+        trace.record_tool_result(
+            name="ask_expert",
+            tool_call_id="call_ask_1",
+            output="answer",
+            parent_id=parent.id,
+        )
+        parent.end()
+        # Neither can be a deferred result on the wire: each goes out as an
+        # ordinary tool span so ingest keeps the trace.
+        trace.record_tool_result(name="no_call_id", tool_call_id="  ", output="answer")
+        trace.record_tool_result(name="no_result", tool_call_id="call_empty_1")
+        trace.record_tool(
+            name="ordinary_tool",
+            tool_call_id="call_ordinary_1",
+            input={"q": "x"},
+            output="ok",
+        )
+        return "done"
+
+    lemma.trace(
+        "support-agent", run, input="[background result] search finished"
+    )
+
+    assert len(captured) == 1
+    payload = captured[0]["payload"]
+    _assert_schema_valid(payload)
+    _assert_behavioral_invariants(payload)
+    spans = {span["name"]: span for span in payload["trace"]["spans"]}
+
+    result = spans["search_codebase"]
+    assert result["type"] == "tool"
+    assert result["tool_name"] == "search_codebase"
+    assert result["tool_call_id"] == "call_search_1"
+    assert result["deferred_result"] is True
+    assert result["output"] == {"matches": 3}
+    assert "input" not in result
+
+    failed = spans["search_docs"]
+    assert failed["deferred_result"] is True
+    assert failed["status"] == "ERROR"
+    assert failed["error"] == "search timed out"
+    assert "output" not in failed
+
+    assert spans["ask_expert"]["deferred_result"] is True
+    assert spans["ask_expert"]["parent_id"] == spans["handle-result"]["id"]
+
+    for name in ("no_call_id", "no_result", "ordinary_tool"):
+        assert spans[name]["type"] == "tool"
+        assert "deferred_result" not in spans[name]
+
+
 def test_manual_turn_journal_conforms():
     captured: list[dict[str, Any]] = []
     lemma = Lemma(

@@ -698,13 +698,17 @@ export function eventIdentity(
   return readIdentity([runtimeContext, eventMetadata(event)], options);
 }
 
+/**
+ * The managed trace's name: the call's own `functionId`, then the
+ * integration's `agentName`, as the call's threadId and userId replace the
+ * integration's.
+ */
 export function traceName(agentName: string | undefined, event?: RunEvent) {
-  if (agentName) return agentName;
   const functionId =
     event && "functionId" in event && typeof event.functionId === "string"
       ? event.functionId
       : undefined;
-  return functionId || "vercel-ai-agent";
+  return functionId || agentName || "vercel-ai-agent";
 }
 
 /** Extract usage from a finish/end event when the AI SDK exposes it. */
@@ -740,6 +744,11 @@ export function runKey(event: unknown): string | undefined {
 
 export type VercelAIIntegrationOptions = IntegrationClientOptions & {
   trace?: TraceContext;
+  /**
+   * Trace name for calls that don't set `functionId` (`telemetry.functionId`
+   * on AI SDK v7, `experimental_telemetry.functionId` on v6). Default:
+   * `vercel-ai-agent`.
+   */
   agentName?: string;
   generationName?:
     | string

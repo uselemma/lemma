@@ -122,6 +122,31 @@ This example from `contract/fixtures/multi-turn-tool-calls.json` shows a failed 
 }
 ```
 
+### Canonical deferred tool result
+
+This example from `contract/fixtures/deferred-tool-result.json` shows the result of a background tool call that an earlier trace recorded: `deferred_result: true`, the call's `tool_call_id`, `output`, and no `input`.
+
+```json
+{
+  "id": "tool-search-result",
+  "parent_id": null,
+  "name": "search_codebase",
+  "type": "tool",
+  "tool_name": "search_codebase",
+  "tool_call_id": "call_search_1",
+  "deferred_result": true,
+  "output": "billing/retry.ts sets MAX_RETRIES = 3.",
+  "started_at": "2026-12-04T18:00:41.000Z",
+  "ended_at": "2026-12-04T18:00:41.000Z",
+  "duration_ms": 0,
+  "status": "OK",
+  "attributes": {
+    "lemma.sdk.language": "go",
+    "lemma.sdk.integration": "manual"
+  }
+}
+```
+
 ### Canonical retrieval and guardrail spans
 
 These examples from `contract/fixtures/all-span-kinds.json` show first-class `retrieval` and `guardrail` span kinds.

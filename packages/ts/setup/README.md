@@ -5,11 +5,11 @@ Connects an app and its coding agent to [Lemma](https://uselemma.ai) through one
 Coding agents run it when they follow the [`lemma-setup` skill](https://github.com/uselemma/lemma/blob/main/skills/lemma-setup/SKILL.md) from the setup prompt in Lemma. `start` begins the approval and returns; `wait` checks for it for up to 90 seconds and exits with 5 while it is still pending:
 
 ```bash
-npx --yes @uselemma/setup@0.2.0 start \
+npx --yes @uselemma/setup@0.2.1 start \
   --harness claude-code \
   --project-name "Support bot" \
   --agent-name support-bot
-npx --yes @uselemma/setup@0.2.0 wait
+npx --yes @uselemma/setup@0.2.1 wait
 ```
 
 Flags, the files written for each coding agent, the sign-in, key reuse, and exit codes: [Setup command and skill](https://docs.uselemma.ai/reference/setup-command).

@@ -13,6 +13,9 @@
   "devDependencies": {
     "ajv": "^8.20.0",
     "ajv-formats": "^3.0.1",
+    "mdast-util-from-markdown": "2.1.0",
+    "mdast-util-mdx": "3.0.0",
+    "micromark-extension-mdxjs": "3.0.0",
     "turbo": "^2"
   }
 }

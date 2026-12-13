@@ -9,7 +9,14 @@ import {
   assertValidV1TracePayload,
   checkBehavioralInvariants,
 } from "../../../../test-support/trace-contract-validator";
-import { ingestFetchMock, jsonBody, LEMMA_PROJECT_ID } from "../test-helpers";
+import {
+  INGEST_SPAN_LIMIT_BYTES,
+  ingestedSpanBytes,
+  ingestFetchMock,
+  jsonBody,
+  LEMMA_PROJECT_ID,
+  spanLimitIngestFetchMock,
+} from "../test-helpers";
 import { Lemma, TraceContext } from "./client";
 import {
   codingAgentTurnTrace,
@@ -20,7 +27,12 @@ import {
 } from "./coding-agent";
 import { langChain } from "./langchain";
 import { LemmaMastraExporter } from "./mastra";
-import { normalizeMessages } from "./messages";
+import { disableDebugMode, enableDebugMode } from "./debug-mode";
+import {
+  normalizeMessageList,
+  normalizeMessages,
+  normalizeMessagesWithReport,
+} from "./messages";
 import { openAIAgents } from "./openai-agents";
 import { DEDUP_MARKER_KEY, TRUNCATION_MARKER_KEY } from "./payload";
 import { applyTurnJournal, assembleTurn, attachTurn, startTurn } from "./turn";
@@ -423,6 +435,91 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
       expect(JSON.stringify(payload)).toContain(TRUNCATION_MARKER_KEY);
     });
 
+    it.each([
+      ["the default client", {}],
+      ["maxPayloadBytes: 4 MiB", { maxPayloadBytes: 4 * 1024 * 1024 }],
+    ])(
+      "delivers a long-context generation that ingest stores past its 5 MiB span limit (%s)",
+      async (_label, options) => {
+        const fetchMock = spanLimitIngestFetchMock();
+        const lemma = new Lemma({
+          apiKey: "key",
+          projectId: LEMMA_PROJECT_ID,
+          fetch: fetchMock as typeof fetch,
+          ...options,
+        });
+        // Each message is under the string cap; together they are 2.5 MiB,
+        // which ingest stores twice for a generation without `input`.
+        const history = Array.from({ length: 44 }, (_, index) => ({
+          role: index % 2 ? "assistant" : "user",
+          content: `${index}:`.padEnd(60_000, "x"),
+        }));
+        const context = new TraceContext({
+          id: "trace-long-context",
+          name: "long-context-agent",
+          input: "summarize",
+        });
+        context.recordGeneration({
+          name: "long-context-generation",
+          model: "test-model",
+          llmInputMessages: history,
+          llmOutputMessages: [{ role: "assistant", content: "summary" }],
+        });
+
+        await lemma.ingest(context, { startedAt: new Date() });
+
+        const payload = ingestBody(fetchMock);
+        assertValidV1TracePayload(payload, "long-context generation");
+        const generation = payload.trace.spans.find(
+          (span: { type?: string }) => span.type === "generation",
+        );
+        expect(generation.name).toBe("long-context-generation");
+        expect(
+          ingestedSpanBytes(generation, "generation"),
+        ).toBeLessThanOrEqual(INGEST_SPAN_LIMIT_BYTES);
+        // Equal-size messages trim in order, so the latest stay whole.
+        const messages = generation.llm_input_messages;
+        expect(messages).toHaveLength(44);
+        expect(messages[0].content).toMatch(/…\[truncated \d+ chars\]$/);
+        expect(messages[43]).toEqual(history[43]);
+      },
+    );
+
+    it("logs trimmed spans only in debug mode, without a warning", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const log = vi.spyOn(console, "log").mockImplementation(() => {});
+      const fetchMock = spanLimitIngestFetchMock();
+      const lemma = new Lemma({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+      const output = Array.from({ length: 40 }, () => "y".repeat(60_000));
+
+      enableDebugMode();
+      try {
+        await lemma.trace({ id: "trace-big-tool", name: "agent" }, (trace) => {
+          trace.recordTool({ name: "read_files", input: {}, output });
+          return "done";
+        });
+      } finally {
+        disableDebugMode();
+      }
+
+      expect(await fetchMock.mock.results[0]!.value).toHaveProperty(
+        "status",
+        201,
+      );
+      expect(warn).not.toHaveBeenCalled();
+      const trimmed = log.mock.calls.find((call) =>
+        String(call[0]).includes("trimmed spans over the span size budget"),
+      );
+      expect(trimmed?.[1]).toMatchObject({
+        traceId: "trace-big-tool",
+        spans: [{ name: "read_files", root: false }],
+      });
+    });
+
     it("enforces deduplicateSpanInputs with schema-valid __lemma_deduplicated__ sentinels", async () => {
       const fetchMock = ingestFetchMock();
       const lemma = new Lemma({
@@ -491,6 +588,86 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
       expect(payload.trace).not.toHaveProperty("output");
       expect(payload.trace.spans[0].status).toBe("ERROR");
       expect(payload.trace.spans[0]).not.toHaveProperty("output");
+    });
+
+    it("records deferred tool results with deferred_result, the call id, and no input", async () => {
+      const fetchMock = ingestFetchMock();
+      const lemma = new Lemma({
+        apiKey: "key",
+        projectId: LEMMA_PROJECT_ID,
+        fetch: fetchMock as typeof fetch,
+      });
+
+      await lemma.trace(
+        { name: "support-agent", input: "[background result] search finished" },
+        async (trace) => {
+          trace.recordToolResult({
+            name: "search_codebase",
+            toolCallId: "call_search_1",
+            output: { matches: 3 },
+          });
+          trace.recordToolResult({
+            name: "search_docs",
+            toolCallId: "call_docs_1",
+            error: "search timed out",
+          });
+          const parent = trace.startSpan({ name: "handle-result" });
+          parent.recordToolResult({
+            name: "ask_expert",
+            toolCallId: "call_ask_1",
+            output: "answer",
+          });
+          parent.end();
+          // Neither can be a deferred result on the wire: each goes out as an
+          // ordinary tool span so ingest keeps the trace.
+          trace.recordToolResult({
+            name: "no_call_id",
+            toolCallId: "  ",
+            output: "answer",
+          });
+          trace.recordToolResult({ name: "no_result", toolCallId: "call_empty_1" });
+          trace.recordTool({
+            name: "ordinary_tool",
+            toolCallId: "call_ordinary_1",
+            input: { q: "x" },
+            output: "ok",
+          });
+          return "done";
+        },
+      );
+
+      const payload = ingestBody(fetchMock);
+      assertValidV1TracePayload(payload, "manual deferred tool result");
+      assertValidV1TraceBehavior(payload, "manual deferred tool result");
+      const byName = Object.fromEntries(
+        payload.trace.spans.map((span: { name: string }) => [span.name, span]),
+      );
+
+      expect(byName.search_codebase).toMatchObject({
+        type: "tool",
+        tool_name: "search_codebase",
+        tool_call_id: "call_search_1",
+        deferred_result: true,
+        output: { matches: 3 },
+      });
+      expect(byName.search_codebase).not.toHaveProperty("input");
+
+      expect(byName.search_docs).toMatchObject({
+        deferred_result: true,
+        status: "ERROR",
+        error: "search timed out",
+      });
+      expect(byName.search_docs).not.toHaveProperty("output");
+
+      expect(byName.ask_expert).toMatchObject({
+        deferred_result: true,
+        parent_id: byName["handle-result"].id,
+      });
+
+      for (const name of ["no_call_id", "no_result", "ordinary_tool"]) {
+        expect(byName[name].type).toBe("tool");
+        expect(byName[name]).not.toHaveProperty("deferred_result");
+      }
     });
   });
 
@@ -600,6 +777,68 @@ describe("Canonical v1 Trace Contract Conformance (Ajv 2020-12 + invariants)", (
         name: "charge_card",
         content: "Card declined",
         is_error: true,
+      });
+    });
+
+    it("reports the items it dropped, the roles it defaulted, and the tool-call IDs it made up", () => {
+      const { messages, report } = normalizeMessagesWithReport([
+        { role: "bot", content: "hi" },
+        null,
+        "plain text",
+        { role: "tool", content: "42" },
+        { role: "assistant", tool_calls: [{ name: "lookup", arguments: "{}" }] },
+        { choices: [{ finish_reason: "stop" }] },
+        { type: "reasoning", summary: [] },
+        { output: [{ output: [{ output: [{ output: [{ output: ["deep"] }] }] }] }] },
+      ]);
+
+      expect(messages.map((message) => message.role)).toEqual([
+        "user",
+        "user",
+        "tool",
+        "assistant",
+      ]);
+      expect(report).toEqual({
+        droppedItems: 4,
+        defaultedRoles: 2,
+        madeUpToolCallIds: 2,
+      });
+    });
+
+    it("reports nothing for messages that already carry roles and tool-call IDs", () => {
+      const { report } = normalizeMessagesWithReport([
+        { role: "system", content: "Be brief." },
+        { role: "user", content: "Where is my order?" },
+        {
+          role: "assistant",
+          content: "",
+          tool_calls: [{ id: "call_a", name: "lookup", arguments: "{}" }],
+        },
+        { role: "tool", tool_call_id: "call_a", name: "lookup", content: "{}" },
+      ]);
+
+      expect(report).toEqual({
+        droppedItems: 0,
+        defaultedRoles: 0,
+        madeUpToolCallIds: 0,
+      });
+    });
+
+    it("returns a message list's report only when asked for and only when normalizing changed it", () => {
+      const changed = [{ role: "bot", content: "hi" }, null];
+      const clean = [{ role: "user", content: "hi" }];
+      const messages = normalizeMessages(changed);
+
+      expect(normalizeMessageList("not a list", {}, true)).toBeUndefined();
+      expect(normalizeMessageList(changed, {}, false)).toStrictEqual({
+        messages,
+      });
+      expect(normalizeMessageList(clean, {}, true)).toStrictEqual({
+        messages: normalizeMessages(clean),
+      });
+      expect(normalizeMessageList(changed, {}, true)).toStrictEqual({
+        messages,
+        report: { droppedItems: 1, defaultedRoles: 1, madeUpToolCallIds: 0 },
       });
     });
   });

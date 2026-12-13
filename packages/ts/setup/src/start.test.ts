@@ -376,7 +376,7 @@ describe("start", () => {
       `MCP: ${reason}. Add this \`lemma\` server to your coding agent's MCP servers:`,
     );
     expect(JSON.parse(run.lines[added + 1] ?? "")).toEqual({
-      mcpServers: { lemma: { url: "https://api.uselemma.ai/mcp/" } },
+      mcpServers: { lemma: { url: "https://api.uselemma.ai/mcp" } },
     });
     expect(run.lines[added + 2]).toBe(
       "Once it's added, to sign in to Lemma as yourself, follow your coding agent's steps for an MCP server that asks you to sign in.",
@@ -401,7 +401,7 @@ describe("start", () => {
     );
     await expect(run.wait()).resolves.toEqual({ status: "approved" });
     expect(run.lines).toContain(
-      '[mcp_servers.lemma]\nurl = "https://api.uselemma.ai/mcp/"',
+      '[mcp_servers.lemma]\nurl = "https://api.uselemma.ai/mcp"',
     );
     expect(run.lines).toContain(
       `Once it's added, to sign in to Lemma as yourself, run \`(cd ${shellWord(run.app)} && codex mcp login lemma)\` in a terminal.`,

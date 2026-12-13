@@ -101,20 +101,49 @@ if err != nil {
 
 When several tools run in goroutines, start each handle inside its own goroutine. Handles are safe for concurrent use.
 
+## Record retrieval, embedding, reranker, and guardrail spans
+
+Retrieval, embedding, reranking, and guardrail checks each have a typed helper that sets the span’s type: `StartRetrieval`, `StartEmbedding`, `StartReranker`, and `StartGuardrail`. Each takes a context like `StartTool`, and `*Trace` has the same methods plus `RecordRetrieval`, `RecordEmbedding`, `RecordReranker`, and `RecordGuardrail`.
+
+This retrieval span records the documents a search returned:
+
+```go
+_, retrieval := lemma.StartRetrieval(ctx, lemma.SpanOptions{
+	Name:  "search-knowledge-base",
+	Input: query,
+})
+hits := searchIndex(ctx, query)
+docs := make([]lemma.Document, 0, len(hits))
+for _, hit := range hits {
+	score := hit.Score
+	docs = append(docs, lemma.Document{
+		ID:      hit.ID,
+		Content: hit.Text,
+		Score:   &score,
+	})
+}
+retrieval.End(lemma.SpanEnd{
+	Output:             len(hits),
+	RetrievalDocuments: docs,
+})
+```
+
+A reranker span takes `Model`, `RerankerInputDocuments`, and `RerankerOutputDocuments`. A guardrail span takes `GuardrailTriggered`, set with `lemma.Bool(true)`. See [Spans](/tracing/instrumentation/spans#record-retrieval-embedding-reranker-and-guardrail-spans) for the same helpers in TypeScript and Python.
+
 ## Nest work under a step
 
 A child started from a context nests under that context’s current span. To group work, start a span and pass its context to the code that does the work.
 
 ```go
 stepCtx, step := lemma.StartSpan(ctx, lemma.SpanOptions{
-	Name:  "retrieve-context",
-	Input: query,
+	Name:  "handle-refund",
+	Input: orderID,
 })
-docs := searchDocs(stepCtx, query)
-step.End(lemma.SpanEnd{Output: len(docs)})
+order := lookupOrder(stepCtx, orderID)
+step.End(lemma.SpanEnd{Output: order.Status})
 ```
 
-A tool started inside `searchDocs` with `lemma.StartTool(stepCtx, …)` becomes a child of `retrieve-context`.
+A tool started inside `lookupOrder` with `lemma.StartTool(stepCtx, …)` becomes a child of `handle-refund`.
 
 ## Record failures
 
@@ -133,7 +162,7 @@ A child that is still open when the trace ends is sent as failed, with the error
 - **Retries**: the client retries a network error, a timeout, a 408, a 429, or a 5xx twice, waiting at most 2 seconds between tries
 - **Timeout**: each request times out after 4 seconds, and `End` returns within 10 seconds when Lemma is unreachable
 - **Blocking**: `End` waits for delivery. Call it after you write the response, or in a goroutine your shutdown waits for
-- **Payload size**: the client cuts any string longer than 65,536 characters and ends it with `…[truncated N chars]`, as the TypeScript and Python clients do. A `[]byte` is sent as `[binary N bytes]`. Lemma drops a whole trace when any one span is over 5 MiB, and these limits make it far less likely that one huge value pushes a span past that
+- **Payload size**: the client cuts any content string longer than 65,536 characters and ends it with `…[truncated N chars]`, as the TypeScript and Python clients do. It sends identifier fields such as names, IDs, `model`, and `provider` as given; Lemma refuses an ID, `model`, or `provider` longer than 1,024 characters with a `400` that names the field, and cuts a trace or span name longer than 1,024 characters. A `[]byte` is sent as `[binary N bytes]`. Lemma truncates the largest content in a span over 5&nbsp;MiB until the span fits (see [Size caps and serialization](/reference/trace-contract#size-caps-and-serialization)), and these limits make that less likely
 
 ## Record work that already happened
 
@@ -148,6 +177,18 @@ trace.RecordTool(lemma.SpanOptions{
 	Duration:  call.Elapsed,
 })
 ```
+
+A background tool that answers after its trace has ended is a separate case. Record the call with its arguments in the first trace, then record the answer in the later trace with the same tool call ID:
+
+```go
+trace.RecordToolResult(lemma.ToolResult{
+	Name:       "search_codebase",
+	ToolCallID: call.ID,
+	Output:     results,
+})
+```
+
+`ToolResult` has no `Input`, because the arguments are on the call. Set `Error` instead of `Output` when the tool failed. See [Record a result that arrives in a later run](/tracing/instrumentation/tool-calls#record-a-result-that-arrives-in-a-later-run).
 
 ## Avoid these mistakes
 

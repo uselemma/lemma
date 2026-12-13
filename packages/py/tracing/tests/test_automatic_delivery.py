@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import io
 import json
 import subprocess
 import sys
@@ -9,6 +10,8 @@ import textwrap
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
+from email.message import Message
+from urllib.error import HTTPError
 
 import pytest
 from datetime import datetime, timezone
@@ -54,6 +57,30 @@ def test_automatic_delivery_retries_transient_failures_with_the_same_payload(
     assert len(set(bodies)) == 1
     assert len(retry_sleeps) == 2
     assert _lemma_warnings(caplog) == []
+
+
+def test_automatic_delivery_keeps_retry_after_when_the_429_body_times_out(
+    monkeypatch, retry_sleeps, caplog
+):
+    class StalledBody(io.BytesIO):
+        def read(self, *args):
+            raise TimeoutError("body read timed out")
+
+    calls = []
+    headers = Message()
+    headers["Retry-After"] = "60"
+
+    def urlopen(request, timeout):
+        calls.append(request)
+        raise HTTPError(request.full_url, 429, "slow down", headers, StalledBody())
+
+    monkeypatch.setattr("uselemma_tracing.client.urllib.request.urlopen", urlopen)
+    lemma = Lemma(api_key="key", project_id=PROJECT_ID)
+
+    assert lemma.trace("support-agent", lambda _trace: "ok") == "ok"
+    assert len(calls) == 1
+    assert retry_sleeps == []
+    assert "ingest returned 429" in _lemma_warnings(caplog)[0]
 
 
 def test_automatic_delivery_warns_once_when_every_attempt_fails(caplog):

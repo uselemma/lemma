@@ -34,6 +34,7 @@ Every integration must satisfy this product contract:
 - When the user supplies an agent name (Lemma's onboarding prompt does: "Name the agent `…`"), that exact string is the root trace `name` — the `functionId` / `agentName` / `agent_name` / `name` the integration reads. Lemma files the agent's context and artifacts under it, so do not rename or restyle it. The precedence between a user-supplied name, existing instrumentation, and names already in Lemma is owned by [lemma-artifacts › discover › The agent's name](../lemma-artifacts/references/discover.md#the-agents-name).
 - LLM calls are generation children: `recordGeneration(...)` / `record_generation(...)` or `startGeneration(...)` / `start_generation(...)`.
 - Tool invocations are tool children: `recordTool(...)` / `record_tool(...)` or `startTool(...)` / `start_tool(...)`.
+- A background tool's answer that arrives in a later trace is `recordToolResult(...)` / `record_tool_result(...)` with the same tool call ID as the original call. It takes no input.
 - Retrieval, ranking, planning, routing, and app logic are spans: `recordSpan(...)` / `record_span(...)` or `startSpan(...)` / `start_span(...)`.
 - Nested work is recorded on the parent span handle when it should appear under that parent.
 
@@ -189,6 +190,7 @@ Validation checklist before considering an integration complete:
 - Root trace records the final output or error.
 - LLM calls are typed generation children with `model`, input/messages, and output text when available.
 - Tool calls are typed tool children with input arguments and output/error.
+- A background tool result that arrives in a later trace is recorded with `recordToolResult(...)` / `record_tool_result(...)` / `RecordToolResult(...)` and the original call's tool call ID. The original call, in its own trace, still carries the arguments. Do not use it to skip arguments on an ordinary tool call.
 - App work is recorded as spans, nested under the correct parent when relevant.
 - Related conversation turns share `threadId` / `thread_id`.
 - Host and sandbox work that is one user turn is one root via `startTurn` / `attachTurn` / `apply`.

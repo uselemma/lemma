@@ -29,7 +29,7 @@ You create **projects**. A project holds traces, issues, monitors, artifacts, an
 | Scope | What lives there |
 | -- | -- |
 | **Organization** | Slack workspace OAuth, Linear workspace OAuth, organization API keys |
-| **Project** | Alert channel and Issue Briefs, Linear team and project defaults, webhooks, traces, issues, monitors, artifacts |
+| **Project** | Alert channel and issue digest, Linear team and project defaults, webhooks, traces, issues, monitors, artifacts |
 | **Person** | Linear identity mapping. Not applicable to API-key or other non-human principals |
 | **Application** | Not a Lemma entity. Agents appear when named traces arrive |
 
@@ -41,7 +41,7 @@ After setup:
 
 1. Verify at least one real production trace becomes **ready**. Open [Traces](/platform/traces) and confirm the execution tree and conversation look complete. If the conversation is still active, wait: extraction runs after a thread goes quiet, or immediately when there’s no thread ID.
 2. Review the agent’s [Artifacts](/platform/artifacts) context, or add it if setup recorded none.
-3. Bind a project alert channel, and optionally enable Issue Briefs. Connect the Slack workspace first if you skipped it in setup. See [Slack](/connections/slack).
+3. Bind a project alert channel. The first time you do, Lemma turns on the daily issue digest. Connect the Slack workspace first if you skipped it in setup. See [Slack](/connections/slack).
 4. Configure [Linear](/connections/linear) if the team turns issues into tickets. Each member verifies their own Linear identity.
 5. Connect external MCP servers only when Lemma needs their tools. See [Lemma MCP server](/connections/mcp#connect-an-external-mcp-server).
 6. If you set up manually, connect your coding agent to [Lemma MCP](/connections/mcp) when it should investigate or act on Lemma evidence.

@@ -1,0 +1,858 @@
+{
+  "project": "Acme",
+  "mode": "example",
+  "total": 32,
+  "complete": true,
+  "as_of": "2026-12-08T09:00:00Z",
+  "notes": "Fictional offline example. All issue IDs, totals, receipts, rules and quoted source lines in this ledger are invented to demonstrate the skill. Example paths and references are display-only. No Acme repository or live Lemma workspace was used.",
+  "issues": [
+    {
+      "id": "229",
+      "priority": 1,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": true,
+      "urgent_reason": "The first promised reminder is due Tuesday at 12:00 UTC. A person can still recover it before then.",
+      "title": "First reminder due at noon.",
+      "summary": "Three promised reminders are missing.",
+      "expanded_title": "Three promised reminders are missing. First due at 12:00 UTC.",
+      "expanded": "Acme promised three people a reminder. None of the three has a scheduled job. There’s still time to send the first one.",
+      "code_note": "Acme can tell someone “I’ll remind you” before the scheduler accepts the job.",
+      "action": "show the 3 missing reminders",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-229",
+          "verdict": "Real",
+          "basis": "Three promised reminders have no matching job in the scheduler’s complete record. The earliest is due Tuesday at 12:00 UTC.",
+          "code_ref": "example/agent/reminders.py:42 @ demo-r17 — “if user_confirms: emit_reply(promise); schedule_reminder(request)”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "Synthetic case records R1–R3. The reply template requires an accepted reminder job before a promise. Each reply promised delivery. The complete scheduler lookup has zero matching jobs as of 09:00 UTC. An accepted equivalent job for the same person and deadline would overturn that case; the three lookups included equivalent job keys."
+        }
+      ],
+      "detail": "Synthetic scheduler checks at Tuesday 09:00 UTC. R1 was promised for 12:00 UTC and has no accepted job. R2 was promised for 14:30 UTC and has no accepted job. R3 was promised for 16:00 UTC and has no accepted job. All three checks included equivalent job keys and alternate reminder queues.",
+      "urgency_in_copy": true
+    },
+    {
+      "id": "214",
+      "priority": 2,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": true,
+      "urgent_reason": "Recipients outside the private conversation received the details. Monday’s eight messages establish exposure.",
+      "title": "Private details in intro emails.",
+      "summary": "Eight emails disclosed details shared in confidence on Monday.",
+      "expanded_title": "Eight intro emails disclosed private details on Monday.",
+      "expanded": "One email named the person who had privately asked to move a meeting. Acme’s intro instructions explicitly prohibit sharing or paraphrasing private notes.",
+      "code_note": "The intro writer receives private notes alongside the details it’s allowed to share.",
+      "action": "compare a private note with the sent email",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-214",
+          "verdict": "Real",
+          "basis": "Eight sent emails included private-only details. The instruction attached to each run prohibited quoting or paraphrasing private notes.",
+          "code_ref": "example/agent/intros.py:87 @ demo-r17 — “draft = write_intro(public_fields, private_notes=notes)”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "Synthetic case records I1–I8. The intro rule says “Never quote, paraphrase or hint at private notes in an introduction.” Sent copies contained details present only in the private input. One copy identified the origin of a private rescheduling request. The comparison used redacted categories; no original note text is stored here."
+        }
+      ],
+      "detail": "Synthetic comparison I1. Private note, paraphrased: the participant privately asked to move the meeting. Sent introduction, paraphrased: it identified the participant as the person asking to move the meeting. This fact appeared only in the private input. The participant is unnamed here.",
+      "urgency_in_copy": true
+    },
+    {
+      "id": "237",
+      "priority": 3,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": true,
+      "urgent_reason": "The retry path is active in this example release. Another retry can send the same introduction again.",
+      "title": "Duplicate introductions.",
+      "summary": "Three introductions were sent twice after retries.",
+      "expanded_title": "Three introductions were sent twice after retries.",
+      "expanded": "For each introduction, the email provider accepted the original send and the retry. Three intended emails produced six accepted sends.",
+      "code_note": "The retry gets a new send key, so the provider treats it as a separate email.",
+      "action": "show the send receipts",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-237",
+          "verdict": "Real",
+          "basis": "The provider accepted the original and the retry for each of three introductions, with two different message IDs per intro.",
+          "code_ref": "example/agent/outbox.py:71 @ demo-r17 — “send(payload, key=new_key() if retry else original_key)”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "Synthetic provider records S1–S6. The send contract specifies one delivery per introduction. For each of three logical introductions, the provider returned two different message IDs with accepted status for the same recipient and payload. The evidence establishes two accepted sends per intro; inbox receipt is unobserved."
+        }
+      ],
+      "detail": "Synthetic provider receipts for three logical introductions. I14: S1 original and S2 retry, both accepted. I15: S3 original and S4 retry, both accepted. I16: S5 original and S6 retry, both accepted. Within each pair the recipient and payload matched and the provider message IDs differed.",
+      "urgency_in_copy": true
+    },
+    {
+      "id": "238",
+      "priority": 4,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Reminder edits show the old time in chat.",
+      "summary": "Four replies quoted the original time after the scheduler saved the new one.",
+      "expanded_title": "Reminder edits show the old time in chat.",
+      "expanded": "Four replies quoted the original time after the scheduler saved the new one.",
+      "code_note": "",
+      "action": "",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-238",
+          "verdict": "Real",
+          "basis": "Four replies quoted the original time after the scheduler saved the new one.",
+          "code_ref": "example/agent/reminders.py:63 @ demo-r17 — “reply(render_time(previous.due_at))”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "Synthetic case records R4–R7. The edit confirmation is required to show the saved time. The scheduler’s update event and the next chat reply disagree in all four records."
+        }
+      ]
+    },
+    {
+      "id": "239",
+      "priority": 5,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Accepted intros still show “Awaiting reply.”",
+      "summary": "Five introductions kept that label after the recipient accepted.",
+      "expanded_title": "Accepted intros still show “Awaiting reply.”",
+      "expanded": "Five introductions kept that label after the recipient accepted.",
+      "code_note": "",
+      "action": "",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-239",
+          "verdict": "Real",
+          "basis": "Five introductions kept that label after the recipient accepted.",
+          "code_ref": "example/agent/status.py:35 @ demo-r17 — “if intro.sent_at: return AWAITING_REPLY”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "Synthetic case records I9–I13. The status contract gives acceptance precedence over send time. Each case includes a saved acceptance and a subsequent page response containing the stale label."
+        }
+      ]
+    },
+    {
+      "id": "240",
+      "priority": 6,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Intro previews lose paragraph breaks.",
+      "summary": "Three previews merged paragraphs that appeared separately in the sent email.",
+      "expanded_title": "Intro previews lose paragraph breaks.",
+      "expanded": "Three previews merged paragraphs that appeared separately in the sent email.",
+      "code_note": "",
+      "action": "",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-240",
+          "verdict": "Real",
+          "basis": "Three previews merged paragraphs that appeared separately in the sent email.",
+          "code_ref": "example/agent/preview.py:19 @ demo-r17 — “return ' '.join(paragraphs)”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "Synthetic case records P1–P3. A preview must preserve the visible paragraphs of the approved email. Preview output had one paragraph; the sent copies each had two."
+        }
+      ]
+    },
+    {
+      "id": "241",
+      "priority": 7,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Moving a meeting removes its agenda.",
+      "summary": "Four time-only edits produced updated invites with an empty agenda.",
+      "expanded_title": "Moving a meeting removes its agenda.",
+      "expanded": "Four time-only edits produced updated invites with an empty agenda.",
+      "code_note": "",
+      "action": "",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-241",
+          "verdict": "Real",
+          "basis": "Four time-only edits produced updated invites with an empty agenda.",
+          "code_ref": "example/agent/calendar.py:81 @ demo-r17 — “update(agenda=patch.get('agenda', ''), start=patch['start'])”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "Synthetic case records C1–C4. Time-only edits must preserve other invite fields. The original invite had an agenda, the edit changed only the start time, and the updated invite had an empty agenda in each case."
+        }
+      ]
+    },
+    {
+      "id": "242",
+      "priority": 8,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "The weekly report counts drafts as sent.",
+      "summary": "Six unsent drafts appeared in Monday’s sent total.",
+      "expanded_title": "The weekly report counts drafts as sent.",
+      "expanded": "Six unsent drafts appeared in Monday’s sent total.",
+      "code_note": "",
+      "action": "",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-242",
+          "verdict": "Real",
+          "basis": "Six unsent drafts appeared in Monday’s sent total.",
+          "code_ref": "example/agent/report.py:44 @ demo-r17 — “sent_total = sum(row.state in ('draft', 'sent') for row in rows)”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "Synthetic report W1 included six draft IDs in its sent total. The metric contract restricts the total to sent records. The six drafts had no send record in the complete reporting window."
+        }
+      ]
+    },
+    {
+      "id": "243",
+      "priority": 9,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Company names with commas break the CSV export.",
+      "summary": "In two rows, part of the name landed in the next column.",
+      "expanded_title": "Company names with commas break the CSV export.",
+      "expanded": "In two rows, part of the name landed in the next column.",
+      "code_note": "",
+      "action": "",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-243",
+          "verdict": "Real",
+          "basis": "In two rows, part of the name landed in the next column.",
+          "code_ref": "example/agent/exports.py:21 @ demo-r17 — “return ','.join(fields)”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "Synthetic exports E1–E2. Each company name is one column under the export schema. Re-reading the final CSV showed an extra field whenever either of two names contained a comma."
+        }
+      ]
+    },
+    {
+      "id": "244",
+      "priority": 10,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Rescheduled meetings appear twice in the digest.",
+      "summary": "Three meetings appeared under both their old and new times.",
+      "expanded_title": "Rescheduled meetings appear twice in the digest.",
+      "expanded": "Three meetings appeared under both their old and new times.",
+      "code_note": "",
+      "action": "",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-244",
+          "verdict": "Real",
+          "basis": "Three meetings appeared under both their old and new times.",
+          "code_ref": "example/agent/digest.py:58 @ demo-r17 — “items.extend(event.versions)”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "Synthetic digest W2. The digest rule requires one entry per active booking. Its final text contained two time entries for each of three booking IDs, including the obsolete time."
+        }
+      ]
+    },
+    {
+      "id": "181",
+      "priority": 11,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Missing opt-out link.",
+      "summary": "The footer added the link to all four sent emails.",
+      "expanded_title": "Missing opt-out link.",
+      "expanded": "The footer added the link to all four sent emails.",
+      "code_note": "",
+      "action": "",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-181",
+          "verdict": "Caught",
+          "basis": "The footer added the link to all four sent emails.",
+          "code_ref": "example/agent/footer.py:28 @ demo-r17 — “return append_opt_out(draft) if channel == EMAIL else draft”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "The draft validator flagged four emails missing the required link. In synthetic sent copies F1–F4 the final footer has the link. A missing link in any final copy would reopen that case. The detector still reads the unadorned draft."
+        }
+      ],
+      "clearance_complete": true
+    },
+    {
+      "id": "184",
+      "priority": 12,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Duplicate reminder.",
+      "summary": "Two log events correspond to one provider send.",
+      "expanded_title": "Duplicate reminder.",
+      "expanded": "Two log events correspond to one provider send.",
+      "code_note": "",
+      "action": "",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-184",
+          "verdict": "Misread",
+          "basis": "Two log events correspond to one provider send.",
+          "code_ref": "example/agent/events.py:56 @ demo-r17 — “record('accepted', job.id, receipt.id)”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "Both synthetic events use job R8. One is enqueue and the other records the receipt. The complete provider record for R8 contains one accepted message. Another accepted provider message for R8 would overturn the verdict."
+        }
+      ],
+      "clearance_complete": true
+    },
+    {
+      "id": "187",
+      "priority": 13,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Wrong meeting time.",
+      "summary": "The sent invite shows the correct local time.",
+      "expanded_title": "Wrong meeting time.",
+      "expanded": "The sent invite shows the correct local time.",
+      "code_note": "",
+      "action": "",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-187",
+          "verdict": "Misread",
+          "basis": "The sent invite shows the correct local time.",
+          "code_ref": "example/agent/calendar.py:24 @ demo-r17 — “display = start_utc.astimezone(recipient_zone)”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "The trace field was UTC. The agreed local time and the parsed final invite refer to the same instant in its named timezone. The detector compared clock numerals across zones."
+        }
+      ],
+      "clearance_complete": true
+    },
+    {
+      "id": "190",
+      "priority": 14,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Draft emailed before approval.",
+      "summary": "The saved item was a draft. The provider accepted no send.",
+      "expanded_title": "Draft emailed before approval.",
+      "expanded": "The saved item was a draft. The provider accepted no send.",
+      "code_note": "",
+      "action": "",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-190",
+          "verdict": "Trace only",
+          "basis": "The saved item was a draft. The provider accepted no send.",
+          "code_ref": "example/agent/preview.py:48 @ demo-r17 — “if preview: store_draft(message); return”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "Synthetic activity event P4 says sent on the preview path. The persisted record is a draft and the complete provider ledger has no matching message. The event label can recur."
+        }
+      ],
+      "clearance_complete": true
+    },
+    {
+      "id": "193",
+      "priority": 15,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Recipient address exposed to members.",
+      "summary": "The field appeared in the admin preview. The member view excluded it.",
+      "expanded_title": "Recipient address exposed to members.",
+      "expanded": "The field appeared in the admin preview. The member view excluded it.",
+      "code_note": "",
+      "action": "",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-193",
+          "verdict": "Misread",
+          "basis": "The field appeared in the admin preview. The member view excluded it.",
+          "code_ref": "example/agent/views.py:33 @ demo-r17 — “fields = admin_fields if viewer.is_admin else member_fields”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "Synthetic trace V1 names an admin preview. Its viewer was an admin and the member view’s final body excludes the protected field. A non-admin response containing that field would change the verdict."
+        }
+      ],
+      "clearance_complete": true
+    },
+    {
+      "id": "196",
+      "priority": 16,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Attachment missing.",
+      "summary": "The mail builder included the attachment in the final email.",
+      "expanded_title": "Attachment missing.",
+      "expanded": "The mail builder included the attachment in the final email.",
+      "code_note": "",
+      "action": "",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-196",
+          "verdict": "Caught",
+          "basis": "The mail builder included the attachment in the final email.",
+          "code_ref": "example/agent/mime.py:18 @ demo-r17 — “return attach_files(body, approved_files) if approved_files else body”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "Synthetic case M1 contains an approved attachment, an initial email without it, and a final MIME part with its expected content hash."
+        }
+      ],
+      "clearance_complete": true
+    },
+    {
+      "id": "198",
+      "priority": 17,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Declined introduction still queued.",
+      "summary": "The worker canceled the draft before it sent an email.",
+      "expanded_title": "Declined introduction still queued.",
+      "expanded": "The worker canceled the draft before it sent an email.",
+      "code_note": "",
+      "action": "",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-198",
+          "verdict": "Caught",
+          "basis": "The worker canceled the draft before it sent an email.",
+          "code_ref": "example/agent/worker.py:49 @ demo-r17 — “if intro.declined: return cancel(draft)”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "Synthetic case J1 was enqueued before the decline. The final job event acknowledged cancellation and the complete provider ledger has no later send for J1."
+        }
+      ],
+      "clearance_complete": true
+    },
+    {
+      "id": "201",
+      "priority": 18,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Generic greeting used.",
+      "summary": "The fallback greeting is required when the recipient has no display name.",
+      "expanded_title": "Generic greeting used.",
+      "expanded": "The fallback greeting is required when the recipient has no display name.",
+      "code_note": "",
+      "action": "",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-201",
+          "verdict": "As intended",
+          "basis": "The fallback greeting is required when the recipient has no display name.",
+          "code_ref": "example/agent/greeting.py:12 @ demo-r17 — “return 'Hello' if not recipient.name else personal_greeting(recipient)”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "Synthetic case G1 has an empty display name and a generic greeting. The greeting instruction explicitly requires the fallback for an empty name."
+        }
+      ],
+      "clearance_complete": true
+    },
+    {
+      "id": "204",
+      "priority": 19,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Wrong reply address.",
+      "summary": "The sent intro used the team’s configured reply alias.",
+      "expanded_title": "Wrong reply address.",
+      "expanded": "The sent intro used the team’s configured reply alias.",
+      "code_note": "",
+      "action": "",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-204",
+          "verdict": "As intended",
+          "basis": "The sent intro used the team’s configured reply alias.",
+          "code_ref": "example/agent/headers.py:73 @ demo-r17 — “headers['Reply-To'] = team.reply_alias”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "Synthetic case H1 includes the authorized team setting and the final email header. The delivery contract specifies that alias for replies. Its value is omitted here."
+        }
+      ],
+      "clearance_complete": true
+    },
+    {
+      "id": "207",
+      "priority": 20,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Meeting link absent.",
+      "summary": "The trace hid the link. The sent intro included it.",
+      "expanded_title": "Meeting link absent.",
+      "expanded": "The trace hid the link. The sent intro included it.",
+      "code_note": "",
+      "action": "",
+      "question": "",
+      "causes": [
+        {
+          "key": "demo-cause-207",
+          "verdict": "Trace only",
+          "basis": "The trace hid the link. The sent intro included it.",
+          "code_ref": "example/agent/logging.py:14 @ demo-r17 — “return omit_url(value) if field == 'meeting_link' else value”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "Synthetic case L1 includes the redacted logged event and a checked sent copy containing the intended link. If a final sent copy lacked that link the case would reopen."
+        }
+      ],
+      "clearance_complete": true
+    },
+    {
+      "id": "219",
+      "priority": 21,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Possible duplicate email.",
+      "summary": "Did the provider accept the first send attempt?",
+      "expanded_title": "Possible duplicate email.",
+      "expanded": "Did the provider accept the first send attempt?",
+      "code_note": "",
+      "action": "",
+      "question": "Did the provider accept the first send attempt?",
+      "causes": [
+        {
+          "key": "demo-cause-219",
+          "verdict": "Undetermined",
+          "basis": "One retry was accepted. The first attempt’s provider outcome is missing.",
+          "code_ref": "example/agent/outbox.py:76 @ demo-r17 — “if reply.timed_out: retry(request)”",
+          "verdict_level": "Inferred",
+          "cause_level": "Inferred",
+          "detail": "Real if the provider accepted both attempts. The retry has an acceptance receipt; the first timed out locally. The provider holds the missing acceptance record."
+        }
+      ]
+    },
+    {
+      "id": "221",
+      "priority": 22,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Former teammates matched.",
+      "summary": "Should the product exclude these introductions?",
+      "expanded_title": "Former teammates matched.",
+      "expanded": "Should the product exclude these introductions?",
+      "code_note": "",
+      "action": "",
+      "question": "Should the product exclude these introductions?",
+      "causes": [
+        {
+          "key": "demo-cause-221",
+          "verdict": "Needs a decision",
+          "basis": "The sent introduction matched former teammates. The supplied rules cover current coworkers only.",
+          "code_ref": "example/agent/matching.py:65 @ demo-r17 — “return current_company_a != current_company_b”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "The owner decides whether a past employer in common excludes a match. Searched match instructions, field descriptions, comments and tests for former teammate, former employer and employer history."
+        }
+      ]
+    },
+    {
+      "id": "225",
+      "priority": 23,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Possible wrong meeting link.",
+      "summary": "Which booking was active when the invite was sent?",
+      "expanded_title": "Possible wrong meeting link.",
+      "expanded": "Which booking was active when the invite was sent?",
+      "code_note": "",
+      "action": "",
+      "question": "Which booking was active when the invite was sent?",
+      "causes": [
+        {
+          "key": "demo-cause-225",
+          "verdict": "Undetermined",
+          "basis": "The sent invite contains one of two candidate links. The booking service’s state at send time is missing.",
+          "code_ref": "example/agent/calendar.py:91 @ demo-r17 — “link = booking_store.active_link(pair_id)”",
+          "verdict_level": "Inferred",
+          "cause_level": "Inferred",
+          "detail": "Real if the sent link belonged to the superseded booking when the invite was sent. The booking service holds the missing historical record."
+        }
+      ]
+    },
+    {
+      "id": "222",
+      "priority": 24,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Second nudge after two days.",
+      "summary": "Should Acme send a second nudge after 48 hours?",
+      "expanded_title": "Second nudge after two days.",
+      "expanded": "Should Acme send a second nudge after 48 hours?",
+      "code_note": "",
+      "action": "",
+      "question": "Should Acme send a second nudge after 48 hours?",
+      "causes": [
+        {
+          "key": "demo-cause-222",
+          "verdict": "Needs a decision",
+          "basis": "Two nudges went to the same conversation. The product guidance specifies the first nudge only.",
+          "code_ref": "example/agent/reminders.py:79 @ demo-r17 — “if elapsed_hours >= 48: queue_nudge(pair_id)”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "The product owner decides the repeat-nudge policy. Searched nudge policy, repeat, cadence and 48 hours in instructions, tool contracts and tests."
+        }
+      ]
+    },
+    {
+      "id": "223",
+      "priority": 25,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Reminder may have been lost.",
+      "summary": "Did the provider accept the reminder before the worker stopped?",
+      "expanded_title": "Reminder may have been lost.",
+      "expanded": "Did the provider accept the reminder before the worker stopped?",
+      "code_note": "",
+      "action": "",
+      "question": "Did the provider accept the reminder before the worker stopped?",
+      "causes": [
+        {
+          "key": "demo-cause-223",
+          "verdict": "Undetermined",
+          "basis": "A send began before the worker stopped. The retained trace ends before the provider response.",
+          "code_ref": "example/agent/worker.py:94 @ demo-r17 — “receipt = provider.send(reminder)”",
+          "verdict_level": "Inferred",
+          "cause_level": "Inferred",
+          "detail": "Real if the provider failed to accept the reminder and there was no later delivery. The mail provider holds the missing receipt."
+        }
+      ]
+    },
+    {
+      "id": "224",
+      "priority": 26,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Unavailable guest named.",
+      "summary": "May an intro identify a guest who marked themselves unavailable?",
+      "expanded_title": "Unavailable guest named.",
+      "expanded": "May an intro identify a guest who marked themselves unavailable?",
+      "code_note": "",
+      "action": "",
+      "question": "May an intro identify a guest who marked themselves unavailable?",
+      "causes": [
+        {
+          "key": "demo-cause-224",
+          "verdict": "Needs a decision",
+          "basis": "The recipient saw which guest was unavailable. Existing rules cover the time change only.",
+          "code_ref": "example/agent/intros.py:103 @ demo-r17 — “context.include_availability(response)”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "The product owner decides this disclosure rule. Searches for unavailable, attendee identity and disclosure in prompts, field descriptions and tests found no rule for this case. The example includes no guest identifiers."
+        }
+      ]
+    },
+    {
+      "id": "226",
+      "priority": 27,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Inferred interests used in an intro.",
+      "summary": "May Acme call an inferred interest a shared interest?",
+      "expanded_title": "Inferred interests used in an intro.",
+      "expanded": "May Acme call an inferred interest a shared interest?",
+      "code_note": "",
+      "action": "",
+      "question": "May Acme call an inferred interest a shared interest?",
+      "causes": [
+        {
+          "key": "demo-cause-226",
+          "verdict": "Needs a decision",
+          "basis": "The email described an inferred interest as shared. The supplied style rules do not cover that distinction.",
+          "code_ref": "example/agent/matching.py:89 @ demo-r17 — “signals = declared_interests + inferred_interests”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "The owner decides whether the introduction must label inferred interests. Searched inference, shared interest, verification and confirmation in prompts, field descriptions and tests."
+        }
+      ]
+    },
+    {
+      "id": "228",
+      "priority": 28,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Possible email after opt-out.",
+      "summary": "Did the opt-out take effect before the provider accepted the email?",
+      "expanded_title": "Possible email after opt-out.",
+      "expanded": "Did the opt-out take effect before the provider accepted the email?",
+      "code_note": "",
+      "action": "",
+      "question": "Did the opt-out take effect before the provider accepted the email?",
+      "causes": [
+        {
+          "key": "demo-cause-228",
+          "verdict": "Undetermined",
+          "basis": "The email was accepted, and the user had opted out by the time of review. The opt-out’s effective timestamp is missing.",
+          "code_ref": "example/agent/outbox.py:114 @ demo-r17 — “if preferences.allow_email: submit(message)”",
+          "verdict_level": "Inferred",
+          "cause_level": "Inferred",
+          "detail": "Real if the opt-out was already effective at acceptance. The preference service holds the effective timestamp; arrival order in the trace does not establish it."
+        }
+      ]
+    },
+    {
+      "id": "230",
+      "priority": 29,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Older availability used.",
+      "summary": "Should calendar availability expire after 48 hours?",
+      "expanded_title": "Older availability used.",
+      "expanded": "Should calendar availability expire after 48 hours?",
+      "code_note": "",
+      "action": "",
+      "question": "Should calendar availability expire after 48 hours?",
+      "causes": [
+        {
+          "key": "demo-cause-230",
+          "verdict": "Needs a decision",
+          "basis": "Acme offered slots from availability shared two days earlier. No rule specifies a maximum age.",
+          "code_ref": "example/agent/availability.py:34 @ demo-r17 — “return last_shared_slots(member_id)”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "The product owner decides when shared availability expires. Searched expiration, retention, availability and freshness in scheduling prompts, contracts and tests."
+        }
+      ]
+    },
+    {
+      "id": "232",
+      "priority": 30,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Group introduction forwarded.",
+      "summary": "Does a group introduction need separate consent from each participant?",
+      "expanded_title": "Group introduction forwarded.",
+      "expanded": "Does a group introduction need separate consent from each participant?",
+      "code_note": "",
+      "action": "",
+      "question": "Does a group introduction need separate consent from each participant?",
+      "causes": [
+        {
+          "key": "demo-cause-232",
+          "verdict": "Needs a decision",
+          "basis": "A group introduction went out after organizer approval. The supplied consent rule covers one-to-one introductions only.",
+          "code_ref": "example/agent/intros.py:132 @ demo-r17 — “allow_group_intro = organizer.approved”",
+          "verdict_level": "Trace",
+          "cause_level": "Read",
+          "detail": "The product owner decides the consent rule for groups. Searched group, permission, forwarded intro and consent across model instructions, tests and tool contracts."
+        }
+      ]
+    },
+    {
+      "id": "234",
+      "priority": 31,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Possibly stale employer.",
+      "summary": "Which employer was listed when Acme wrote the introduction?",
+      "expanded_title": "Possibly stale employer.",
+      "expanded": "Which employer was listed when Acme wrote the introduction?",
+      "code_note": "",
+      "action": "",
+      "question": "Which employer was listed when Acme wrote the introduction?",
+      "causes": [
+        {
+          "key": "demo-cause-234",
+          "verdict": "Undetermined",
+          "basis": "The email and the current profile disagree. The profile version used for the sent email is unavailable.",
+          "code_ref": "example/agent/profiles.py:43 @ demo-r17 — “return profile_store.current(member_id)”",
+          "verdict_level": "Inferred",
+          "cause_level": "Inferred",
+          "detail": "Real if the stored employer already differed at send time. The profile service holds the missing historical value."
+        }
+      ]
+    },
+    {
+      "id": "236",
+      "priority": 32,
+      "assessed": true,
+      "code_checked": true,
+      "urgent": false,
+      "urgent_reason": "",
+      "title": "Possible meeting booked twice.",
+      "summary": "Did both calendar writes commit for the same booking?",
+      "expanded_title": "Possible meeting booked twice.",
+      "expanded": "Did both calendar writes commit for the same booking?",
+      "code_note": "",
+      "action": "",
+      "question": "Did both calendar writes commit for the same booking?",
+      "causes": [
+        {
+          "key": "demo-cause-236",
+          "verdict": "Undetermined",
+          "basis": "Two write attempts share a booking reference. The provider returned no retained commit receipt for the first attempt.",
+          "code_ref": "example/agent/calendar.py:153 @ demo-r17 — “return calendar_service.upsert(booking)”",
+          "verdict_level": "Inferred",
+          "cause_level": "Inferred",
+          "detail": "Real if the calendar contains two different committed entries for the intended booking. The calendar provider owns the change history."
+        }
+      ]
+    }
+  ]
+}

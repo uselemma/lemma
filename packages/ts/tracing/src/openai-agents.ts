@@ -887,6 +887,7 @@ export function openAIAgents(
         ),
       );
       await Promise.all(pending);
+      Lemma.reportPendingDroppedTraceWarnings({ force: true });
     },
     forceFlush: async () => {
       // agents-core resolves a streamed run's `result.completed` before it
@@ -897,6 +898,7 @@ export function openAIAgents(
       // default processor's onTraceEnd is a no-op).
       await new Promise<void>((resolve) => scheduleMacrotask(resolve));
       await Promise.all(pending);
+      Lemma.reportPendingDroppedTraceWarnings({ force: false });
     },
   };
 }

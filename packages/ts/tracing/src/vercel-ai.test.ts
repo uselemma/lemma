@@ -126,6 +126,35 @@ describe("vercelAI", () => {
     });
   });
 
+  it("names each managed trace from the call's functionId before agentName", async () => {
+    const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
+    const integration = vercelAI({
+      agentName: "shared-agent",
+      apiKey: "key",
+      projectId: "10000000-0000-0000-0000-000000000001",
+      fetch: fetchMock as typeof fetch,
+    });
+
+    for (const [callId, functionId] of [
+      ["call-billing", "billing-agent"],
+      ["call-support", "support-agent"],
+      ["call-unnamed", undefined],
+    ] as const) {
+      integration.onStart?.({
+        callId,
+        functionId,
+        model: { provider: "openai", modelId: "gpt-4o" },
+        prompt: "hi",
+      });
+      await integration.onEnd?.({ callId, text: "hello" });
+    }
+    await integration.flush();
+
+    expect(
+      fetchMock.mock.calls.map((call) => jsonBody(call).trace.name),
+    ).toEqual(["billing-agent", "support-agent", "shared-agent"]);
+  });
+
   it("emits usage from language-model end when present", async () => {
     const fetchMock = vi.fn(async () => new Response("{}", { status: 201 }));
     const integration = vercelAI({

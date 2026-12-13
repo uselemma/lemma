@@ -98,6 +98,42 @@ export type NormalizeMessagesOptions = {
   defaultRole?: "system" | "developer" | "user" | "assistant";
 };
 
+/**
+ * What {@link normalizeMessages} dropped or filled in. A count of zero means
+ * the input already said it.
+ *
+ * @internal
+ */
+export type MessageNormalizationReport = {
+  /**
+   * Items that produced no message: null, undefined, nested more than four
+   * wrappers deep, a choice without a message, or a reasoning item without
+   * text.
+   */
+  droppedItems: number;
+  /** Messages given the default role: they had none the SDK recognizes. */
+  defaultedRoles: number;
+  /** Tool calls and tool results given a `call_<n>` ID because they had none. */
+  madeUpToolCallIds: number;
+};
+
+/** Count one change in `report`; without a report, do nothing. */
+function tally(
+  report: MessageNormalizationReport | undefined,
+  key: keyof MessageNormalizationReport,
+): void {
+  if (report) report[key] += 1;
+}
+
+/** The ID a tool call or tool result gets when it has none. */
+function madeUpToolCallId(
+  index: number,
+  report: MessageNormalizationReport | undefined,
+): string {
+  tally(report, "madeUpToolCallIds");
+  return `call_${index}`;
+}
+
 const DATA_URI_RE =
   /^\s*data:([^;,]*)(?:;[^;,=]+=[^;,]*)*(;base64)?,([\s\S]*)$/i;
 const EXTERNAL_URI_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:[^\s]+$/;
@@ -517,6 +553,7 @@ function normalizeToolCallEntry(
   entry: unknown,
   fallbackIndex: number,
   knownToolNames: Map<string, string>,
+  report: MessageNormalizationReport | undefined,
 ): CanonicalToolCall | null {
   const record = asRecord(entry);
   if (!record) return null;
@@ -530,7 +567,7 @@ function normalizeToolCallEntry(
       "tool_call_id",
       "toolCallId",
       "id",
-    ]) ?? `call_${fallbackIndex}`;
+    ]) ?? madeUpToolCallId(fallbackIndex, report);
   const rawArgs =
     fn?.arguments ?? record.arguments ?? record.args ?? record.input;
   const call: CanonicalToolCall = {
@@ -696,9 +733,11 @@ function buildToolResultMessage(
   },
   knownToolNames: Map<string, string>,
   ctx: NormalizeMessagesOptions,
+  report: MessageNormalizationReport | undefined,
 ): ToolResultMessage {
   const toolCallId =
-    normalizeToolCallId(options.toolCallId) ?? `call_${options.fallbackIndex}`;
+    normalizeToolCallId(options.toolCallId) ??
+    madeUpToolCallId(options.fallbackIndex, report);
   const name =
     normalizeSingleLineTrimmed(options.name) ??
     knownToolNames.get(toolCallId) ??
@@ -779,6 +818,62 @@ export function normalizeMessages(
   rawMessages: readonly unknown[],
   options: NormalizeMessagesOptions = {},
 ): CanonicalMessage[] {
+  return normalizeMessageItems(rawMessages, options, undefined);
+}
+
+/**
+ * {@link normalizeMessages}, plus what it dropped or filled in.
+ *
+ * @internal
+ */
+export function normalizeMessagesWithReport(
+  rawMessages: readonly unknown[],
+  options: NormalizeMessagesOptions = {},
+): { messages: CanonicalMessage[]; report: MessageNormalizationReport } {
+  const report: MessageNormalizationReport = {
+    droppedItems: 0,
+    defaultedRoles: 0,
+    madeUpToolCallIds: 0,
+  };
+  return {
+    messages: normalizeMessageItems(rawMessages, options, report),
+    report,
+  };
+}
+
+/**
+ * Normalize one generation message list when it is an array. With
+ * `withReport`, also return what normalizing it dropped or filled in, when
+ * that is anything.
+ *
+ * @internal
+ */
+export function normalizeMessageList(
+  rawMessages: unknown,
+  options: NormalizeMessagesOptions,
+  withReport: boolean,
+):
+  | { messages: CanonicalMessage[]; report?: MessageNormalizationReport }
+  | undefined {
+  if (!Array.isArray(rawMessages)) return undefined;
+  if (!withReport) return { messages: normalizeMessages(rawMessages, options) };
+  const { messages, report } = normalizeMessagesWithReport(
+    rawMessages,
+    options,
+  );
+  const changed =
+    report.droppedItems > 0 ||
+    report.defaultedRoles > 0 ||
+    report.madeUpToolCallIds > 0;
+  return changed ? { messages, report } : { messages };
+}
+
+/** The normalizer itself; `report`, when given, counts what it changed. */
+function normalizeMessageItems(
+  rawMessages: readonly unknown[],
+  options: NormalizeMessagesOptions,
+  report: MessageNormalizationReport | undefined,
+): CanonicalMessage[] {
   const result: CanonicalMessage[] = [];
   const knownToolNames = new Map<string, string>();
   let callCounter = 0;
@@ -812,9 +907,13 @@ export function normalizeMessages(
   const fallbackRole = options?.defaultRole ?? "user";
 
   const processItem = (item: unknown, depth: number): void => {
-    if (depth > 4 || item === undefined || item === null) return;
+    if (depth > 4 || item === undefined || item === null) {
+      tally(report, "droppedItems");
+      return;
+    }
 
     if (typeof item === "string") {
+      tally(report, "defaultedRoles");
       if (fallbackRole === "assistant") {
         emitAssistant({ role: "assistant", content: item }, false);
       } else {
@@ -826,6 +925,7 @@ export function normalizeMessages(
 
     const record = asRecord(item);
     if (!record) {
+      tally(report, "defaultedRoles");
       const text = stringifyTraceJson(item) ?? "";
       if (fallbackRole === "assistant") {
         emitAssistant({ role: "assistant", content: text }, false);
@@ -840,8 +940,8 @@ export function normalizeMessages(
     if (Array.isArray(record.choices) && !record.role && !record.type) {
       for (const choice of record.choices) {
         const choiceRec = asRecord(choice);
-        if (!choiceRec) continue;
-        if (choiceRec.message) processItem(choiceRec.message, depth + 1);
+        if (choiceRec?.message) processItem(choiceRec.message, depth + 1);
+        else tally(report, "droppedItems");
       }
       return;
     }
@@ -872,6 +972,8 @@ export function normalizeMessages(
           { role: "assistant", content: [{ type: "reasoning", text: "[encrypted]" }] },
           true,
         );
+      } else {
+        tally(report, "droppedItems");
       }
       return;
     }
@@ -879,7 +981,12 @@ export function normalizeMessages(
     // OpenAI Responses function_call item
     if (record.type === "function_call") {
       callCounter += 1;
-      const call = normalizeToolCallEntry(record, callCounter, knownToolNames);
+      const call = normalizeToolCallEntry(
+        record,
+        callCounter,
+        knownToolNames,
+        report,
+      );
       if (call) {
         emitAssistant({ role: "assistant", content: "", tool_calls: [call] }, true);
       }
@@ -924,6 +1031,7 @@ export function normalizeMessages(
           },
           knownToolNames,
           options,
+          report,
         ),
       );
       return;
@@ -931,7 +1039,9 @@ export function normalizeMessages(
 
     // Serialized LangChain message: unwrap kwargs
     const kwargs = asRecord(record.kwargs);
-    const role = resolveMessageRole(record, kwargs) ?? fallbackRole;
+    const resolvedRole = resolveMessageRole(record, kwargs);
+    if (resolvedRole === undefined) tally(report, "defaultedRoles");
+    const role = resolvedRole ?? fallbackRole;
     const rawContent =
       "content" in record
         ? record.content
@@ -999,6 +1109,7 @@ export function normalizeMessages(
                 },
                 knownToolNames,
                 options,
+                report,
               ),
             );
           }
@@ -1039,6 +1150,7 @@ export function normalizeMessages(
           },
           knownToolNames,
           options,
+          report,
         ),
       );
       return;
@@ -1068,7 +1180,12 @@ export function normalizeMessages(
               p.type === "function_call")
           ) {
             callCounter += 1;
-            const call = normalizeToolCallEntry(p, callCounter, knownToolNames);
+            const call = normalizeToolCallEntry(
+              p,
+              callCounter,
+              knownToolNames,
+              report,
+            );
             if (call) extractedToolCalls.push(call);
             continue;
           }
@@ -1100,7 +1217,12 @@ export function normalizeMessages(
       if (rawCalls) {
         for (const entry of rawCalls) {
           callCounter += 1;
-          const call = normalizeToolCallEntry(entry, callCounter, knownToolNames);
+          const call = normalizeToolCallEntry(
+            entry,
+            callCounter,
+            knownToolNames,
+            report,
+          );
           if (call) extractedToolCalls.push(call);
         }
       }
@@ -1160,6 +1282,7 @@ export function normalizeMessages(
               },
               knownToolNames,
               options,
+              report,
             ),
           );
         }

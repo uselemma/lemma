@@ -12,7 +12,14 @@ import { describe, expect, it } from "vitest";
 import { parse as parseYaml } from "yaml";
 
 import type { HarnessId } from "../harness.js";
-import { notKept, OLD, place, plan, URL_ } from "../testing/mcp.js";
+import {
+  notKept,
+  OLD,
+  place,
+  plan,
+  TRAILING_SLASH_URL,
+  URL_,
+} from "../testing/mcp.js";
 import { posix, temporaryDirectories } from "../testing/temp.js";
 import { codexToml, mcpServersJson, openclawJson } from "./formats.js";
 import {
@@ -91,6 +98,23 @@ describe("coding agents with a documented config file", () => {
       });
       expect(read(await readFile(path(home), "utf8"))).toEqual(entry);
       if (posix) expect(await mode(path(home))).toBe(0o600);
+    },
+  );
+
+  it.each(cases)(
+    "$harness: replaces the lemma server an earlier release wrote at /mcp/ with one at /mcp",
+    async ({ harness, path, read, entry }) => {
+      const home = await tempDir();
+      await place(await plan(harness, home), undefined, TRAILING_SLASH_URL);
+      const target = await plan(harness, home);
+      expect(target).toMatchObject({ kind: "file", path: path(home) });
+      await expect(place(target)).resolves.toEqual({
+        placed: true,
+        lines: [`MCP: replaced the \`lemma\` server in ${path(home)}.`],
+      });
+      const contents = await readFile(path(home), "utf8");
+      expect(read(contents)).toEqual(entry);
+      expect(contents).not.toContain(TRAILING_SLASH_URL);
     },
   );
 

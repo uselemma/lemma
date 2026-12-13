@@ -234,6 +234,55 @@ func (t *Trace) RecordGeneration(opts SpanOptions) *Span { return t.record(opts,
 // [Trace.StartTool]; see [Trace.RecordSpan] for timing.
 func (t *Trace) RecordTool(opts SpanOptions) *Span { return t.record(opts, SpanTypeTool) }
 
+// ToolResult is the result of a background tool call that an earlier trace
+// recorded with its arguments. It has no input field: the arguments are on
+// that earlier tool span.
+type ToolResult struct {
+	// Name is the tool identifier, the same one the original call used.
+	Name string
+	// ToolCallID is the ID of the original call. Required.
+	ToolCallID string
+	// Output is what the tool returned. Omit it when Error is set.
+	Output any
+	// Error marks the result as a failure.
+	Error error
+	// ID identifies the span. Defaults to a random UUID.
+	ID string
+	// ParentID nests the span under another span of the same trace.
+	ParentID string
+	// Metadata is arbitrary JSON attached to the span.
+	Metadata map[string]any
+}
+
+// RecordToolResult records the result of a background tool call that arrives
+// after the trace that made the call has ended. Record the call itself with
+// [Trace.RecordTool] or [Trace.StartTool] in the trace where the model
+// requested it, with its arguments, and pass the same ToolCallID here.
+//
+// Use it only for such results. A tool that starts and finishes inside one
+// trace is a single tool span with both input and output.
+//
+// A result with a blank ToolCallID, or with neither Output nor Error, is
+// recorded as an ordinary tool span.
+func (t *Trace) RecordToolResult(result ToolResult) *Span {
+	if t == nil {
+		return nil
+	}
+	startedAt, endedAt, measured := recordedTiming(SpanOptions{}, t.client.now())
+	opts := SpanOptions{
+		ID:         result.ID,
+		ParentID:   result.ParentID,
+		Name:       result.Name,
+		ToolName:   result.Name,
+		ToolCallID: result.ToolCallID,
+		Output:     result.Output,
+		Error:      result.Error,
+		Metadata:   result.Metadata,
+		StartedAt:  startedAt,
+	}
+	return t.addSpan(opts, SpanTypeTool, true, func(span *Span) { span.finish(endedAt, measured) })
+}
+
 // RecordRetrieval records a retrieval span whose work already happened.
 func (t *Trace) RecordRetrieval(opts SpanOptions) *Span { return t.record(opts, SpanTypeRetrieval) }
 
@@ -278,6 +327,12 @@ func (t *Trace) record(opts SpanOptions, spanType SpanType) *Span {
 // the trace has ended: the first End fixes the request every send uses, so a
 // later child could never be delivered.
 func (t *Trace) add(opts SpanOptions, spanType SpanType, seal func(*Span)) *Span {
+	return t.addSpan(opts, spanType, false, seal)
+}
+
+// addSpan is add with the deferred-result marker, which only
+// [Trace.RecordToolResult] sets.
+func (t *Trace) addSpan(opts SpanOptions, spanType SpanType, deferredResult bool, seal func(*Span)) *Span {
 	span := &Span{
 		trace:     t,
 		id:        firstNonEmpty(normalizeNonBlank(opts.ID), t.client.newID()),
@@ -287,6 +342,7 @@ func (t *Trace) add(opts SpanOptions, spanType SpanType, seal func(*Span)) *Span
 		startedAt: opts.StartedAt,
 		data:      normalizeOptions(opts),
 	}
+	span.data.deferredResult = deferredResult
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if t.delivery != deliveryUnsent {
@@ -469,39 +525,43 @@ func (t *Trace) sealLocked(output rawJSON, failure string, status Status, endedA
 
 	byID := make(map[string]*Span, len(spans))
 	for _, span := range spans {
-		if _, exists := byID[span.id]; !exists {
-			byID[span.id] = span
+		if span.id != "" {
+			if _, exists := byID[span.id]; !exists {
+				byID[span.id] = span
+			}
 		}
 	}
 
+	// Normalize parent links first: strip dangling, self-referential, and
+	// cyclic parent_id references deterministically and emit a valid
+	// parent-before-child forest before propagating temporal containment.
+	spans = normalizeSpanTree(spans)
+
 	// Enforce parent-child temporal containment: extend ancestor windows when a
 	// descendant starts earlier or ends later, recomputing duration_ms and TTFT.
-	for _, span := range spans {
-		visited := map[string]bool{span.id: true}
-		cur := span
-		for cur.parentID != "" {
-			if visited[cur.parentID] {
-				break
-			}
-			visited[cur.parentID] = true
-			parent := byID[cur.parentID]
-			if parent == nil {
-				break
-			}
-			changed := false
-			if cur.startedAt.Before(parent.startedAt) {
-				parent.startedAt = cur.startedAt
-				changed = true
-			}
-			if cur.endedAt.After(parent.endedAt) {
-				parent.endedAt = cur.endedAt
-				changed = true
-			}
-			if changed {
-				parent.measured = true
-				parent.syncWireTimingLocked()
-			}
-			cur = parent
+	// Because spans is already in parent-before-child order, walking backwards
+	// propagates descendant bounds all the way to each root in a single pass.
+	for i := len(spans) - 1; i >= 0; i-- {
+		span := spans[i]
+		if span.parentID == "" {
+			continue
+		}
+		parent := byID[span.parentID]
+		if parent == nil {
+			continue
+		}
+		changed := false
+		if span.startedAt.Before(parent.startedAt) {
+			parent.startedAt = span.startedAt
+			changed = true
+		}
+		if span.endedAt.After(parent.endedAt) {
+			parent.endedAt = span.endedAt
+			changed = true
+		}
+		if changed {
+			parent.measured = true
+			parent.syncWireTimingLocked()
 		}
 	}
 
@@ -518,31 +578,12 @@ func (t *Trace) sealLocked(output rawJSON, failure string, status Status, endedA
 	}
 
 	// Spans go out in start order with parents guaranteed before children even
-	// when timestamps match. The sort is stable, so sibling spans that started
-	// together keep call order.
-	depths := make(map[*Span]int, len(spans))
-	for _, span := range spans {
-		d := 0
-		visited := map[string]bool{span.id: true}
-		for parentID := span.parentID; parentID != ""; {
-			if visited[parentID] {
-				break
-			}
-			visited[parentID] = true
-			parent := byID[parentID]
-			if parent == nil {
-				break
-			}
-			d++
-			parentID = parent.parentID
-		}
-		depths[span] = d
-	}
+	// when timestamps match. Because spans is already parent-before-child and
+	// temporal containment ensures parent.startedAt <= child.startedAt, a
+	// stable sort by startedAt preserves parent-before-child order as well as
+	// call order for siblings with matching timestamps.
 	sort.SliceStable(spans, func(i, j int) bool {
-		if !spans[i].startedAt.Equal(spans[j].startedAt) {
-			return spans[i].startedAt.Before(spans[j].startedAt)
-		}
-		return depths[spans[i]] < depths[spans[j]]
+		return spans[i].startedAt.Before(spans[j].startedAt)
 	})
 
 	resolvedStatus := t.status

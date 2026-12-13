@@ -36,6 +36,18 @@
       "pattern": "^\\S(?:[^\\r\\n\\t]*\\S)?$",
       "description": "Trimmed non-empty single-line string with no leading or trailing whitespace, newlines, carriage returns, or tabs."
     },
+    "NonBlankStringMax1024": {
+      "type": "string",
+      "allOf": [{ "$ref": "#/$defs/NonBlankString" }],
+      "maxLength": 1024,
+      "description": "Non-blank string of at most 1,024 characters, counted in UTF-16 code units. Ingest refuses a longer value with a 400 that names the field."
+    },
+    "SingleLineTrimmedStringMax1024": {
+      "type": "string",
+      "allOf": [{ "$ref": "#/$defs/SingleLineTrimmedString" }],
+      "maxLength": 1024,
+      "description": "Trimmed single-line string of at most 1,024 characters, counted in UTF-16 code units. Ingest refuses a longer value with a 400 that names the field."
+    },
     "Rfc3339Timestamp": {
       "type": "string",
       "format": "date-time",
@@ -447,18 +459,18 @@
     },
     "TruncationSentinel": {
       "type": "object",
-      "description": "Sentinel object emitted when max_payload_bytes replaces an oversized content field.",
+      "description": "Sentinel object that replaces an oversized content field, emitted by the SDK payload byte cap (max_payload_bytes), the TypeScript SDK per-span budget, or the ingest per-span cap; kind names the source.",
       "additionalProperties": false,
       "required": ["__lemma_truncated__", "kind", "original_bytes"],
       "properties": {
         "__lemma_truncated__": {
           "type": "boolean",
           "const": true,
-          "description": "Marker flag identifying a Lemma payload-cap truncation sentinel."
+          "description": "Marker flag identifying a Lemma truncation sentinel."
         },
         "kind": {
           "$ref": "#/$defs/SingleLineTrimmedString",
-          "description": "Reason the field was truncated (for example payload_cap)."
+          "description": "Reason the field was truncated: payload_cap for the payload byte cap, span_cap for the TypeScript SDK per-span budget, ingest_span_cap for the ingest per-span cap."
         },
         "original_bytes": {
           "type": "integer",
@@ -508,11 +520,11 @@
       "description": "Fields allowed exclusively on spans with type \"generation\".",
       "properties": {
         "model": {
-          "$ref": "#/$defs/NonBlankString",
+          "$ref": "#/$defs/NonBlankStringMax1024",
           "description": "Model identifier sent to the provider (for example gpt-4o)."
         },
         "provider": {
-          "$ref": "#/$defs/SingleLineTrimmedString",
+          "$ref": "#/$defs/SingleLineTrimmedStringMax1024",
           "description": "Single canonical provider identifier (for example openai, anthropic, google, or bedrock). Replaces llm_provider and llm_system."
         },
         "invocation_parameters": {
@@ -572,11 +584,11 @@
       "description": "Fields allowed exclusively on spans with type \"tool\".",
       "properties": {
         "tool_name": {
-          "$ref": "#/$defs/SingleLineTrimmedString",
+          "$ref": "#/$defs/SingleLineTrimmedStringMax1024",
           "description": "Trimmed non-blank tool identifier (defaults to span.name at ingest when omitted)."
         },
         "tool_call_id": {
-          "$ref": "#/$defs/SingleLineTrimmedString",
+          "$ref": "#/$defs/SingleLineTrimmedStringMax1024",
           "description": "Trimmed non-blank call ID linking this executed tool span to assistant tool_calls[].id and replayed `role: \"tool\"` messages. Omit when unavailable."
         },
         "tool_description": {
@@ -590,7 +602,30 @@
         "user_facing_message": {
           "type": "string",
           "description": "Exact text this tool delivered directly to the end user."
+        },
+        "deferred_result": {
+          "type": "boolean",
+          "description": "True when this span is the result of a tool call that an earlier trace recorded, delivered after that trace ended. The span carries the tool_call_id of that call and its output or error, and no input; the arguments stay on the original call's span. Not a second tool call."
         }
+      },
+      "if": {
+        "properties": { "deferred_result": { "const": true } },
+        "required": ["deferred_result"]
+      },
+      "then": {
+        "properties": { "tool_call_id": {} },
+        "required": ["tool_call_id"],
+        "allOf": [
+          { "not": { "properties": { "input": {} }, "required": ["input"] } },
+          {
+            "not": {
+              "properties": { "user_facing_message": {} },
+              "required": ["user_facing_message"]
+            }
+          }
+        ],
+        "if": { "properties": { "error": {} }, "required": ["error"] },
+        "else": { "properties": { "output": {} }, "required": ["output"] }
       }
     },
     "RetrievalSpanFields": {
@@ -611,11 +646,11 @@
       "description": "Fields allowed exclusively on spans with type \"embedding\".",
       "properties": {
         "model": {
-          "$ref": "#/$defs/NonBlankString",
+          "$ref": "#/$defs/NonBlankStringMax1024",
           "description": "Embedding model identifier (for example text-embedding-3-small)."
         },
         "provider": {
-          "$ref": "#/$defs/SingleLineTrimmedString",
+          "$ref": "#/$defs/SingleLineTrimmedStringMax1024",
           "description": "Canonical provider identifier."
         },
         "invocation_parameters": {
@@ -633,11 +668,11 @@
       "description": "Fields allowed exclusively on spans with type \"reranker\".",
       "properties": {
         "model": {
-          "$ref": "#/$defs/NonBlankString",
+          "$ref": "#/$defs/NonBlankStringMax1024",
           "description": "Reranker model identifier (for example rerank-v3.5)."
         },
         "provider": {
-          "$ref": "#/$defs/SingleLineTrimmedString",
+          "$ref": "#/$defs/SingleLineTrimmedStringMax1024",
           "description": "Canonical provider identifier."
         },
         "reranker_input_documents": {
@@ -672,19 +707,19 @@
       "required": ["name"],
       "properties": {
         "id": {
-          "$ref": "#/$defs/NonBlankString",
+          "$ref": "#/$defs/NonBlankStringMax1024",
           "description": "Stable span ID, unique within the payload; generated server-side when omitted."
         },
         "parent_id": {
           "oneOf": [
-            { "$ref": "#/$defs/NonBlankString" },
+            { "$ref": "#/$defs/NonBlankStringMax1024" },
             { "type": "null" }
           ],
           "description": "Parent span ID. Omit or pass null to attach under the synthetic root span {traceId}:root."
         },
         "name": {
           "$ref": "#/$defs/NonBlankString",
-          "description": "Non-empty human-readable operation name."
+          "description": "Non-empty human-readable operation name. Ingest keeps at most the first 1,024 characters of a longer name and appends `…[truncated N chars]`."
         },
         "type": {
           "$ref": "#/$defs/SpanType",
@@ -719,7 +754,7 @@
         "error": {
           "type": "string",
           "minLength": 1,
-          "description": "Failure message when this span failed. Non-empty error forces ERROR at ingest."
+          "description": "Failure message when this span failed. Non-empty error forces ERROR at ingest. Ingest keeps at most the first 131,072 characters of a longer error and appends `…[truncated N chars]`."
         },
         "input_mime_type": {
           "$ref": "#/$defs/SingleLineTrimmedString",
@@ -815,12 +850,12 @@
       "required": ["name"],
       "properties": {
         "id": {
-          "$ref": "#/$defs/NonBlankString",
+          "$ref": "#/$defs/NonBlankStringMax1024",
           "description": "Stable execution ID (UUID preferred), unique per turn; generated server-side if omitted."
         },
         "name": {
           "$ref": "#/$defs/NonBlankString",
-          "description": "Non-empty agent or workflow name used for grouping and filtering."
+          "description": "Non-empty agent or workflow name used for grouping and filtering. Ingest keeps at most the first 1,024 characters of a longer name and appends `…[truncated N chars]`."
         },
         "input": {
           "$ref": "#/$defs/JsonValue",
@@ -837,14 +872,14 @@
         "error": {
           "type": "string",
           "minLength": 1,
-          "description": "Failure message when the root execution failed. Non-empty error forces ERROR at ingest."
+          "description": "Failure message when the root execution failed. Non-empty error forces ERROR at ingest. Ingest keeps at most the first 131,072 characters of a longer error and appends `…[truncated N chars]`."
         },
         "thread_id": {
-          "$ref": "#/$defs/NonBlankString",
+          "$ref": "#/$defs/NonBlankStringMax1024",
           "description": "Canonical conversation ID grouping multi-turn traces (do not send a session_id alias)."
         },
         "user_id": {
-          "$ref": "#/$defs/NonBlankString",
+          "$ref": "#/$defs/NonBlankStringMax1024",
           "description": "End-user identifier for per-user slicing."
         },
         "release": {

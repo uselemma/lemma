@@ -182,7 +182,9 @@ Pass your own `*http.Client` in `Config.HTTPClient` for a proxy or custom transp
 
 ### Long strings and binary data
 
-The client cuts every string longer than 65,536 characters (Unicode code points, as the Python client counts them) and ends it with `…[truncated N chars]`, as the TypeScript and Python clients do. A `[]byte` passed as a value, or inside a `map[string]any` or `[]any`, is sent as `[binary N bytes]`; a `[]byte` field of a struct is still sent as base64. Every value is serialized when you pass it, so later changes to a message slice don't alter a span that already captured it.
+The client cuts every content string longer than 65,536 characters (Unicode code points, as the Python client counts them) and ends it with `…[truncated N chars]`, as the TypeScript and Python clients do. It sends identifier fields such as names, IDs, `model`, and `provider` as given; Lemma refuses an ID, `model`, or `provider` longer than 1,024 characters with a `400` that names the field, and truncates a trace or span name longer than the ingest name cap. [Size caps and serialization](https://docs.uselemma.ai/reference/trace-contract#size-caps-and-serialization) lists every SDK and ingest cap.
+
+A `[]byte` passed as a value, or inside a `map[string]any` or `[]any`, is sent as `[binary N bytes]`; a `[]byte` field of a struct is still sent as base64. Every value is serialized when you pass it, so later changes to a message slice don't alter a span that already captured it.
 
 A value `encoding/json` can't serialize, such as a channel, a reference cycle, or anything that contains `NaN` or an infinity, is sent as the string `[unserializable: <type>]`, and the rest of the trace is kept.
 
@@ -214,6 +216,7 @@ trace.RecordTool(lemma.SpanOptions{
 | `StartSpan`, `StartGeneration`, `StartTool`, `StartRetrieval`, `StartEmbedding`, `StartReranker`, `StartGuardrail` | Live handles, from a context, a trace, or a parent span |
 | `span.End(SpanEnd)` | Record the end time, output or error, messages, usage, finish reason, TTFT, documents, or guardrail flag |
 | `RecordSpan`, `RecordGeneration`, `RecordTool`, `RecordRetrieval`, `RecordEmbedding`, `RecordReranker`, `RecordGuardrail` | Work that already happened, from a trace or a parent span |
+| `RecordToolResult(ToolResult)` | The result of a background tool call that an earlier trace recorded, from a trace or a parent span |
 | `LLMMessage`, `LLMToolCall`, `ContentBlock`, `LLMToolDefinition`, `Document`, `FinishReason`, `SpanType`, `Status` | Canonical v1 trace contract types |
 | `TraceFromContext`, `SpanFromContext`, `ContextWithTrace`, `ContextWithSpan` | Read or set the current trace and span |
 | `Usage`, `Tokens(n)`, `Bool(v)`, `Float64(v)` | Pointer-typed optional fields preserving explicit zeros and booleans |

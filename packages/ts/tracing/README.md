@@ -185,7 +185,7 @@ await lemma.ingest(context, { startedAt });
 
 `ingest()` is not an incremental merge API: omitted root fields do not preserve prior values, and after Lemma processes the trace once, a later re-delivery does not re-run issue extraction (occasional late child spans may still append to the tree for display). Retries of the same complete payload are safe — already-stored span IDs are skipped — so a failed send can be retried as-is. It throws on a non-2xx response and never mutates the trace's status.
 
-Automatic delivery (`trace(options, fn)` and `TraceHandle.end()`) fails open so it cannot fail the caller's application. A request can wait on `TraceHandle.end()` and on `trace(options, fn)` when `fn` doesn't return a stream, so each of their sends times out after 4 seconds and delivery stops after 10 seconds in total, backoff included. A callback trace held open by its returned stream, and a trace a framework integration starts itself, are sent after the run, so each of their sends times out after 10 seconds. A handle you pass to an integration keeps the shorter budget. A network error, timeout, 408, 429, or 5xx is retried twice with backoff; when every attempt fails, or Lemma rejects the trace with another 4xx, the trace is dropped with a `console.warn`. The first drop names the trace ID and the reason: the status, a hint and what ingest said, such as `ingest returned 404 (check LEMMA_PROJECT_ID, and that the API key can access that project): Project not found`, or a network error with its cause; drops in the minute after a warning are counted, the next warning says how many, and `LEMMA_DEBUG=1` logs each one. Framework integrations inherit the retry and drop behavior. `trace(options, fn)` waits for delivery, retries included, before it returns, unless `fn` returns a plain `ReadableStream` or a native async generator: then it returns a wrapper of the same type at once and sends the trace when the stream ends; if your own timeout ends the call while delivery runs, that call's result is lost, though the trace is still delivered. Use `ingest()` when you need a failed send to throw so you can retry: it sends once and does not retry. When Lemma rejects the trace, it throws an `IngestError` with the HTTP `status`, the response `body`, and `retryable` (`true` for 408, 429 and 5xx); a network error or timeout is thrown as it is.
+Automatic delivery (`trace(options, fn)` and `TraceHandle.end()`) fails open so it cannot fail the caller's application. A request can wait on `TraceHandle.end()` and on `trace(options, fn)` when `fn` doesn't return a stream, so each of their sends times out after 4 seconds and delivery stops after 10 seconds in total, backoff included. A callback trace held open by its returned stream, and a trace a framework integration starts itself, are sent after the run, so each of their sends times out after 10 seconds. A handle you pass to an integration keeps the shorter budget. A network error, timeout, 408, 429, or 5xx is retried twice with backoff; when every attempt fails, or Lemma rejects the trace with another 4xx, the trace is dropped with a `console.warn`. The first drop names the trace ID and the reason: the status, a hint and what ingest said, such as `ingest returned 404 (check LEMMA_PROJECT_ID, and that the API key can access that project): Project not found`, or a network error with its cause; drops in the minute after a warning are counted, and the next warning, a flush after that minute, or the process exiting says how many; `LEMMA_DEBUG=1` logs each one. Framework integrations inherit the retry and drop behavior. `trace(options, fn)` waits for delivery, retries included, before it returns, unless `fn` returns a plain `ReadableStream` or a native async generator: then it returns a wrapper of the same type at once and sends the trace when the stream ends; if your own timeout ends the call while delivery runs, that call's result is lost, though the trace is still delivered. Use `ingest()` when you need a failed send to throw so you can retry: it sends once and does not retry. When Lemma rejects the trace, it throws an `IngestError` with the HTTP `status`, the response `body`, and `retryable` (`true` for 408, 429 and 5xx); a network error or timeout is thrown as it is.
 
 ## Serverless and edge runtimes
 
@@ -197,7 +197,43 @@ after(() => lemma.flush()); // Next.js, `after` from "next/server"
 await lemma.flush(); // AWS Lambda, last thing before returning
 ```
 
+`lemma.droppedTraceCount()` returns how many traces the client's automatic delivery has dropped since you created it; read it after `await lemma.flush()` to check delivery in code. It counts that one client, while the dropped-trace warnings and their "more traces dropped" counts cover every client in the process, so the two numbers can differ. It doesn't count `ingest()` failures, which throw, or traces `beforeSend` drops. An integration you create without a `lemma` option builds its own client, which you can't read, so pass `lemma` to count its drops.
+
 See [Send traces from serverless and edge runtimes](https://docs.uselemma.ai/tracing/instrumentation/serverless-and-edge).
+
+## Long-running servers
+
+A server can lose traces when it stops. Node.js ends the process at once on `SIGTERM` or `SIGINT` unless your app listens for the signal. `process.exit()` also stops it without waiting for a send in flight. The SDK never sends a trace handle that hasn't ended when the process stops.
+
+When the process gets a stop signal, stop taking work, then await `lemma.shutdown()` before you exit. It ends every trace handle still open and sends each as a partial trace, then waits up to 5 seconds for every send to finish. It never rejects, and the client keeps working afterwards.
+
+A partial trace's open spans close without an error, and its metadata gets `lemma.cancelled: true`, so Lemma doesn't judge it as an agent failure. `shutdown()` sends a handle you called `fail()` on as failed instead.
+
+Here `server` is your `http.Server`. Closing it first lets requests in flight end their traces:
+
+```typescript
+async function stop() {
+  await new Promise((resolve) => server.close(resolve));
+  await lemma.shutdown();
+  process.exit(0);
+}
+process.once("SIGTERM", stop);
+process.once("SIGINT", stop);
+```
+
+Listening for a signal replaces Node's default exit, so your handler has to exit. Before any other `process.exit()`, await `lemma.flush()`: `exit` listeners can't wait for a send.
+
+The SDK doesn't listen for signals or crashes itself. To send open traces when the process crashes, listen for `uncaughtException`. That listener replaces Node's default print and exit, so log the error and exit yourself:
+
+```typescript
+process.on("uncaughtException", async (error) => {
+  console.error(error);
+  await lemma.shutdown();
+  process.exit(1);
+});
+```
+
+`lemma.shutdown()` doesn't end a callback trace whose callback is still running, or reach an integration that built its own client. Call each framework integration's `shutdown()` first, so it ends its own runs, then `lemma.shutdown()`.
 
 ## Cross-process turns
 
@@ -342,7 +378,7 @@ await generateText({
 });
 ```
 
-Use `telemetry.functionId` / `experimental_telemetry.functionId` for the agent name, or set it on the integration with `vercelAI({ agentName: "support-agent" })`.
+Use `telemetry.functionId` / `experimental_telemetry.functionId` for the agent name. `vercelAI({ agentName: "support-agent" })` names the traces of calls that don't set `functionId`. A call's own `functionId` wins, as its `threadId` and `userId` do.
 
 Prompts, tool inputs, outputs, model output text, and error messages are always recorded.
 
@@ -486,7 +522,7 @@ lemma.recordTool({
 await trace.end();
 ```
 
-Detached handle calls require `traceId`. If a detached observation has a parent, pass `parentSpanId`; calls that cannot attach safely warn and no-op.
+Each detached call needs the `traceId` of a trace this client started and hasn't ended. Otherwise, the call warns and records nothing. To nest a detached observation under a span, pass that span's ID as `parentSpanId` or `parentId`. When you pass both, `parentSpanId` wins.
 
 ## Passing Trace Context
 
@@ -525,6 +561,23 @@ const lemma = new Lemma({
 });
 ```
 
+## Trace and Span Size Limits
+
+Lemma truncates the largest content fields of any span over 5 MiB as ingest stores it, and rejects the whole trace with `413` only when the span still doesn't fit. Ingest refuses an ID, `tool_name`, `tool_call_id`, `model`, or `provider` longer than 1,024 characters with a `400` that names the field, rather than a `413`. Ingest stores a generation's messages twice when the span has no `input` or `output`, and a tool's or the root's `input` and `output` twice. A long message history can push one span past that limit even when the whole request is under 5 MiB.
+
+Before sending, the client measures each span as sent and trims any span over 2 MiB. The root counts without its child spans, and tool definitions, invocation parameters, prompt template variables, and tool parameters count twice. Other spans are sent unchanged, and debug mode logs each span the client trims. Trimming replaces the span's largest content fields until it fits:
+
+- String fields, such as message text, keep their first 256 characters and end with `…[truncated N chars]`
+- JSON values, such as `input` or a metadata entry, become a `__lemma_truncated__` marker with `kind: "span_cap"`
+
+Each string value longer than 65,536 characters also keeps its start and ends with `…[truncated N chars]`.
+
+`maxPayloadBytes` is an optional byte budget for the whole payload, trimmed the same way with `kind: "payload_cap"`. It measures the payload as sent, not each span as ingest stores it, so on its own it can't keep a span under ingest's 5 MiB limit; the per-span trim runs after it either way.
+
+```typescript
+const lemma = new Lemma({ maxPayloadBytes: 1_000_000 });
+```
+
 ## Debug Mode
 
 Debug mode logs trace starts, span starts, span completions, send attempts, and
@@ -544,10 +597,11 @@ right URL.
 
 Use native SDK props for OpenInference-style fields:
 
-- LLM: `llmModelName`, `llmProvider`, `llmSystem`,
-  `llmInvocationParameters`, `llmInputMessages`, `llmOutputMessages`,
-  `llmTools`, `usage` (token counts when the provider supplies them — omit
-  when unknown; never invent zeros), and prompt template fields.
+- LLM: `model`, `provider`, `llmInvocationParameters`, `llmInputMessages`,
+  `llmOutputMessages`, `llmTools`, `usage` (token counts when the provider
+  supplies them — omit when unknown; never invent zeros), and prompt template
+  fields. `llmModelName`, `llmProvider`, and `llmSystem` are deprecated
+  aliases of `model` and `provider`, ignored when the same call sets those.
 - provenance: every child span includes `lemma.sdk.language` and
   `lemma.sdk.integration` (`manual` by default; framework integrations override)
 - metadata: each `metadata` key becomes an attribute on its span. `lemma`

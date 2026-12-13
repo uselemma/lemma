@@ -14,6 +14,7 @@ import {
   loadFixtures,
   loadSchema,
   loadStructuralPayloadKeys,
+  METHOD_SET_WIRE_FIELDS,
   NATIVE_PROPS_MANIFEST,
   pickInlineSections,
   renderContractDocSections,
@@ -234,6 +235,47 @@ describe("Canonical SDK Trace Contract (v1)", () => {
       );
     });
 
+    it("rejects an identifier field over 1,024 characters and accepts exactly 1,024", () => {
+      const long = "x".repeat(1025);
+      const exact = "x".repeat(1024);
+      const spanWith = (span) =>
+        minimalPayload({
+          trace: { name: "a", spans: [{ id: "parent", name: "p" }, { name: "s", ...span }] },
+        });
+      const cases = [
+        ["trace.id", (value) => minimalPayload({ trace: { name: "a", id: value } }), /id/],
+        ["trace.thread_id", (value) => minimalPayload({ trace: { name: "a", thread_id: value } }), /thread_id/],
+        ["trace.user_id", (value) => minimalPayload({ trace: { name: "a", user_id: value } }), /user_id/],
+        ["span.id", (value) => spanWith({ id: value }), /id/],
+        ["span.parent_id", (value) => spanWith({ parent_id: value }), /parent_id/],
+        ["tool_name", (value) => spanWith({ type: "tool", tool_name: value }), /tool_name/],
+        ["tool_call_id", (value) => spanWith({ type: "tool", tool_call_id: value }), /tool_call_id/],
+        ["generation model", (value) => spanWith({ type: "generation", model: value }), /model/],
+        ["generation provider", (value) => spanWith({ type: "generation", provider: value }), /provider/],
+        ["embedding model", (value) => spanWith({ type: "embedding", model: value }), /model/],
+        ["embedding provider", (value) => spanWith({ type: "embedding", provider: value }), /provider/],
+        ["reranker model", (value) => spanWith({ type: "reranker", model: value }), /model/],
+        ["reranker provider", (value) => spanWith({ type: "reranker", provider: value }), /provider/],
+      ];
+      for (const [label, build, pattern] of cases) {
+        const { valid, errors } = validator.validate(build(long));
+        assert.equal(valid, false, `${label} over 1,024 characters should be rejected`);
+        assert.ok(
+          errors.some((error) => /1024/.test(error)),
+          `${label} over 1,024 characters: expected the cap in an error, got:\n${errors.join("\n")}`,
+        );
+        assert.ok(
+          errors.some((error) => pattern.test(error)),
+          `${label} over 1,024 characters: expected the field named, got:\n${errors.join("\n")}`,
+        );
+        assert.deepEqual(
+          validator.validate(build(exact)).errors.filter((error) => /1024/.test(error)),
+          [],
+          `${label} at exactly 1,024 characters`,
+        );
+      }
+    });
+
     it("rejects invalid span.type values outside the closed 7-kind enum", () => {
       for (const badType of ["agent", "llm", "chain", "workflow", "unknown"]) {
         assertInvalid(
@@ -299,6 +341,63 @@ describe("Canonical SDK Trace Contract (v1)", () => {
         }),
         /unevaluated.*guardrail_triggered/,
         "guardrail_triggered on tool span",
+      );
+    });
+
+    it("requires tool_call_id and an output or error, and neither input nor user_facing_message, on a deferred tool result", () => {
+      const deferred = (fields) =>
+        minimalPayload({
+          trace: {
+            name: "agent",
+            spans: [{ name: "t", type: "tool", deferred_result: true, ...fields }],
+          },
+        });
+      const valid = (payload) => validator.validate(payload).errors;
+      assert.deepEqual(valid(deferred({ tool_call_id: "call_1", output: "done" })), []);
+      assert.deepEqual(
+        valid(deferred({ tool_call_id: "call_1", error: "timed out", status: "ERROR" })),
+        [],
+      );
+      assertInvalid(
+        deferred({ output: "done" }),
+        /tool_call_id/,
+        "deferred result without tool_call_id",
+      );
+      assertInvalid(
+        deferred({ tool_call_id: "call_1" }),
+        /output/,
+        "deferred result without output or error",
+      );
+      assertInvalid(
+        deferred({ tool_call_id: "call_1", output: "done", input: { q: "x" } }),
+        /must NOT be valid|not/,
+        "deferred result with input",
+      );
+      assertInvalid(
+        deferred({ tool_call_id: "call_1", output: "done", user_facing_message: "hi" }),
+        /must NOT be valid|not/,
+        "deferred result with user_facing_message",
+      );
+      assert.deepEqual(
+        valid(
+          minimalPayload({
+            trace: {
+              name: "agent",
+              spans: [{ name: "t", type: "tool", deferred_result: false }],
+            },
+          }),
+        ),
+        [],
+      );
+      assertInvalid(
+        minimalPayload({
+          trace: {
+            name: "agent",
+            spans: [{ name: "g", type: "generation", deferred_result: true }],
+          },
+        }),
+        /unevaluated.*deferred_result/,
+        "deferred_result on generation span",
       );
     });
 
@@ -652,13 +751,16 @@ describe("Canonical SDK Trace Contract (v1)", () => {
       assert.deepEqual(goKeys, tsKeys);
     });
 
-    it("covers every kind-specific wire field in NATIVE_PROPS_MANIFEST", () => {
+    it("covers every kind-specific wire field in NATIVE_PROPS_MANIFEST or METHOD_SET_WIRE_FIELDS", () => {
       for (const group of NATIVE_PROPS_MANIFEST) {
         if (group.schemaDef === "Span") continue;
         const schemaKeys = Object.keys(
           schema.$defs[group.schemaDef].properties,
         ).sort();
-        const manifestKeys = group.rows.map((row) => row.wire).sort();
+        const manifestKeys = [
+          ...group.rows.map((row) => row.wire),
+          ...(METHOD_SET_WIRE_FIELDS[group.schemaDef] ?? []),
+        ].sort();
         assert.deepEqual(
           manifestKeys,
           schemaKeys,

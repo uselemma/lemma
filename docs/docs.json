@@ -154,7 +154,8 @@
               "reference/monitor-contract",
               "reference/setup-command",
               "reference/analytics-telemetry",
-              "reference/analytics-query"
+              "reference/analytics-query",
+              "reference/triage-output"
             ]
           }
         ]
@@ -167,6 +168,7 @@
             "group": "Guides",
             "pages": [
               "guides/turning-issues-into-fixes",
+              "guides/checking-issues-against-your-code",
               "guides/building-high-quality-traces",
               "guides/instrumenting-multi-turn-agents",
               "guides/examples",
@@ -207,6 +209,10 @@
     ]
   },
   "redirects": [
+    {
+      "source": "/reference/brief-output",
+      "destination": "/reference/triage-output"
+    },
     {
       "source": "/guides/raindrop-to-lemma",
       "destination": "/guides/migrations/raindrop"

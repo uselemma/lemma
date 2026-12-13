@@ -9,6 +9,72 @@ meta:
   audience: "People reading the Lemma docs"
 ---
 
+<Update label="December 9, 2026" tags={["Improvements", "[Tracing]", "[Connections]", "[Guides]", "[Reference]"]} rss={{ title: "Slack issue digest page, and length caps on identifier fields" }}>
+
+  ## Tracing
+
+  - **Identifier fields:** [Understand delivery](/tracing/instrumentation/go#understand-delivery) says Lemma refuses a Go ID, `model`, or `provider` longer than 1,024 characters with a `400` that names the field.
+
+  ## Connections
+
+  - **Issue digest:** [Slack](/connections/slack) now describes the daily and weekly issue digest: when Lemma posts it, what it contains, the weekly Agent health section, and when Lemma skips it. The page no longer describes a Slack message for each issue.
+  - **Other connection pages:** [Connections overview](/connections/overview), [Webhooks](/connections/webhooks), and [Linear](/connections/linear) say “issue digest” where they said issue alerts or Issue Briefs.
+
+  ## Guides
+
+  - **Starting from the digest:** [Checking issues against your code](/guides/checking-issues-against-your-code) and [Turning issues into fixes](/guides/turning-issues-into-fixes) name the daily or weekly issue digest as a place to start.
+
+  ## Reference
+
+  - **Identifier field cap:** [Size caps and serialization](/reference/trace-contract#size-caps-and-serialization) gives the 1,024-character cap on trace `id`, `thread_id`, and `user_id`, and on span `id`, `parent_id`, `tool_name`, `tool_call_id`, `model`, and `provider`. Ingest refuses a longer value with a `400` that names the field, instead of rejecting the trace with a `413`.
+  - **Identity key cap:** The same section gives the 1,024-character cap on identity keys such as `user.id` in `metadata` and `attributes`.
+  - **Status codes:** The `400` line lists an identifier field over its cap.
+  - **Triage sheet:** [Triage sheet](/reference/triage-output) gives the limits of `lemma-triage` 0.2.1.
+
+</Update>
+
+<Update label="December 8, 2026" tags={["New releases", "[Guides]", "[Reference]"]} rss={{ title: "The lemma-triage skill replaces lemma-brief" }}>
+
+  ## Guides
+
+  - **Checking issues against your code:** [Checking issues against your code](/guides/checking-issues-against-your-code) now shows how to install and run the `lemma-triage` skill, which replaces `lemma-brief`. It checks every open issue in your project against your code and sorts each one into confirmed, not real, or unsure.
+  - **Reading one issue:** [Read the evidence for one issue](/guides/checking-issues-against-your-code#read-the-evidence-for-one-issue) walks through an example issue: its verdict, evidence levels, code check, and what would overturn it.
+
+  ## Reference
+
+  - **Triage sheet:** [Triage sheet](/reference/triage-output) replaces Brief output. It specifies what puts an issue in each group, the views you can type, what each action writes to Lemma, and the limits of version 0.2.0.
+
+</Update>
+
+<Update label="December 7, 2026" tags={["Improvements", "Bug fixes", "[Tracing]", "[Reference]"]} rss={{ title: "Name and error length caps in the trace contract" }}>
+
+  ## Tracing
+
+  - **Go payload size:** [Understand delivery](/tracing/instrumentation/go#understand-delivery) says the Go client sends identifier fields such as names, IDs, `model`, and `provider` uncapped, and that Lemma cuts a trace or span name longer than 1,024 characters.
+
+  ## Reference
+
+  - **Name and error caps:** [Size caps and serialization](/reference/trace-contract#size-caps-and-serialization) gives the 1,024-character cap on trace and span `name` and the 131,072-character cap on trace and span `error`. Ingest keeps the start of a longer value, appends `…[truncated N chars]`, and stores the trace.
+  - **Oversized spans:** The same section says ingest truncates the largest content fields of a span over 5&nbsp;MiB until it fits, and stores the trace.
+  - **Go string cap:** The same section says the Go SDK’s 65,536-character cap doesn’t apply to identifier fields such as names, IDs, `model`, or `provider`.
+  - **Payload byte cap fields:** [Payload shaping hooks and sentinels](/reference/trace-contract#payload-shaping-hooks-and-sentinels) lists every field the payload byte cap truncates, including `tools[].description` and `tools[].parameters`. Only the Python and Go SDKs truncate `error`, `tool_description`, and `user_facing_message`.
+  - **Ingest truncation sentinel:** [Payload shaping hooks and sentinels](/reference/trace-contract#payload-shaping-hooks-and-sentinels) lists the `ingest_span_cap` sentinel `kind`, which marks a JSON value ingest truncated to fit a span under its 5&nbsp;MiB cap.
+  - **Setup command:** [Where the lemma server goes for each coding agent](/reference/setup-command#where-the-lemma-server-goes-for-each-coding-agent) gives `https://api.uselemma.ai/mcp` as the URL setup writes for the `lemma` server. A `lemma` server at `/mcp/` keeps working, and running setup again replaces it unless it sends an API key.
+
+</Update>
+
+<Update label="December 6, 2026" tags={["New releases", "[Guides]", "[Reference]"]} rss={{ title: "Check Lemma issues against your code from your coding agent" }}>
+
+  ## Guides
+
+  - **Checking issues against your code:** [Checking issues against your code](/guides/checking-issues-against-your-code) shows how to install the `lemma-brief` skill and run it in your repository to learn which issues are real.
+
+  ## Reference
+
+  - **Brief output:** [Brief output](/reference/brief-output) specifies each tag, verdict, and choice in a finding, what each choice writes to Lemma, and the limits of version 0.1.0.
+
+</Update>
+
 <Update label="December 2, 2026" tags={["Improvements", "Bug fixes", "[Connections]", "[Tracing]", "[Integrations]", "[Reference]", "[Guides]", "[Platform]"]} rss={{ title: "Slack alerts, reserved metadata keys, and cancelled runs in analytics" }}>
 
   ## Connections

@@ -59,7 +59,7 @@ If every model or tool call shows up as its own trace, the child work ran withou
 
 ## Span
 
-A **span** is one unit of work inside a trace: retrieval, ranking, parsing, a database query, or any app operation. Spans nest, so a parent span can contain child spans, forming the execution tree. See [Spans](/tracing/instrumentation/spans).
+A **span** is one unit of work inside a trace that isn’t a model call or a tool call. Retrieval, embedding, reranking, and guardrail checks each have a typed span. Parsing, a database query, or any other app operation is a generic span. Spans nest, so a parent span can contain child spans, forming the execution tree. See [Spans](/tracing/instrumentation/spans).
 
 ## Generation
 

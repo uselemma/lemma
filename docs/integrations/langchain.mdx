@@ -58,7 +58,7 @@ LangChain passes callbacks through `AsyncLocalStorage` to nested calls that don�
 
 Elsewhere, pass the enclosing runnable’s `config` to nested calls. See [Cloudflare Workers and edge runtimes](/integrations/langgraph#cloudflare-workers-and-edge-runtimes).
 
-`flush()` returns once Lemma has sent every trace whose root run already ended. A trace whose root run is still running stays open, so when concurrent requests share one handler, one request’s flush doesn’t cut short another’s trace. `shutdown()` also sends the traces still open: call it before the process exits.
+`flush()` returns once Lemma has sent every trace whose root run already ended. A trace whose root run is still running stays open, so when concurrent requests share one handler, one request’s flush doesn’t cut short another’s trace. `shutdown()` also sends the traces still open: call it before the process exits, and before `lemma.shutdown()` so the handler ends its own runs first. See [Stop a long-running server](/tracing/instrumentation/traces#stop-a-long-running-server).
 
 On a serverless or edge runtime that stops once the response is sent, such as Cloudflare Workers, Next.js, or AWS Lambda, call `flush()` where [Flush a framework integration](/tracing/instrumentation/serverless-and-edge#flush-a-framework-integration) shows.
 

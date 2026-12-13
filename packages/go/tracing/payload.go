@@ -143,6 +143,7 @@ type wireSpan struct {
 	ToolDescription   string  `json:"tool_description,omitempty"`
 	ToolParameters    rawJSON `json:"tool_parameters,omitempty"`
 	UserFacingMessage string  `json:"user_facing_message,omitempty"`
+	DeferredResult    bool    `json:"deferred_result,omitempty"`
 
 	// Retrieval fields (gated by Type == SpanTypeRetrieval in wire()).
 	RetrievalDocuments rawJSON `json:"retrieval_documents,omitempty"`
@@ -186,6 +187,7 @@ type spanData struct {
 	toolDescription   string
 	toolParameters    rawJSON
 	userFacingMessage string
+	deferredResult    bool
 
 	retrievalDocuments      rawJSON
 	rerankerInputDocuments  rawJSON
@@ -422,6 +424,12 @@ func (d *spanData) wire(s *Span, endedAt time.Time, measured bool) *wireSpan {
 		wire.ToolDescription = d.toolDescription
 		wire.ToolParameters = d.toolParameters
 		wire.UserFacingMessage = d.userFacingMessage
+		// The contract accepts the marker only with a call id, an output or
+		// error, and no input or user-facing message. A result that lacks one
+		// goes out as an ordinary tool span, so ingest keeps the trace.
+		wire.DeferredResult = d.deferredResult && wire.ToolCallID != "" &&
+			(wire.Output != nil || wire.Error != "") &&
+			wire.Input == nil && wire.UserFacingMessage == ""
 	case SpanTypeRetrieval:
 		wire.RetrievalDocuments = d.retrievalDocuments
 	case SpanTypeEmbedding:

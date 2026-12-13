@@ -25,9 +25,24 @@ import {
   STRICT_DELIVERY,
   withIngestTimeout,
 } from "./delivery";
-import { reportDroppedTrace } from "./dropped-traces";
+import {
+  reportDroppedTrace,
+  reportPendingDroppedTraces,
+} from "./dropped-traces";
 import { readEnv } from "./env";
 import { describeError, failureMessage } from "./error-message";
+import {
+  type DetachedCallOptions,
+  type DetachedFields,
+  type DetachedKind,
+  detachedCallOptions,
+} from "./detached";
+import {
+  debugGenerationMessages,
+  type GenerationMessageReports,
+  generationMessageReports,
+  spanTreeDebugger,
+} from "./span-debug";
 import { normalizeSpanTree } from "./span-tree";
 import {
   type CanonicalDocument,
@@ -38,7 +53,7 @@ import {
   type MessageContent,
   normalizeDocuments,
   normalizeFinishReason,
-  normalizeMessages,
+  normalizeMessageList,
   normalizeToolDefinitions,
   type ToolDefinition,
 } from "./messages";
@@ -47,6 +62,8 @@ import {
   applyPayloadCap,
   applySpanContentDedup,
   type DeduplicationSentinel,
+  payloadBody,
+  serializeWithSpanCap,
   STRUCTURAL_PAYLOAD_KEYS,
   type TruncationSentinel,
 } from "./payload";
@@ -56,6 +73,7 @@ import {
   normalizeTags,
 } from "./release";
 import { stringifyTraceJson } from "./serialize";
+import { shutdownTraces } from "./shutdown";
 import { holdTraceForStream } from "./stream-result";
 import {
   normalizeSingleLineTrimmed,
@@ -117,6 +135,14 @@ export type JsonValue =
 
 export const TRACE_CONTRACT_SCHEMA_VERSION = 1 as const;
 
+/**
+ * Trace metadata key set to `true` on a run that was stopped before it ended:
+ * by its caller, or by `Lemma.shutdown()`. A stopped run keeps its status
+ * unset so it doesn't count as an agent failure. Namespaced so an
+ * application's own `cancelled` metadata is never read as the marker.
+ */
+export const CANCELLED_METADATA_KEY = "lemma.cancelled";
+
 export type BeforeSend = (payload: SdkTracePayload) => SdkTracePayload | null;
 
 export type LemmaClientOptions = {
@@ -147,7 +173,12 @@ export type LemmaClientOptions = {
   gzip?: boolean;
   /** Hook to inspect, redact, or drop (by returning `null`) each trace payload before send. */
   beforeSend?: BeforeSend;
-  /** Optional byte budget for each serialized trace payload; oversized content fields are replaced with truncation sentinels. */
+  /**
+   * Optional byte budget for each serialized trace payload; oversized content
+   * fields are replaced with truncation sentinels. It measures the payload as
+   * sent, not each span as ingest stores it; the client trims any span over
+   * its per-span budget whether or not this is set.
+   */
   maxPayloadBytes?: number;
   /** Replace child span inputs byte-identical to their parent's input with deduplication sentinels. */
   deduplicateSpanInputs?: boolean;
@@ -248,8 +279,17 @@ export type SpanOptions = {
   promptTemplateVariables?: unknown;
   promptTemplateVersion?: string;
   // Backward-compatible generation aliases (mapped to canonical v1 wire fields)
+  /** @deprecated Use `model`. Ignored when the same call also sets `model`. */
   llmModelName?: string;
+  /**
+   * @deprecated Use `provider`. Ignored when the same call also sets
+   * `provider`.
+   */
   llmProvider?: string;
+  /**
+   * @deprecated Use `provider`. Ignored when the same call also sets
+   * `provider` or `llmProvider`.
+   */
   llmSystem?: string;
   llmInvocationParameters?: unknown;
   llmTools?: unknown;
@@ -292,20 +332,44 @@ export type ToolOptions = Omit<SpanOptions, "type" | "model"> & {
   /** Exact text this tool delivered to the end user. */
   userFacingMessage?: string;
 };
+/**
+ * The result of a background tool call that an earlier trace recorded with
+ * its arguments. It has no `input`: the arguments are on that earlier span.
+ */
+export type ToolResultOptions = {
+  /** Tool identifier, the same one the original call used. */
+  name: string;
+  /** ID of the original call. Required. */
+  toolCallId: string;
+  /** What the tool returned. Omit it when `error` is set. */
+  output?: unknown;
+  /** Marks the result as a failure. */
+  error?: unknown;
+  id?: string;
+  parentId?: string | null;
+  metadata?: Record<string, unknown>;
+};
 export type RetrievalOptions = Omit<SpanOptions, "type" | "toolName" | "toolCallId">;
 export type EmbeddingOptions = Omit<SpanOptions, "type" | "toolName" | "toolCallId">;
 export type RerankerOptions = Omit<SpanOptions, "type" | "toolName" | "toolCallId">;
 export type GuardrailOptions = Omit<SpanOptions, "type" | "toolName" | "toolCallId">;
 
-export type DetachedSpanOptions = Partial<SpanOptions> & { traceId?: string };
-export type DetachedGenerationOptions = Partial<GenerationOptions> & {
-  traceId?: string;
+/** Where a span recorded through the client by trace ID goes. */
+type DetachedTarget = {
+  /**
+   * ID of a trace this client started and hasn't ended. The key is required
+   * because a call without it records nothing; an `undefined` or unknown ID
+   * warns and skips the call.
+   */
+  traceId: string | undefined;
+  /** Parent span ID. When unset, `parentId` is the parent. */
   parentSpanId?: string | null;
 };
-export type DetachedToolOptions = Partial<ToolOptions> & {
-  traceId?: string;
-  parentSpanId?: string | null;
-};
+
+export type DetachedSpanOptions = Partial<SpanOptions> & DetachedTarget;
+export type DetachedGenerationOptions = Partial<GenerationOptions> &
+  DetachedTarget;
+export type DetachedToolOptions = Partial<ToolOptions> & DetachedTarget;
 
 export type SdkTraceSpanPayload = {
   id?: string;
@@ -342,6 +406,7 @@ export type SdkTraceSpanPayload = {
   tool_description?: string;
   tool_parameters?: Record<string, unknown>;
   user_facing_message?: string;
+  deferred_result?: boolean;
   // Retrieval
   retrieval_documents?: CanonicalDocument[];
   // Reranker
@@ -607,10 +672,40 @@ function isRedundantGenerationOutput(
   return false;
 }
 
+/**
+ * The contract's conditions for `deferred_result` on a tool span: a call id,
+ * an output or error, and neither input nor user-facing message. A span that
+ * misses one is sent as an ordinary tool span, so ingest keeps the trace.
+ */
+function meetsDeferredResultContract(span: SdkTraceSpanPayload): boolean {
+  return (
+    span.tool_call_id !== undefined &&
+    (span.output !== undefined || span.error !== undefined) &&
+    span.input === undefined &&
+    span.user_facing_message === undefined
+  );
+}
+
 function normalizeSpan(
   options: SpanOptions,
   fallbackType: SpanType,
 ): SdkTraceSpanPayload {
+  return normalizeSpanForRecord(options, fallbackType, false).span;
+}
+
+/**
+ * Build a span's wire payload. With `reportMessages`, also return what
+ * normalizing a generation's message lists dropped or filled in, from the
+ * same pass.
+ */
+function normalizeSpanForRecord(
+  options: SpanOptions,
+  fallbackType: SpanType,
+  reportMessages: boolean,
+): {
+  span: SdkTraceSpanPayload;
+  messageReports?: GenerationMessageReports;
+} {
   const type: SpanType = options.type ?? fallbackType;
   const startedAt =
     options.startedAt === undefined ? new Date() : options.startedAt;
@@ -680,6 +775,7 @@ function normalizeSpan(
   );
   const usage = toWireTokenUsage(resolveUsage(options));
 
+  let messageReports: GenerationMessageReports | undefined;
   if (type === "generation") {
     const model = firstNonBlank(options.model, options.llmModelName);
     if (model !== undefined) span.model = model;
@@ -695,21 +791,30 @@ function normalizeSpan(
     const tools = normalizeToolDefinitions(options.tools ?? options.llmTools);
     if (tools !== undefined) span.tools = tools;
 
-    const llmInputMessages = Array.isArray(options.llmInputMessages)
-      ? normalizeMessages(options.llmInputMessages)
-      : undefined;
+    const inputMessages = normalizeMessageList(
+      options.llmInputMessages,
+      {},
+      reportMessages,
+    );
+    const llmInputMessages = inputMessages?.messages;
     if (llmInputMessages !== undefined) {
       span.llm_input_messages = llmInputMessages;
     }
 
-    const llmOutputMessages = Array.isArray(options.llmOutputMessages)
-      ? normalizeMessages(options.llmOutputMessages, {
-          defaultRole: "assistant",
-        })
-      : undefined;
+    const outputMessages = normalizeMessageList(
+      options.llmOutputMessages,
+      { defaultRole: "assistant" },
+      reportMessages,
+    );
+    const llmOutputMessages = outputMessages?.messages;
     if (llmOutputMessages !== undefined) {
       span.llm_output_messages = llmOutputMessages;
     }
+
+    messageReports = generationMessageReports(
+      inputMessages?.report,
+      outputMessages?.report,
+    );
 
     if (usage !== undefined) span.usage = usage;
     if (finishReason !== undefined) span.finish_reason = finishReason;
@@ -809,7 +914,7 @@ function normalizeSpan(
     }
   }
 
-  return span;
+  return { span, messageReports };
 }
 
 /** Replace all own enumerable properties of `target` with `source`. */
@@ -821,13 +926,6 @@ function replaceSpanPayload(
     delete (target as Record<string, unknown>)[key];
   }
   Object.assign(target, source);
-}
-
-/** JSON for a built payload, which is a plain object and always serializes. */
-function payloadBody(payload: SdkTracePayload): string {
-  const body = stringifyTraceJson(payload);
-  if (body === undefined) throw new Error("trace payload is empty");
-  return body;
 }
 
 async function gzipString(body: string): Promise<Uint8Array> {
@@ -892,58 +990,88 @@ export class SpanHandle {
   end(options: Omit<SpanOptions, "id" | "name" | "type" | "startedAt"> = {}) {
     if (this.ended) return;
     this.ended = true;
-    const next = normalizeSpan(
-      {
-        ...this.options,
-        ...options,
-        id: this.id,
-        startedAt: this.options.startedAt,
-        endedAt: options.endedAt ?? new Date(),
-        // Prefer a resolved response model passed to end() over start-time model,
-        // without letting undefined/blank erase start-time model or letting
-        // deprecated llmModelName override an explicit model.
-        model: firstNonBlank(
-          options.model,
-          this.options.model,
-          options.llmModelName,
-          this.options.llmModelName,
-        ),
-        // Prefer end-time provider when non-blank, otherwise keep start-time provider.
-        provider: firstTrimmed(
-          options.provider,
-          options.llmProvider,
-          options.llmSystem,
-          this.options.provider,
-          this.options.llmProvider,
-          this.options.llmSystem,
-        ),
-        // Keep a start-time toolCallId when end() omits or blanks it; fill in
-        // at end when unset (e.g. OpenAI Agents recovering call_id on span end).
-        toolCallId:
-          normalizeToolCallId(this.options.toolCallId) ??
-          normalizeToolCallId(options.toolCallId),
-      },
+    const merged: SpanOptions = {
+      ...this.options,
+      ...options,
+      id: this.id,
+      startedAt: this.options.startedAt,
+      endedAt: options.endedAt ?? new Date(),
+      // Prefer a resolved response model passed to end() over start-time model,
+      // without letting undefined/blank erase start-time model or letting
+      // deprecated llmModelName override an explicit model.
+      model: firstNonBlank(
+        options.model,
+        this.options.model,
+        options.llmModelName,
+        this.options.llmModelName,
+      ),
+      // Prefer end-time provider when non-blank, otherwise keep start-time provider.
+      provider: firstTrimmed(
+        options.provider,
+        options.llmProvider,
+        options.llmSystem,
+        this.options.provider,
+        this.options.llmProvider,
+        this.options.llmSystem,
+      ),
+      // Keep a start-time toolCallId when end() omits or blanks it; fill in
+      // at end when unset (e.g. OpenAI Agents recovering call_id on span end).
+      toolCallId:
+        normalizeToolCallId(this.options.toolCallId) ??
+        normalizeToolCallId(options.toolCallId),
+    };
+    const { span, messageReports } = normalizeSpanForRecord(
+      merged,
       this.options.type ?? "span",
+      isDebugModeEnabled(),
     );
-    replaceSpanPayload(this.payload, next);
+    replaceSpanPayload(this.payload, span);
     this.trace.spanEnded(this.payload);
+    if (messageReports) {
+      debugGenerationMessages(this.trace.id, this.payload, messageReports);
+    }
     this.trace.changed();
   }
 
   /**
-   * Close this span as failed if it is still open. A no-op once ended, so a
-   * completed span is never rewritten. The end is never before the start.
+   * Close this span as failed if it is still open.
    *
    * @internal
    */
   failUnfinished(error: string, endedAt: Date) {
+    this.endUnfinished(endedAt, error);
+  }
+
+  /**
+   * Close this span without an error if it is still open, for a trace sent
+   * before its run ended: the stop says nothing about how the call would
+   * have ended.
+   *
+   * @internal
+   */
+  closeUnfinished(endedAt: Date) {
+    this.endUnfinished(endedAt);
+  }
+
+  /**
+   * End this span if it is still open, as failed when `error` is given. A
+   * no-op once ended, so a completed span is never rewritten. The end is
+   * never before the start.
+   *
+   * @internal
+   */
+  private endUnfinished(endedAt: Date, error?: string) {
     if (this.ended) return;
     const startedMs = timestampMs(this.payload.started_at);
     const closedAt =
       startedMs != null && startedMs > endedAt.getTime()
         ? new Date(startedMs)
         : endedAt;
-    this.end({ status: "ERROR", error, endedAt: closedAt });
+    this.end(
+      error === undefined
+        ? { endedAt: closedAt }
+        : { status: "ERROR", error, endedAt: closedAt },
+    );
   }
 
   /**
@@ -1109,6 +1237,14 @@ export class SpanHandle {
     });
   }
 
+  /** Records a deferred tool result under this span. See {@link TraceContext.recordToolResult}. */
+  recordToolResult(options: ToolResultOptions) {
+    this.trace.recordToolResult({
+      ...options,
+      parentId: options.parentId ?? this.id,
+    });
+  }
+
   recordRetrieval(options: string | RetrievalOptions) {
     const retrievalOptions =
       typeof options === "string" ? { name: options } : options;
@@ -1173,6 +1309,9 @@ export class NoopSpanHandle {
   /** @internal */
   failUnfinished(_error: string, _endedAt: Date) {}
 
+  /** @internal */
+  closeUnfinished(_endedAt: Date) {}
+
   ensureEndedAt(_endedAt: Date | string) {}
 
   startSpan(): NoopSpanHandle {
@@ -1211,6 +1350,8 @@ export class NoopSpanHandle {
 
   recordTool() {}
 
+  recordToolResult() {}
+
   recordRetrieval() {}
 
   recordEmbedding() {}
@@ -1237,15 +1378,20 @@ export class TraceContext {
   private traceStatus: "OK" | "ERROR" | undefined;
   /** Set by {@link markPayloadFinal}; cleared by the first change after it. */
   private sent = false;
+  /**
+   * A shallow copy of the caller's options: the setters write here, and a
+   * caller may pass one options object to many traces, which must not share
+   * the generated id or each other's input.
+   */
+  private readonly options: TraceOptions;
   readonly id: string;
 
   constructor(
-    private readonly options: TraceOptions,
+    options: TraceOptions,
     private onChange?: () => void,
   ) {
-    this.options.name ??= "trace";
-    this.options.id ??= crypto.randomUUID();
-    this.id = this.options.id;
+    this.id = options.id ?? crypto.randomUUID();
+    this.options = { ...options, name: options.name ?? "trace", id: this.id };
     this.rootOutput =
       options.output === undefined ? undefined : { value: options.output };
     this.traceError = failureMessage(options.error) ?? undefined;
@@ -1298,6 +1444,25 @@ export class TraceContext {
 
   fail(error: unknown) {
     this.traceError = failureMessage(error) ?? undefined;
+    this.changed();
+  }
+
+  /**
+   * Close the spans still open and, unless the trace failed, mark it
+   * cancelled, so a run stopped before it ended is sent without counting as
+   * an agent failure.
+   *
+   * @internal
+   */
+  interrupt(endedAt: Date) {
+    for (const handle of this.spanHandles.values()) {
+      handle.closeUnfinished(endedAt);
+    }
+    if (this.traceError !== undefined || this.traceStatus === "ERROR") return;
+    this.options.metadata = {
+      ...asPlainObject(this.options.metadata),
+      [CANCELLED_METADATA_KEY]: true,
+    };
     this.changed();
   }
 
@@ -1364,11 +1529,36 @@ export class TraceContext {
   }
 
   addSpan(options: SpanOptions, event = "span started"): SdkTraceSpanPayload {
-    const span = normalizeSpan(options, "span");
+    return this.pushSpan(normalizeSpan(options, "span"), event);
+  }
+
+  /**
+   * Store a normalized span. Pass `messageReports` only for a span's final
+   * payload: an open span's messages are normalized again when it ends.
+   */
+  private pushSpan(
+    span: SdkTraceSpanPayload,
+    event: string,
+    messageReports?: GenerationMessageReports,
+  ): SdkTraceSpanPayload {
     this.spans.push(span);
     this.debugSpan(event, span);
+    if (messageReports) debugGenerationMessages(this.id, span, messageReports);
     this.changed();
     return span;
+  }
+
+  /** Normalize and store a span whose payload is final. */
+  private recordClosedSpan(
+    options: SpanOptions,
+    fallbackType: SpanType,
+  ): SdkTraceSpanPayload {
+    const { span, messageReports } = normalizeSpanForRecord(
+      options,
+      fallbackType,
+      isDebugModeEnabled(),
+    );
+    return this.pushSpan(span, "span recorded", messageReports);
   }
 
   spanEnded(span: SdkTraceSpanPayload) {
@@ -1382,7 +1572,7 @@ export class TraceContext {
       return this.startSpan({ name: options });
     }
     const spanId = options.id ?? crypto.randomUUID();
-    const span = this.addSpan({ ...options, id: spanId }, "span recorded");
+    const span = this.recordClosedSpan({ ...options, id: spanId }, "span");
     return new SpanHandle(
       this,
       {
@@ -1399,70 +1589,80 @@ export class TraceContext {
   recordGeneration(options: string | GenerationOptions) {
     const generationOptions =
       typeof options === "string" ? { name: options } : options;
-    const span = normalizeSpan(
+    this.recordClosedSpan(
       { ...generationOptions, type: "generation" },
       "generation",
     );
-    this.spans.push(span);
-    this.debugSpan("span recorded", span);
-    this.changed();
   }
 
   recordTool(options: string | ToolOptions) {
     const toolOptions =
       typeof options === "string" ? { name: options } : options;
-    const span = normalizeSpan({ ...toolOptions, type: "tool" }, "tool");
-    this.spans.push(span);
-    this.debugSpan("span recorded", span);
-    this.changed();
+    this.recordClosedSpan({ ...toolOptions, type: "tool" }, "tool");
+  }
+
+  /**
+   * Records the result of a background tool call that arrives after the trace
+   * that made the call has ended. Record the call itself with `recordTool()`
+   * or `startTool()` in the trace where the model requested it, with its
+   * arguments, and pass the same `toolCallId` here.
+   *
+   * Use it only for such results. A tool that starts and finishes inside one
+   * trace is a single tool span with both input and output.
+   *
+   * A result with a blank `toolCallId`, or with neither `output` nor `error`,
+   * is recorded as an ordinary tool span.
+   */
+  recordToolResult(options: ToolResultOptions) {
+    const span = normalizeSpan(
+      {
+        id: options.id,
+        parentId: options.parentId,
+        name: options.name,
+        toolName: options.name,
+        toolCallId: options.toolCallId,
+        output: options.output,
+        error: options.error,
+        metadata: options.metadata,
+        type: "tool",
+      },
+      "tool",
+    );
+    if (meetsDeferredResultContract(span)) span.deferred_result = true;
+    this.pushSpan(span, "span recorded");
   }
 
   recordRetrieval(options: string | RetrievalOptions) {
     const retrievalOptions =
       typeof options === "string" ? { name: options } : options;
-    const span = normalizeSpan(
+    this.recordClosedSpan(
       { ...retrievalOptions, type: "retrieval" },
       "retrieval",
     );
-    this.spans.push(span);
-    this.debugSpan("span recorded", span);
-    this.changed();
   }
 
   recordEmbedding(options: string | EmbeddingOptions) {
     const embeddingOptions =
       typeof options === "string" ? { name: options } : options;
-    const span = normalizeSpan(
+    this.recordClosedSpan(
       { ...embeddingOptions, type: "embedding" },
       "embedding",
     );
-    this.spans.push(span);
-    this.debugSpan("span recorded", span);
-    this.changed();
   }
 
   recordReranker(options: string | RerankerOptions) {
     const rerankerOptions =
       typeof options === "string" ? { name: options } : options;
-    const span = normalizeSpan(
-      { ...rerankerOptions, type: "reranker" },
-      "reranker",
-    );
-    this.spans.push(span);
-    this.debugSpan("span recorded", span);
-    this.changed();
+    this.recordClosedSpan({ ...rerankerOptions, type: "reranker" }, "reranker");
   }
 
   recordGuardrail(options: string | GuardrailOptions) {
     const guardrailOptions =
       typeof options === "string" ? { name: options } : options;
-    const span = normalizeSpan(
+    this.recordClosedSpan(
       { ...guardrailOptions, type: "guardrail" },
       "guardrail",
     );
-    this.spans.push(span);
-    this.debugSpan("span recorded", span);
-    this.changed();
   }
 
   startSpan(name: string): SpanHandle;
@@ -1567,7 +1767,7 @@ export class TraceContext {
       name: nonBlankString(this.options.name) ?? "trace",
       started_at: startedAt.toISOString(),
       ended_at: endedAt.toISOString(),
-      spans: normalizeSpanTree(this.spans),
+      spans: normalizeSpanTree(this.spans, spanTreeDebugger(this.id)),
     };
 
     const id = nonBlankString(this.options.id);
@@ -1693,6 +1893,7 @@ export class Lemma {
   /** Sends in flight, and callback traces held open by a returned stream. */
   private readonly pending = new Set<Promise<unknown>>();
   private configLogged = false;
+  private droppedTraces = 0;
 
   constructor(options: LemmaClientOptions = {}) {
     this.apiKey = required(
@@ -1901,10 +2102,68 @@ export class Lemma {
    * Wait until every trace this client has started sending is delivered or
    * dropped, including each callback trace whose returned stream is still
    * being read. Never rejects. A trace handle that hasn't been ended yet is
-   * not waited for.
+   * not waited for. Once the dropped-trace warning window has passed, also
+   * warn with the drops counted since the last warning, so they don't wait
+   * for the next drop.
    */
   async flush(): Promise<void> {
     await Promise.allSettled(Array.from(this.pending));
+    Lemma.reportPendingDroppedTraceWarnings({ force: false });
+  }
+
+  /**
+   * How many traces this client's automatic delivery has dropped since it
+   * was created, after every attempt failed or before sending: traces from
+   * `trace()`, trace handles, and integrations that send with this client.
+   * `ingest()` failures, which it throws, and traces `beforeSend` drops are
+   * not counted. It never resets; read it after `await flush()` to include
+   * every trace the flush waited for. Dropped-trace warnings and the counts
+   * they log cover every client in the process.
+   */
+  droppedTraceCount(): number {
+    return this.droppedTraces;
+  }
+
+  /**
+   * Count a trace this client's automatic delivery dropped, and warn.
+   *
+   * @internal
+   */
+  recordDroppedTrace(traceId: string, cause: string): void {
+    this.droppedTraces += 1;
+    reportDroppedTrace(traceId, cause);
+  }
+
+  /**
+   * Stop a long-running process's tracing: end every trace handle still open,
+   * then wait up to `SHUTDOWN_TIMEOUT_MS` until every trace this client has
+   * started sending is delivered or dropped. Never rejects.
+   *
+   * Each open handle is sent at once as a partial trace: its open spans close
+   * without an error and its metadata gets `lemma.cancelled: true`, unless
+   * `fail()` was called on it, which sends it as failed. That includes the
+   * handles of framework integrations given this client. A callback trace
+   * whose callback is still running isn't ended. It then logs the count of
+   * dropped traces still pending at once, without waiting out the warning
+   * window. The client keeps working afterwards, and calling this again is
+   * safe.
+   */
+  async shutdown(): Promise<void> {
+    await shutdownTraces(this.traces.values(), () => this.flush());
+    Lemma.reportPendingDroppedTraceWarnings({ force: true });
+  }
+
+  /**
+   * Warn with the drops counted since the last warning, for a flush or a
+   * shutdown once its sends have settled. Without `force` it waits out the
+   * warning window. Static, because the window and its count are
+   * process-wide: an integration whose runs send through a caller's trace
+   * handle, or that hasn't sent yet, has no client of its own.
+   *
+   * @internal
+   */
+  static reportPendingDroppedTraceWarnings(options: { force: boolean }): void {
+    reportPendingDroppedTraces(options);
   }
 
   private track<T>(promise: Promise<T>): Promise<T> {
@@ -1958,137 +2217,49 @@ export class Lemma {
   }
 
   recordSpan(options: DetachedSpanOptions): SpanHandle | NoopSpanHandle {
-    const context = this.detachedTraceFor(options.traceId, "span");
-    if (!context) return new NoopSpanHandle();
-    const {
-      traceId: _traceId,
-      parentSpanId,
-      parentId,
-      ...spanOptions
-    } = options;
-    if (parentId && !parentSpanId) {
-      warnNoop(
-        "span has a parent, but parentSpanId was not provided; skipping span",
-      );
-      return new NoopSpanHandle();
-    }
-    return context.recordSpan({
-      name: "span",
-      ...spanOptions,
-      parentId: parentSpanId ?? null,
-    });
+    return (
+      this.withDetachedTrace(options, "span", (trace, call) =>
+        trace.recordSpan(call),
+      ) ?? new NoopSpanHandle()
+    );
   }
 
   recordGeneration(options: DetachedGenerationOptions) {
-    const context = this.detachedTraceFor(options.traceId, "generation");
-    if (!context) return;
-    const {
-      traceId: _traceId,
-      parentSpanId,
-      parentId,
-      ...generationOptions
-    } = options;
-    if (parentId && !parentSpanId) {
-      warnNoop(
-        "generation has a parent, but parentSpanId was not provided; skipping generation",
-      );
-      return;
-    }
-    context.recordGeneration({
-      name: "generation",
-      ...generationOptions,
-      parentId: parentSpanId ?? null,
-    });
+    this.withDetachedTrace(options, "generation", (trace, call) =>
+      trace.recordGeneration(call),
+    );
   }
 
   recordTool(options: DetachedToolOptions) {
-    const context = this.detachedTraceFor(options.traceId, "tool");
-    if (!context) return;
-    const {
-      traceId: _traceId,
-      parentSpanId,
-      parentId,
-      ...toolOptions
-    } = options;
-    if (parentId && !parentSpanId) {
-      warnNoop(
-        "tool has a parent, but parentSpanId was not provided; skipping tool",
-      );
-      return;
-    }
-    context.recordTool({
-      name: "tool",
-      ...toolOptions,
-      parentId: parentSpanId ?? null,
-    });
+    this.withDetachedTrace(options, "tool", (trace, call) =>
+      trace.recordTool(call),
+    );
   }
 
   startSpan(options: DetachedSpanOptions): SpanHandle | NoopSpanHandle {
-    const context = this.detachedTraceFor(options.traceId, "span");
-    if (!context) return new NoopSpanHandle();
-    const {
-      traceId: _traceId,
-      parentSpanId,
-      parentId,
-      ...spanOptions
-    } = options;
-    if (parentId && !parentSpanId) {
-      warnNoop(
-        "span has a parent, but parentSpanId was not provided; skipping span",
-      );
-      return new NoopSpanHandle();
-    }
-    return context.startSpan({
-      name: "span",
-      ...spanOptions,
-      parentId: parentSpanId ?? null,
-    });
+    return (
+      this.withDetachedTrace(options, "span", (trace, call) =>
+        trace.startSpan(call),
+      ) ?? new NoopSpanHandle()
+    );
   }
 
   startGeneration(
     options: DetachedGenerationOptions,
   ): SpanHandle | NoopSpanHandle {
-    const context = this.detachedTraceFor(options.traceId, "generation");
-    if (!context) return new NoopSpanHandle();
-    const {
-      traceId: _traceId,
-      parentSpanId,
-      parentId,
-      ...generationOptions
-    } = options;
-    if (parentId && !parentSpanId) {
-      warnNoop(
-        "generation has a parent, but parentSpanId was not provided; skipping generation",
-      );
-      return new NoopSpanHandle();
-    }
-    return context.startGeneration({
-      name: "generation",
-      ...generationOptions,
-      parentId: parentSpanId ?? null,
-    });
+    return (
+      this.withDetachedTrace(options, "generation", (trace, call) =>
+        trace.startGeneration(call),
+      ) ?? new NoopSpanHandle()
+    );
   }
 
   startTool(options: DetachedToolOptions): SpanHandle | NoopSpanHandle {
-    const context = this.detachedTraceFor(options.traceId, "tool");
-    if (!context) return new NoopSpanHandle();
-    const {
-      traceId: _traceId,
-      parentSpanId,
-      parentId,
-      ...toolOptions
-    } = options;
-    if (parentId && !parentSpanId) {
-      warnNoop(
-        "tool has a parent, but parentSpanId was not provided; skipping tool",
-      );
-      return new NoopSpanHandle();
-    }
-    return context.startTool({
-      name: "tool",
-      ...toolOptions,
-      parentId: parentSpanId ?? null,
-    });
+    return (
+      this.withDetachedTrace(options, "tool", (trace, call) =>
+        trace.startTool(call),
+      ) ?? new NoopSpanHandle()
+    );
   }
 
   /** @deprecated Use startSpan() or recordSpan(). */
@@ -2104,6 +2275,22 @@ export class Lemma {
   /** @deprecated Use recordTool() or startTool(). */
   tool(options: DetachedToolOptions) {
     this.recordTool(options);
+  }
+
+  /**
+   * Run `record` on the trace a detached call names, with the call's options
+   * as that trace's own method takes them; undefined when no such trace is
+   * open.
+   */
+  private withDetachedTrace<O extends DetachedFields, R>(
+    options: O,
+    kind: DetachedKind,
+    record: (trace: TraceContext, options: DetachedCallOptions<O>) => R,
+  ): R | undefined {
+    const trace = this.detachedTraceFor(options.traceId, kind);
+    return trace
+      ? record(trace, detachedCallOptions(options, kind))
+      : undefined;
   }
 
   private detachedTraceFor(
@@ -2164,7 +2351,7 @@ export class Lemma {
     const sending = this.sendTrace(context, startedAt, endedAt, budget);
     context.markPayloadFinal();
     const failure = await sending;
-    if (failure) reportDroppedTrace(context.id, failure.cause);
+    if (failure) this.recordDroppedTrace(context.id, failure.cause);
   }
 
   /** {@link Lemma.buildAndSend}, tracked so `flush()` waits for it. */
@@ -2207,8 +2394,9 @@ export class Lemma {
   }
 
   /**
-   * Build, shape (`deduplicateSpanInputs`, `beforeSend`, `maxPayloadBytes`),
-   * and serialize once so retries send identical bytes.
+   * Build, shape (`deduplicateSpanInputs`, `beforeSend`, `maxPayloadBytes`,
+   * then the per-span cap), and serialize once so retries send identical
+   * bytes.
    */
   private async buildIngestBody(
     context: TraceContext,
@@ -2253,7 +2441,8 @@ export class Lemma {
       if (this.maxPayloadBytes !== undefined) {
         payload = applyPayloadCap(payload, this.maxPayloadBytes);
       }
-      const body = payloadBody(payload);
+      let body: string;
+      ({ payload, body } = serializeWithSpanCap(payload));
       const wireBody = this.gzip ? await gzipString(body) : body;
       lemmaDebug("client", "sending trace", {
         traceId: payload.trace.id,

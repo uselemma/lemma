@@ -1,9 +1,12 @@
 /**
  * Shape an ingest payload before delivery: `beforeSend`, optional child-input
- * deduplication (`deduplicateSpanInputs`), and optional payload byte capping
- * (`maxPayloadBytes`). Matches Python SDK parity and `trace-contract.v1.schema.json`.
+ * deduplication (`deduplicateSpanInputs`), optional payload byte capping
+ * (`maxPayloadBytes`), and the per-span cap that keeps each span under
+ * ingest's span limit. Matches Python SDK parity and
+ * `trace-contract.v1.schema.json`.
  */
-import { stringifyTraceJson } from "./serialize";
+import { lemmaDebug } from "./debug-mode";
+import { stringifyTraceJson, traceJsonData } from "./serialize";
 
 export const STRUCTURAL_PAYLOAD_KEYS: ReadonlySet<string> = new Set([
   "schema_version",
@@ -193,6 +196,8 @@ type ContentTarget = {
   bytes: number;
   /** String-only fields (like canonical message content) truncate in place as strings. */
   stringOnly: boolean;
+  /** Inside a field that {@link spanMeasuredBytes} counts twice. */
+  doubled?: boolean;
 };
 
 function collectRecordTargets(
@@ -350,6 +355,7 @@ function collectRecordTargets(
           value: toolRec.description,
           bytes: encodedByteLength(toolRec.description),
           stringOnly: true,
+          doubled: true,
         });
       }
       if (
@@ -363,18 +369,23 @@ function collectRecordTargets(
           value: toolRec.parameters,
           bytes: encodedByteLength(toolRec.parameters),
           stringOnly: false,
+          doubled: true,
         });
       }
     }
   }
 
-  // Invocation parameters entries
-  if (
-    record.invocation_parameters &&
-    typeof record.invocation_parameters === "object" &&
-    !Array.isArray(record.invocation_parameters)
-  ) {
-    const params = record.invocation_parameters as Record<string, unknown>;
+  // Invocation parameters, prompt template variables, and tool parameter entries
+  for (const mapKey of [
+    "invocation_parameters",
+    "prompt_template_variables",
+    "tool_parameters",
+  ] as const) {
+    const nested = record[mapKey];
+    if (!nested || typeof nested !== "object" || Array.isArray(nested)) {
+      continue;
+    }
+    const params = nested as Record<string, unknown>;
     for (const [paramKey, paramValue] of Object.entries(params)) {
       if (STRUCTURAL_PAYLOAD_KEYS.has(paramKey)) continue;
       if (paramValue === undefined || paramValue === null) continue;
@@ -384,6 +395,7 @@ function collectRecordTargets(
         value: paramValue,
         bytes: encodedByteLength(paramValue),
         stringOnly: false,
+        doubled: true,
       });
     }
   }
@@ -428,20 +440,215 @@ export function applyPayloadCap<T extends Record<string, unknown>>(
     }
   }
 
-  targets.sort((a, b) => b.bytes - a.bytes);
+  truncateLargest(targets, current, maxBytes, "payload_cap", false);
+  return payload;
+}
 
-  for (const target of targets) {
-    if (current <= maxBytes) break;
+/**
+ * Replace targets, largest first, until the running estimate `current` is at
+ * or below `maxBytes`. Each target it considers is removed from `targets`, so
+ * a later call goes on with the rest. With `countDoubled`, a target inside a
+ * field that {@link spanMeasuredBytes} counts twice weighs twice its bytes,
+ * both for its rank and for what replacing it saves.
+ */
+function truncateLargest(
+  targets: ContentTarget[],
+  current: number,
+  maxBytes: number,
+  kind: string,
+  countDoubled: boolean,
+): void {
+  const weight = (target: ContentTarget) =>
+    countDoubled && target.doubled ? 2 : 1;
+  targets.sort((a, b) => b.bytes * weight(b) - a.bytes * weight(a));
+
+  let considered = 0;
+  while (considered < targets.length && current > maxBytes) {
+    const target = targets[considered]!;
+    considered += 1;
     const replacement = target.stringOnly
       ? truncatedStringValue(target.value as string)
-      : truncationMarker(target.value);
+      : truncationMarker(target.value, kind);
     const replacementBytes = encodedByteLength(replacement);
     if (target.bytes <= replacementBytes) continue;
     target.container[target.key] = replacement;
-    current += replacementBytes - target.bytes;
+    current -= (target.bytes - replacementBytes) * weight(target);
+  }
+  targets.splice(0, considered);
+}
+
+/**
+ * Largest {@link spanMeasuredBytes} of one span before {@link applySpanCap}
+ * trims it; the root counts its own fields, not `spans`. Ingest rejects the
+ * whole trace when one span, as it stores it, is over 5 MiB. It stores a
+ * generation's messages twice (as `input.value` and as flattened
+ * `llm.*_messages.*` attributes), and a tool's or the root's input and output
+ * twice (also under legacy aliases), so a 2 MiB span stores as about 4 MiB and
+ * leaves room for the attributes ingest adds.
+ */
+export const SPAN_MAX_BYTES = 2 * 1024 * 1024;
+
+/**
+ * Fields ingest stores as JSON text inside a JSON string, which escapes every
+ * quote and backslash again; it also stores each tool definition a second
+ * time on its own.
+ */
+const DOUBLE_COUNTED_SPAN_KEYS = [
+  "tools",
+  "invocation_parameters",
+  "prompt_template_variables",
+  "tool_parameters",
+] as const;
+
+/**
+ * A span's size against {@link SPAN_MAX_BYTES}: its UTF-8 bytes as sent, plus
+ * the bytes of each {@link DOUBLE_COUNTED_SPAN_KEYS} field once more.
+ */
+export function spanMeasuredBytes(span: Record<string, unknown>): number {
+  let bytes = encodedByteLength(span);
+  for (const key of DOUBLE_COUNTED_SPAN_KEYS) {
+    if (span[key] !== undefined) bytes += encodedByteLength(span[key]);
+  }
+  return bytes;
+}
+
+/** One span {@link applySpanCap} trimmed. */
+export type CappedSpan = {
+  /** The span's `id`; the trace `id` for the root. */
+  id: unknown;
+  name: unknown;
+  root: boolean;
+  /** {@link spanMeasuredBytes} before trimming. */
+  bytes: number;
+  /**
+   * {@link spanMeasuredBytes} after trimming; still over the budget when no
+   * content field was left to shrink.
+   */
+  cappedBytes: number;
+};
+
+function jsonCopy(value: Record<string, unknown>): Record<string, unknown> {
+  return (traceJsonData(value) ?? {}) as Record<string, unknown>;
+}
+
+/**
+ * Trim `span`, whose {@link spanMeasuredBytes} was `bytes`, until it measures
+ * at or below `maxSpanBytes` or no content field is left to shrink, and
+ * return its final measured size. Each pass re-measures, because a value
+ * serialized again can differ from the measurement the estimate started from.
+ */
+function capSpan(
+  span: Record<string, unknown>,
+  bytes: number,
+  maxSpanBytes: number,
+): number {
+  const targets: ContentTarget[] = [];
+  collectRecordTargets(span, targets);
+  let cappedBytes = bytes;
+  while (cappedBytes > maxSpanBytes && targets.length > 0) {
+    truncateLargest(targets, cappedBytes, maxSpanBytes, "span_cap", true);
+    cappedBytes = spanMeasuredBytes(span);
+  }
+  return cappedBytes;
+}
+
+/**
+ * A trimmed copy of `record` and its report when its
+ * {@link spanMeasuredBytes} is over `maxSpanBytes`; `undefined` otherwise.
+ */
+function capSpanIfOversized(
+  record: Record<string, unknown>,
+  maxSpanBytes: number,
+  root: boolean,
+): { span: Record<string, unknown>; report: CappedSpan } | undefined {
+  const bytes = spanMeasuredBytes(record);
+  if (bytes <= maxSpanBytes) return undefined;
+  const span = jsonCopy(record);
+  const cappedBytes = capSpan(span, bytes, maxSpanBytes);
+  return {
+    span,
+    report: { id: span.id, name: span.name, root, bytes, cappedBytes },
+  };
+}
+
+/**
+ * Trim each span whose {@link spanMeasuredBytes} is over `maxSpanBytes`,
+ * replacing its largest content fields as {@link applyPayloadCap} does until
+ * it fits. An oversized span is swapped for a trimmed copy of its trace JSON
+ * data, so nothing in `payload`, the live trace, or caller-owned values is
+ * mutated, and no user `toJSON` or getter runs outside the serializer.
+ * Returns `payload` itself when no span is over the budget.
+ */
+export function applySpanCap<T extends Record<string, unknown>>(
+  payload: T,
+  maxSpanBytes = SPAN_MAX_BYTES,
+): { payload: T; capped: CappedSpan[] } {
+  const capped: CappedSpan[] = [];
+  const trace = payload.trace;
+  if (!trace || typeof trace !== "object" || Array.isArray(trace)) {
+    return { payload, capped };
+  }
+  const { spans, ...rootFields } = trace as Record<string, unknown>;
+
+  const root = capSpanIfOversized(rootFields, maxSpanBytes, true);
+  if (root) capped.push(root.report);
+
+  let nextSpans: unknown[] | undefined;
+  if (Array.isArray(spans)) {
+    for (let index = 0; index < spans.length; index += 1) {
+      const span: unknown = spans[index];
+      if (!span || typeof span !== "object" || Array.isArray(span)) continue;
+      const result = capSpanIfOversized(
+        span as Record<string, unknown>,
+        maxSpanBytes,
+        false,
+      );
+      if (!result) continue;
+      nextSpans ??= [...spans];
+      nextSpans[index] = result.span;
+      capped.push(result.report);
+    }
   }
 
-  return payload;
+  if (capped.length === 0) return { payload, capped };
+  const nextTrace = { ...(root?.span ?? trace), spans: nextSpans ?? spans };
+  return { payload: { ...payload, trace: nextTrace } as T, capped };
+}
+
+/**
+ * JSON for a built payload, which is a plain object and always serializes.
+ * @internal
+ */
+export function payloadBody(payload: Record<string, unknown>): string {
+  const body = stringifyTraceJson(payload);
+  if (body === undefined) throw new Error("trace payload is empty");
+  return body;
+}
+
+/**
+ * The ingest body for `payload`, after {@link applySpanCap} trims any span
+ * over `maxSpanBytes`. A span measures at most twice its own bytes, so a body
+ * under half the budget skips measuring each span. Returns `payload` itself
+ * when no span was trimmed.
+ * @internal
+ */
+export function serializeWithSpanCap<T extends Record<string, unknown>>(
+  payload: T,
+  maxSpanBytes = SPAN_MAX_BYTES,
+): { payload: T; body: string; capped: CappedSpan[] } {
+  const body = payloadBody(payload);
+  if (textEncoder.encode(body).length * 2 <= maxSpanBytes) {
+    return { payload, body, capped: [] };
+  }
+  const result = applySpanCap(payload, maxSpanBytes);
+  if (result.capped.length === 0) return { ...result, body };
+  lemmaDebug("client", "trimmed spans over the span size budget", {
+    traceId: (result.payload.trace as { id?: unknown }).id,
+    projectId: result.payload.project_id,
+    maxSpanBytes,
+    spans: result.capped,
+  });
+  return { ...result, body: payloadBody(result.payload) };
 }
 
 export function applyBeforeSend<T extends Record<string, unknown>>(

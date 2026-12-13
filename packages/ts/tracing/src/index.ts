@@ -41,6 +41,7 @@ export {
   type TokenUsage,
   type ToolDefinition,
   type ToolOptions,
+  type ToolResultOptions,
   type ToolResultMessage,
   type TraceEndOptions,
   type TraceOptions,

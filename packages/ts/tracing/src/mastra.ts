@@ -1,11 +1,10 @@
 import {
-  type Lemma,
+  Lemma,
   type SpanOptions,
   startBackgroundTrace,
   type TraceHandle,
 } from "./client";
 import { failedBeforeSending } from "./delivery";
-import { reportDroppedTrace } from "./dropped-traces";
 import { describeError } from "./error-message";
 import {
   integrationClientGetter,
@@ -656,7 +655,7 @@ export class LemmaMastraExporter {
     } catch (error) {
       // send() builds the trace synchronously and its end() is async, so
       // only a build failure reaches this catch.
-      reportDroppedTrace(root.traceId, failedBeforeSending(error).cause);
+      lemma.recordDroppedTrace(root.traceId, failedBeforeSending(error).cause);
       throw error;
     }
   }
@@ -804,11 +803,13 @@ export class LemmaMastraExporter {
    */
   async flush(): Promise<void> {
     await Promise.allSettled(Array.from(this.pending));
+    Lemma.reportPendingDroppedTraceWarnings({ force: false });
   }
 
   async shutdown(): Promise<void> {
     await this.flush();
     this.buffers.clear();
+    Lemma.reportPendingDroppedTraceWarnings({ force: true });
   }
 }
 
