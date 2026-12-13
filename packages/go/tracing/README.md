@@ -131,7 +131,7 @@ Seven closed span kinds are supported via context, `*Trace`, and `*Span` helpers
 A child started from a context nests under that context's current span:
 
 ```go
-stepCtx, step := lemma.StartSpan(ctx, lemma.SpanOptions{Name: "retrieve-context", Input: query})
+stepCtx, step := lemma.StartSpan(ctx, lemma.SpanOptions{Name: "answer-question", Input: query})
 _, retrieval := lemma.StartRetrieval(stepCtx, lemma.SpanOptions{Name: "vector-search", Input: query})
 docs := searchDocs(query)
 retrieval.End(lemma.SpanEnd{RetrievalDocuments: docs})

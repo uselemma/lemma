@@ -64,98 +64,50 @@ This retrieval span records the documents your search returned:
 
 Each document needs `content`; `id`, `score`, and `metadata` are optional. The full field list for each kind is in [Native contract props](/reference/trace-contract#native-contract-props).
 
-An embedding span records the model and the tokens the provider reported:
+Each call below records one completed embedding, reranker, or guardrail span with that kind’s fields. Reranker documents take the same shape as retrieval documents:
 
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    const result = await embed(query);
-
     trace.recordEmbedding({
       name: "embed-query",
-      input: query,
       model: "text-embedding-3-small",
-      provider: "openai",
-      usage: { inputTokens: result.usage.promptTokens },
+      usage: { inputTokens: 12 },
     });
-    ```
-  </Tab>
-  <Tab title="Python">
-    ```python
-    result = embed(query)
-
-    trace.record_embedding(
-        name="embed-query",
-        input=query,
-        model="text-embedding-3-small",
-        provider="openai",
-        usage={"input_tokens": result.usage.prompt_tokens},
-    )
-    ```
-  </Tab>
-</Tabs>
-
-A reranker span records the candidates it received and the documents it kept:
-
-<Tabs>
-  <Tab title="TypeScript">
-    ```typescript
-    const ranked = await rerank(query, candidates);
-
     trace.recordReranker({
       name: "rerank-results",
-      input: query,
       model: "rerank-v3.5",
       rerankerInputDocuments: candidates,
       rerankerOutputDocuments: ranked,
     });
-    ```
-  </Tab>
-  <Tab title="Python">
-    ```python
-    ranked = rerank(query, candidates)
-
-    trace.record_reranker(
-        name="rerank-results",
-        input=query,
-        model="rerank-v3.5",
-        reranker_input_documents=candidates,
-        reranker_output_documents=ranked,
-    )
-    ```
-  </Tab>
-</Tabs>
-
-A guardrail span records whether the check tripped:
-
-<Tabs>
-  <Tab title="TypeScript">
-    ```typescript
-    const verdict = await moderate(reply);
-
     trace.recordGuardrail({
       name: "moderate-reply",
       input: reply,
-      output: verdict,
       guardrailTriggered: verdict.flagged,
     });
     ```
   </Tab>
   <Tab title="Python">
     ```python
-    verdict = moderate(reply)
-
+    trace.record_embedding(
+        name="embed-query",
+        model="text-embedding-3-small",
+        usage={"input_tokens": 12},
+    )
+    trace.record_reranker(
+        name="rerank-results",
+        model="rerank-v3.5",
+        reranker_input_documents=candidates,
+        reranker_output_documents=ranked,
+    )
     trace.record_guardrail(
         name="moderate-reply",
         input=reply,
-        output=verdict,
         guardrail_triggered=verdict.flagged,
     )
     ```
   </Tab>
 </Tabs>
-
-Reranker documents take the same shape as retrieval documents.
 
 ## Record a completed span
 
