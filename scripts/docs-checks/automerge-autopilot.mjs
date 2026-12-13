@@ -197,12 +197,35 @@ export async function automerge({ token, repo, sha, linearKey, fetchImpl = fetch
   return { ok, merged };
 }
 
+/**
+ * Files the Docs review issue for merged PR `prNumber`, the same issue the auto-merge files after merging. For a
+ * filing that failed, or a PR merged by hand; an issue that already exists is reused, not duplicated.
+ */
+export async function fileForMergedPr({ token, repo, prNumber, linearKey, fetchImpl = fetch, client, log = console.log, timeoutMs = 20_000 }) {
+  const missing = !token ? "GITHUB_TOKEN" : !repo ? "GITHUB_REPOSITORY" : !linearKey ? "LINEAR_API_KEY" : null;
+  if (missing || !/^[1-9]\d*$/.test(String(prNumber ?? ""))) {
+    log(`::error::${missing ? `${missing} is not set` : `"${prNumber}" is not a pull request number`}.`);
+    return { ok: false };
+  }
+  const n = Number(prNumber);
+  const github = client ?? makeClient({ token, repo, fetchImpl, timeoutMs });
+  try {
+    const pr = await github.pullDetails(n);
+    if (!pr) throw new Error("there is no such pull request");
+    if (!pr.merged) throw new Error("it isn't merged, so there is nothing to review yet");
+    const id = await fileReviewIssue({ apiKey: linearKey, pr, files: await github.pullFiles(n), fetchImpl, timeoutMs });
+    log(`#${n}: review issue ${id}.`);
+    return { ok: true, id };
+  } catch (err) {
+    log(`::error::#${n}: no review issue filed: ${err.message}`);
+    return { ok: false };
+  }
+}
+
 if (process.argv[1] === fileURLToPath(import.meta.url)) {
-  const { ok } = await automerge({
-    token: process.env.GITHUB_TOKEN,
-    repo: process.env.GITHUB_REPOSITORY,
-    sha: process.env.HEAD_SHA || undefined,
-    linearKey: process.env.LINEAR_API_KEY,
-  });
+  const common = { token: process.env.GITHUB_TOKEN, repo: process.env.GITHUB_REPOSITORY, linearKey: process.env.LINEAR_API_KEY };
+  const { ok } = process.env.REVIEW_ISSUE_FOR_PR
+    ? await fileForMergedPr({ ...common, prNumber: process.env.REVIEW_ISSUE_FOR_PR })
+    : await automerge({ ...common, sha: process.env.HEAD_SHA || undefined });
   process.exitCode = ok ? 0 : 1;
 }

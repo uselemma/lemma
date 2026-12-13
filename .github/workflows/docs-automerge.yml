@@ -14,7 +14,15 @@ on:
   # error. The sweep checks every open Autopilot PR every 30 minutes.
   schedule:
     - cron: "*/30 * * * *"
+  # A manual run sweeps like the schedule. With a merged PR number it only
+  # files that PR's Docs review issue: for a filing that failed, or a PR
+  # merged by hand.
   workflow_dispatch:
+    inputs:
+      review_issue_for_pr:
+        description: "File the Docs review issue for this merged PR number instead of sweeping"
+        required: false
+        type: string
 
 # One check per commit at a time; a newer event for the same commit waits
 # rather than racing it to the merge.
@@ -63,4 +71,5 @@ jobs:
           # Files each merged PR's Docs review issue; without it nothing merges.
           LINEAR_API_KEY: ${{ secrets.LINEAR_API_KEY }}
           HEAD_SHA: ${{ github.event.sha || github.event.workflow_run.head_sha }}
+          REVIEW_ISSUE_FOR_PR: ${{ inputs.review_issue_for_pr }}
         run: node scripts/docs-checks/automerge-autopilot.mjs
