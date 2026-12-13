@@ -73,31 +73,31 @@ Use the callback form when one function owns the whole run. In TypeScript, use a
       userId,
     });
 
-    const span = trace.startSpan("retrieve-context");
-    const docs = await searchDocs(userMessage);
+    const span = trace.startSpan("handle-refund");
+    const order = await lookupOrder(orderId);
     span.recordTool({
-      name: "search_docs",
-      input: { query: userMessage },
-      output: docs,
+      name: "lookup_order",
+      input: { orderId },
+      output: order,
     });
-    span.end({ output: { count: docs.length } });
+    span.end({ output: { status: order.status } });
 
-    await trace.end({ output: "Here is what I found...", durationMs: 1234 });
+    await trace.end({ output: "Your refund is on its way.", durationMs: 1234 });
     ```
   </Tab>
   <Tab title="Python">
     ```python
     def run(trace):
-        span = trace.start_span(name="retrieve-context")
-        docs = search_docs(user_message)
+        span = trace.start_span(name="handle-refund")
+        order = lookup_order(order_id)
         tool = trace.start_tool(
-            name="search_docs",
-            input={"query": user_message},
+            name="lookup_order",
+            input={"order_id": order_id},
             parent_id=span.id,
         )
-        tool.end(output=docs)
-        span.end(output={"count": len(docs)})
-        trace.output("Here is what I found...")
+        tool.end(output=order)
+        span.end(output={"status": order.status})
+        trace.output("Your refund is on its way.")
 
     lemma.trace(
         "support-agent",
@@ -426,7 +426,7 @@ Avoid relying on ambient trace state. A process can coordinate multiple traces a
 
 - [Generations](/tracing/instrumentation/generations) for LLM calls (model, prompt, completion).
 - [Tool calls](/tracing/instrumentation/tool-calls) for tool invocations (name, args, result).
-- [Spans](/tracing/instrumentation/spans) for everything else (retrieval, ranking, app logic).
+- [Spans](/tracing/instrumentation/spans) for everything else: typed spans for retrieval, embedding, reranking, and guardrail checks, and generic spans for other app logic.
 
 ```text
 support-agent              <- trace root (input, output)

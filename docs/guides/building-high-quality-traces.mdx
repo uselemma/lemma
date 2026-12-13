@@ -36,7 +36,7 @@ This page is the ideal instrumentation path. For the exact ingest fields, valida
 
     <div style={{ padding: "4px 0" }}>
       <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-        <span style={{ background: "#fffbeb", color: "#d97706", border: "1px solid #fde68a", borderRadius: 6, padding: "1px 8px", fontSize: 10.5, fontWeight: 600, whiteSpace: "nowrap" }}>span</span>
+        <span style={{ background: "#fffbeb", color: "#d97706", border: "1px solid #fde68a", borderRadius: 6, padding: "1px 8px", fontSize: 10.5, fontWeight: 600, whiteSpace: "nowrap" }}>retrieval</span>
         <span style={{ fontWeight: 600, color: "#b45309" }}>retrieve-context</span>
         <span style={{ flex: 1 }} />
         <span style={{ color: "#9ca3af", fontSize: 11, whiteSpace: "nowrap" }}>412ms</span>
@@ -196,7 +196,7 @@ retrieve-context           ← duration inferred
 retrieve-context           ← duration from start → end
 ```
 
-Prefer live handles (`startSpan` / `start_span`, and the matching tool and generation helpers) so `.end(...)` establishes duration after the work completes. Pass `durationMs` / `duration_ms` only when you already measured the operation externally. Lemma can infer missing child durations from a parent, but measured bounds are better.
+Prefer live handles (`startSpan` / `start_span`, and the matching tool, generation, and retrieval helpers) so `.end(...)` establishes duration after the work completes. Pass `durationMs` / `duration_ms` only when you already measured the operation externally. Lemma can infer missing child durations from a parent, but measured bounds are better.
 
 ## Record failures
 
@@ -302,7 +302,7 @@ Use live handles so start → end establishes timing. Put the **current user mes
         userId,
       },
       async (trace) => {
-        const retrieve = trace.startSpan({
+        const retrieve = trace.startRetrieval({
           name: "retrieve-context",
           input: { query: userMessage },
         });
@@ -314,7 +314,10 @@ Use live handles so start → end establishes timing. Put the **current user mes
         const docs = await searchDocs(userMessage);
         search.end({ output: docs });
 
-        retrieve.end({ output: { count: docs.length } });
+        retrieve.end({
+          output: { count: docs.length },
+          retrievalDocuments: docs,
+        });
 
         const messages = [
           { role: "system", content: "You are a support agent." },
@@ -348,7 +351,7 @@ Use live handles so start → end establishes timing. Put the **current user mes
   <Tab title="Python">
     ```python
     def run(trace):
-        retrieve = trace.start_span(
+        retrieve = trace.start_retrieval(
             name="retrieve-context",
             input={"query": user_message},
         )
@@ -361,7 +364,10 @@ Use live handles so start → end establishes timing. Put the **current user mes
         docs = search_docs(user_message)
         search.end(output=docs)
 
-        retrieve.end(output={"count": len(docs)})
+        retrieve.end(
+            output={"count": len(docs)},
+            retrieval_documents=docs,
+        )
 
         messages = [
             {"role": "system", "content": "You are a support agent."},

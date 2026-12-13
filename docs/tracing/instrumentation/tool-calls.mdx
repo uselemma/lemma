@@ -54,28 +54,28 @@ If the tool belongs under a measured parent span, record it as a child of that s
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    const span = trace.startSpan("retrieve-context");
-    const docs = await searchDocs(userMessage);
+    const span = trace.startSpan("handle-refund");
+    const order = await lookupOrder(orderId);
 
     span.recordTool({
-      name: "search_docs",
-      input: { query: userMessage },
-      output: docs,
+      name: "lookup_order",
+      input: { orderId },
+      output: order,
       durationMs: 25,
     });
     ```
   </Tab>
   <Tab title="Python">
     ```python
-    span = trace.start_span(name="retrieve-context")
-    docs = search_docs(user_message)
+    span = trace.start_span(name="handle-refund")
+    order = lookup_order(order_id)
 
     tool = trace.start_tool(
-        name="search_docs",
-        input={"query": user_message},
+        name="lookup_order",
+        input={"order_id": order_id},
         parent_id=span.id,
     )
-    tool.end(output=docs, duration_ms=25)
+    tool.end(output=order, duration_ms=25)
     ```
   </Tab>
 </Tabs>
@@ -308,7 +308,7 @@ A result takes no arguments, because they are on the call. Pass `error` instead 
 
 <CardGroup cols={2}>
   <Card title="Spans" href="/tracing/instrumentation/spans">
-    Trace retrieval, ranking, and app logic.
+    Trace retrieval, embedding, reranking, guardrails, and app logic.
   </Card>
   <Card title="Threads & context" href="/tracing/instrumentation/context">
     Group conversations and attach users.

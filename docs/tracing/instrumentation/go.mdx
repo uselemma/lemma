@@ -101,20 +101,49 @@ if err != nil {
 
 When several tools run in goroutines, start each handle inside its own goroutine. Handles are safe for concurrent use.
 
+## Record retrieval, embedding, reranker, and guardrail spans
+
+Retrieval, embedding, reranking, and guardrail checks each have a typed helper that sets the span’s type: `StartRetrieval`, `StartEmbedding`, `StartReranker`, and `StartGuardrail`. Each takes a context like `StartTool`, and `*Trace` has the same methods plus `RecordRetrieval`, `RecordEmbedding`, `RecordReranker`, and `RecordGuardrail`.
+
+This retrieval span records the documents a search returned:
+
+```go
+_, retrieval := lemma.StartRetrieval(ctx, lemma.SpanOptions{
+	Name:  "search-knowledge-base",
+	Input: query,
+})
+hits := searchIndex(ctx, query)
+docs := make([]lemma.Document, 0, len(hits))
+for _, hit := range hits {
+	score := hit.Score
+	docs = append(docs, lemma.Document{
+		ID:      hit.ID,
+		Content: hit.Text,
+		Score:   &score,
+	})
+}
+retrieval.End(lemma.SpanEnd{
+	Output:             len(hits),
+	RetrievalDocuments: docs,
+})
+```
+
+A reranker span takes `Model`, `RerankerInputDocuments`, and `RerankerOutputDocuments`. A guardrail span takes `GuardrailTriggered`, set with `lemma.Bool(true)`. See [Spans](/tracing/instrumentation/spans#record-retrieval-embedding-reranker-and-guardrail-spans) for the same helpers in TypeScript and Python.
+
 ## Nest work under a step
 
 A child started from a context nests under that context’s current span. To group work, start a span and pass its context to the code that does the work.
 
 ```go
 stepCtx, step := lemma.StartSpan(ctx, lemma.SpanOptions{
-	Name:  "retrieve-context",
-	Input: query,
+	Name:  "handle-refund",
+	Input: orderID,
 })
-docs := searchDocs(stepCtx, query)
-step.End(lemma.SpanEnd{Output: len(docs)})
+order := lookupOrder(stepCtx, orderID)
+step.End(lemma.SpanEnd{Output: order.Status})
 ```
 
-A tool started inside `searchDocs` with `lemma.StartTool(stepCtx, …)` becomes a child of `retrieve-context`.
+A tool started inside `lookupOrder` with `lemma.StartTool(stepCtx, …)` becomes a child of `handle-refund`.
 
 ## Record failures
 

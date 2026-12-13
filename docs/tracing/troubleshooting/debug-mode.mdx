@@ -197,22 +197,22 @@ If a parent span exists but its children appear as siblings, debug the order of 
 <Tabs>
   <Tab title="TypeScript">
     ```typescript
-    const retrieve = trace.startSpan({ name: "retrieve-context" });
-    retrieve.recordTool({ name: "search_docs", output: docs });
-    retrieve.end({ output: { count: docs.length } });
+    const refund = trace.startSpan({ name: "handle-refund" });
+    refund.recordTool({ name: "lookup_order", output: order });
+    refund.end({ output: { status: order.status } });
     ```
   </Tab>
   <Tab title="Python">
     ```python
-    retrieve = trace.start_span(name="retrieve-context")
-    tool = trace.start_tool(name="search_docs", parent_id=retrieve.id)
-    tool.end(output=docs)
-    retrieve.end(output={"count": len(docs)})
+    refund = trace.start_span(name="handle-refund")
+    tool = trace.start_tool(name="lookup_order", parent_id=refund.id)
+    tool.end(output=order)
+    refund.end(output={"status": order.status})
     ```
   </Tab>
 </Tabs>
 
-The child call should happen before `retrieve.end(...)`. In TypeScript, make it from the parent span handle. In Python, pass the parent handle’s `id` as `parent_id` when starting the child.
+The child call should happen before `refund.end(...)`. In TypeScript, make it from the parent span handle. In Python, pass the parent handle’s `id` as `parent_id` when starting the child.
 
 A span whose parent ID can’t be used is sent under the trace root. In TypeScript, debug mode logs `span moved under the trace root` for each one, with the span’s ID, the `parentId` it named, and a `reason`:
 
