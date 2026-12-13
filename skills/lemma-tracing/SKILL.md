@@ -7,7 +7,7 @@ description: >-
   Agents SDK, LangChain, LangGraph, Langfuse side-by-side installs, or
   debugging Lemma trace delivery and trace shape.
 metadata:
-  version: 1.2.5
+  version: 1.3.0
 ---
 
 # Lemma Tracing
@@ -35,7 +35,8 @@ Every integration must satisfy this product contract:
 - LLM calls are generation children: `recordGeneration(...)` / `record_generation(...)` or `startGeneration(...)` / `start_generation(...)`.
 - Tool invocations are tool children: `recordTool(...)` / `record_tool(...)` or `startTool(...)` / `start_tool(...)`.
 - A background tool's answer that arrives in a later trace is `recordToolResult(...)` / `record_tool_result(...)` with the same tool call ID as the original call. It takes no input.
-- Retrieval, ranking, planning, routing, and app logic are spans: `recordSpan(...)` / `record_span(...)` or `startSpan(...)` / `start_span(...)`.
+- Retrieval, embedding, reranking, and guardrail checks are typed spans: `recordRetrieval(...)` / `record_retrieval(...)` or `startRetrieval(...)` / `start_retrieval(...)`, and the matching `Embedding`, `Reranker`, and `Guardrail` helpers. See [Typed Spans](references/direct-sdk.md#typed-spans).
+- Planning, routing, and other app logic are generic spans: `recordSpan(...)` / `record_span(...)` or `startSpan(...)` / `start_span(...)`. Do not record retrieval, embedding, reranking, or a guardrail check as a generic span.
 - Nested work is recorded on the parent span handle when it should appear under that parent.
 
 If the app cannot produce this shape at the exact call site, pass IDs and record from the coordinator that knows the full trace. For a host and sandbox that are one turn, use `startTurn` / `attachTurn` / `apply`. See [references/direct-sdk.md](references/direct-sdk.md) and [Cross-process turns](https://docs.uselemma.ai/tracing/instrumentation/cross-process-turns).
@@ -99,7 +100,8 @@ Inspect imports, startup files, agent handlers, and model/tool call sites:
 | LangGraph | `langgraph`, `@langchain/langgraph`, graph `invoke`/`stream`, callbacks |
 | Mastra | `@mastra/core`, `@mastra/observability`, `new Mastra(...)`, `Observability`, `agent.generate` |
 | Model call | `openai`, `anthropic`, provider adapters, AI SDK model calls |
-| Tool call | functions passed as tools, MCP calls, retrieval/search/order/payment helpers |
+| Tool call | functions passed to the model as tools, MCP calls, search/order/payment helpers the model invokes |
+| Retrieval, embedding, reranking, guardrail | vector store or search queries the app runs itself, `embed` / `embeddings.create` calls, rerank calls, moderation or policy checks |
 | Trace finalization | callback return, `onEnd`, `onFinish`, SSE close, queue completion, background job completion |
 | Existing tracing | Langfuse, OpenTelemetry, OpenInference, Arize/Phoenix, Braintrust |
 
@@ -113,13 +115,12 @@ Ask one focused clarification question only when the agent boundary or finalizat
 - Never write the value of `LEMMA_API_KEY` into any file, tracked or not, and do not ask the user to paste it into the conversation. A placeholder line such as `LEMMA_API_KEY=` in an env example is fine. `LEMMA_PROJECT_ID` is not a secret; fill it in when you know it.
 - Use callback traces when one function owns the whole run.
 - In TypeScript, use trace handles when the run is coordinated across callbacks, streaming, or helpers; do not set final duration until `trace.end(...)`.
-- In Python, use callback traces as the root boundary and use `start_span`, `start_tool`, and `start_generation` on the active trace context for work in progress. If the callback is `async def`, use `await lemma.async_trace(...)`; see [Callback Trace](references/direct-sdk.md#callback-trace). For a response you stream, use a `TraceHandle` instead: a callback trace whose callback returns a generator is sent before the stream is read, with the generator object as its output and no spans. See [Python Streaming With a Trace Handle](references/direct-sdk.md#python-streaming-with-a-trace-handle).
+- In Python, use callback traces as the root boundary and use `start_generation`, `start_tool`, the typed span helpers such as `start_retrieval`, and `start_span` on the active trace context for work in progress. If the callback is `async def`, use `await lemma.async_trace(...)`; see [Callback Trace](references/direct-sdk.md#callback-trace). For a response you stream, use a `TraceHandle` instead: a callback trace whose callback returns a generator is sent before the stream is read, with the generator object as its output and no spans. See [Python Streaming With a Trace Handle](references/direct-sdk.md#python-streaming-with-a-trace-handle).
 - In Python async code on a serverless runtime that freezes the process once the handler returns, such as AWS Lambda, put any timeout inside the `async_trace` callback (`await asyncio.wait_for(run_agent(...), timeout=...)`), never around the `lemma.async_trace(...)` call. A cancelled `async_trace` uploads its trace in the background, which the frozen process can lose; a timeout inside the callback raises `TimeoutError`, which `async_trace` records and uploads before it re-raises. That upload can add up to 34 seconds while Lemma is unreachable, so leave that headroom under the runtime's own timeout.
 - For Vercel AI SDK and OpenAI Agents SDK, do not wrap normal runs in `lemma.trace(...)`; use the integration so it creates and closes the trace from framework lifecycle events. The exception is a Vercel AI SDK turn that makes several AI SDK calls: wrap the turn in callback-form `lemma.trace(...)` and pass `vercelAI({ trace })` on every call, as in [references/vercel-ai-sdk.md](references/vercel-ai-sdk.md).
 - The TypeScript LangChain and LangGraph handlers set up LangChain's `AsyncLocalStorage` so calls that don't receive `config`, such as a model call inside a graph node, stay traced. That needs Node 20.16+ or 22.3+, an edge runtime, or Cloudflare Workers with `nodejs_compat` and a compatibility date of 2024-09-23 or later (`nodejs_als` alone isn't enough). Elsewhere, pass the enclosing runnable's `config` to those calls.
 - In TypeScript, the LangChain handler's `flush()` and the OpenAI Agents processor's `forceFlush()` send only traces that already ended, so await them after each run: after `await result.completed` for a streamed run, and after `withTrace()` returns when you wrap runs in it. Call `shutdown()` before the process exits to also send traces still open.
-- Record completed work with `recordSpan`, `recordTool`, and `recordGeneration`.
-- Use `startSpan`, `startTool`, and `startGeneration` when you need a handle before the work finishes.
+- Record completed work with the `record*` helpers, and use the matching `start*` helpers when you need a handle before the work finishes. Typed span helpers are listed in [Typed Spans](references/direct-sdk.md#typed-spans).
 - Use `traceId` and `parentSpanId` for detached recording by ID in the **same** process.
 - For a host and sandbox that are one user turn, use `startTurn` / `attachTurn` / `apply` (Python `start_turn` / `attach_turn`). The child records a journal with no API key; the host `ingest()`s once.
 - On a TypeScript serverless or edge runtime, pass `lemma.flush()` to the runtime so delivery outlives the response: `ctx.waitUntil(lemma.flush())` on Cloudflare Workers, `after(() => lemma.flush())` in Next.js, `waitUntil(lemma.flush())` from `@vercel/functions`, and `await lemma.flush()` last in an AWS Lambda handler. Call it after the traces end (or inside `after()`): it waits for sends in flight and for callback traces held open by a returned plain `ReadableStream` or native async generator, not for handles nobody has ended. Call an integration's flush (`lemmaTelemetry.flush()`, `processor.forceFlush()`, `lemmaHandler.flush()`) once the response is complete: each waits only for finished runs, so one called earlier finds nothing to wait for. For a streamed response on Workers or Vercel Functions, pipe the body through a `TransformStream` and flush when the pipe settles (`pipeTo(writable).then(flush, flush)`). See [Send traces from serverless and edge runtimes](https://docs.uselemma.ai/tracing/instrumentation/serverless-and-edge.md).
@@ -128,7 +129,7 @@ Ask one focused clarification question only when the agent boundary or finalizat
   - Build the client from the handler's `env` bindings, not `process.env`. Up to `@uselemma/tracing` 7.14.0, also pass `fetch: (input, init) => fetch(input, init)`, or the SDK drops every trace with `Illegal invocation`.
   - For a Durable Object run that outlives its request, store each step with a stable span `id` and the run's start and end times, then `ingest()` once in the alarm that finishes it.
   - Verify from the Worker (`wrangler dev`), never from a Node test or script. [Send the first trace from the Worker](https://docs.uselemma.ai/tracing/instrumentation/serverless-and-edge#send-the-first-trace-from-the-worker) shows how to turn on debug mode for a local run.
-- Prefer native contract props such as `toolParameters`, `llmInputMessages`, `llmInvocationParameters`, and `model`; use raw `attributes` only as an escape hatch.
+- Prefer native contract props such as `toolParameters`, `llmInputMessages`, `llmInvocationParameters`, `model`, `retrievalDocuments`, and `rerankerOutputDocuments`; use raw `attributes` only as an escape hatch. For an embedding span, pass the model as `model`: `embeddingModelName` is only an older alias of it.
 - Redact secrets and sensitive payloads before recording inputs or outputs.
 
 ## Debugging
@@ -191,7 +192,8 @@ Validation checklist before considering an integration complete:
 - LLM calls are typed generation children with `model`, input/messages, and output text when available.
 - Tool calls are typed tool children with input arguments and output/error.
 - A background tool result that arrives in a later trace is recorded with `recordToolResult(...)` / `record_tool_result(...)` / `RecordToolResult(...)` and the original call's tool call ID. The original call, in its own trace, still carries the arguments. Do not use it to skip arguments on an ordinary tool call.
-- App work is recorded as spans, nested under the correct parent when relevant.
+- Retrieval, embedding, reranking, and guardrail checks are typed spans with their documents, `model`, or triggered flag.
+- Other app work is recorded as generic spans, nested under the correct parent when relevant.
 - Related conversation turns share `threadId` / `thread_id`.
 - Host and sandbox work that is one user turn is one root via `startTurn` / `attachTurn` / `apply`.
 - TypeScript trace handles are ended from the terminal callback, `finally` block, or job completion path.
