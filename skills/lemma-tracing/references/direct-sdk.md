@@ -237,15 +237,7 @@ try {
 }
 ```
 
-Equivalent helpers:
-
-- TypeScript: `startGeneration`, `startTool`, `startRetrieval`, `startEmbedding`, `startReranker`, `startGuardrail`, `startSpan`
-- Python: `start_generation`, `start_tool`, `start_retrieval`, `start_embedding`, `start_reranker`, `start_guardrail`, `start_span`
-
-For already-completed work, use record helpers:
-
-- TypeScript: `recordGeneration`, `recordTool`, `recordRetrieval`, `recordEmbedding`, `recordReranker`, `recordGuardrail`, `recordSpan`
-- Python: `record_generation`, `record_tool`, `record_retrieval`, `record_embedding`, `record_reranker`, `record_guardrail`, `record_span`
+The same pattern works with `startGeneration` / `start_generation` and `startSpan` / `start_span`. For already-completed work, use the matching `record*` / `record_*` helper. The typed span helpers for retrieval, embedding, reranking, and guardrails are in [Typed Spans](#typed-spans).
 
 ## Typed Spans
 
