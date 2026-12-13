@@ -182,7 +182,7 @@ test("a merged PR whose review issue fails fails the run, naming the PR", async 
   const { ok, merged, lines } = await run(passing());
   assert.equal(ok, false);
   assert.deepEqual(merged, [7]);
-  assert.ok(lines.some((l) => /::error::#7 merged/.test(l) && /bad key/.test(l)));
+  assert.ok(lines.some((l) => /::error::#7 has no Docs review issue/.test(l) && /bad key/.test(l)));
 });
 
 test("without a Linear key nothing merges", async () => {
@@ -202,7 +202,7 @@ test("files the review issue for a merged PR on demand, naming who merged it", a
   ];
   const seen = [];
   const lines = [];
-  const routes = passing({ [`GET ${API}/pulls/7`]: json(pr({ state: "closed", merged: true, merged_by: { login: "someone" }, title: "Typed spans", html_url: "https://github.com/uselemma/lemma/pull/7" })) });
+  const routes = passing({ [`GET ${API}/pulls/7`]: json(pr({ state: "closed", merged: true, changed_files: 1, merged_by: { login: "someone" }, title: "Typed spans", html_url: "https://github.com/uselemma/lemma/pull/7" })) });
   const out = await fileForMergedPr({ token: "t", repo: "uselemma/lemma", prNumber: "7", linearKey: "lin", fetchImpl: fake(routes, seen), log: (l) => lines.push(l) });
   assert.equal(out.ok, true);
   assert.equal(out.id, "ENG-10");
@@ -218,4 +218,21 @@ test("on demand, refuses an unmerged PR, a bad number and a missing key", async 
   assert.ok(lines.some((l) => /isn't merged/.test(l)));
   assert.equal((await fileForMergedPr({ token: "t", repo: "uselemma/lemma", prNumber: "7; rm", linearKey: "lin", log: () => {} })).ok, false);
   assert.equal((await fileForMergedPr({ token: "t", repo: "uselemma/lemma", prNumber: "7", log: () => {} })).ok, false);
+});
+
+test("on demand, reuses the review issue that already exists", async () => {
+  LINEAR_REPLIES = [{ data: { issues: { nodes: [{ identifier: "ENG-3" }] } } }];
+  const seen = [];
+  const routes = passing({ [`GET ${API}/pulls/7`]: json(pr({ state: "closed", merged: true, changed_files: 1 })) });
+  const out = await fileForMergedPr({ token: "t", repo: "uselemma/lemma", prNumber: "7", linearKey: "lin", fetchImpl: fake(routes, seen), log: () => {} });
+  assert.equal(out.id, "ENG-3");
+  assert.equal(seen.filter((s) => s.key.startsWith("POST")).length, 1, "only the lookup, no create");
+});
+
+test("on demand, refuses a file list GitHub cut short", async () => {
+  const lines = [];
+  const routes = passing({ [`GET ${API}/pulls/7`]: json(pr({ state: "closed", merged: true, changed_files: 4000 })) });
+  const out = await fileForMergedPr({ token: "t", repo: "uselemma/lemma", prNumber: "7", linearKey: "lin", fetchImpl: fake(routes, []), log: (l) => lines.push(l) });
+  assert.equal(out.ok, false);
+  assert.ok(lines.some((l) => /listed 1 of its 4000/.test(l) && /review_issue_for_pr=7/.test(l)));
 });
