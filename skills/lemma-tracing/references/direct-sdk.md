@@ -8,8 +8,9 @@ Produce one root trace per agent execution:
 
 ```text
 support-agent              <- trace root (input, output, name, thread/user)
-├── retrieve-context       <- span
-│   └── search_docs        <- tool
+├── search-knowledge-base  <- retrieval span (retrieved documents)
+├── handle-refund          <- span
+│   └── lookup_order       <- tool
 └── answer                 <- generation
 ```
 
@@ -18,7 +19,8 @@ Required for useful Lemma analysis:
 - Root trace has `name`, `input`, and final output or error.
 - LLM calls are recorded as generations.
 - Tool calls are recorded as tools.
-- App work is recorded as spans.
+- Retrieval, embedding, reranking, and guardrail checks are recorded as typed spans. See [Typed Spans](#typed-spans).
+- Other app work is recorded as generic spans.
 - Related conversation turns share `threadId` / `thread_id`.
 
 ## Install and Client
@@ -168,18 +170,20 @@ const trace = lemma.trace({
   userId,
 });
 
-const retrieve = trace.startSpan({
-  name: "retrieve-context",
-  input: { query: userMessage },
+const retrieve = trace.startRetrieval({
+  name: "search-knowledge-base",
+  input: userMessage,
 });
 
 const docs = await searchDocs(userMessage);
-retrieve.recordTool({
-  name: "search_docs",
-  input: { query: userMessage },
-  output: docs,
+retrieve.end({
+  output: { count: docs.length },
+  retrievalDocuments: docs.map((doc) => ({
+    id: doc.id,
+    content: doc.text,
+    score: doc.score,
+  })),
 });
-retrieve.end({ output: { count: docs.length } });
 
 const response = await callModel(userMessage, docs);
 trace.recordGeneration({
@@ -228,13 +232,58 @@ try {
 
 Equivalent helpers:
 
-- TypeScript: `startSpan`, `startTool`, `startGeneration`
-- Python: `start_span`, `start_tool`, `start_generation`
+- TypeScript: `startGeneration`, `startTool`, `startRetrieval`, `startEmbedding`, `startReranker`, `startGuardrail`, `startSpan`
+- Python: `start_generation`, `start_tool`, `start_retrieval`, `start_embedding`, `start_reranker`, `start_guardrail`, `start_span`
 
 For already-completed work, use record helpers:
 
-- TypeScript: `recordSpan`, `recordTool`, `recordGeneration`
-- Python: `record_span`, `record_tool`, `record_generation`
+- TypeScript: `recordGeneration`, `recordTool`, `recordRetrieval`, `recordEmbedding`, `recordReranker`, `recordGuardrail`, `recordSpan`
+- Python: `record_generation`, `record_tool`, `record_retrieval`, `record_embedding`, `record_reranker`, `record_guardrail`, `record_span`
+
+## Typed Spans
+
+Retrieval, embedding, reranking, and guardrail checks each have a typed span. Use its helper instead of a generic span: the helper sets the span's `type` and takes the fields that kind carries. Use `startSpan` / `start_span` only for other app logic, such as planning, routing, or a database query.
+
+| Work | Live helper | Completed helper | Fields |
+| --- | --- | --- | --- |
+| Retrieval | `startRetrieval` / `start_retrieval` | `recordRetrieval` / `record_retrieval` | `retrievalDocuments` / `retrieval_documents` |
+| Embedding | `startEmbedding` / `start_embedding` | `recordEmbedding` / `record_embedding` | `model`, `provider`, `usage` |
+| Reranking | `startReranker` / `start_reranker` | `recordReranker` / `record_reranker` | `model`, `rerankerInputDocuments` / `reranker_input_documents`, `rerankerOutputDocuments` / `reranker_output_documents` |
+| Guardrail | `startGuardrail` / `start_guardrail` | `recordGuardrail` / `record_guardrail` | `guardrailTriggered` / `guardrail_triggered` |
+
+The helpers are on the TypeScript trace and span handles and the Python trace context and `TraceHandle`. Go has the same helpers on its trace and span, such as `StartRetrieval` and `RecordGuardrail`. They need `@uselemma/tracing` 7.16.0, `uselemma-tracing` 7.16.0, or the Go module v0.2.0 or later.
+
+```typescript
+const span = trace.startRetrieval({
+  name: "search-knowledge-base",
+  input: query,
+});
+
+const hits = await vectorStore.search(query);
+span.end({
+  output: { count: hits.length },
+  retrievalDocuments: hits.map((hit) => ({
+    id: hit.id,
+    content: hit.text,
+    score: hit.score,
+  })),
+});
+```
+
+```python
+span = trace.start_retrieval(name="search-knowledge-base", input=query)
+
+hits = vector_store.search(query)
+span.end(
+    output={"count": len(hits)},
+    retrieval_documents=[
+        {"id": hit.id, "content": hit.text, "score": hit.score}
+        for hit in hits
+    ],
+)
+```
+
+Each document needs `content`; `id`, `score`, and `metadata` are optional. For an embedding span, pass the model as `model`: `embeddingModelName` / `embedding_model_name` is only an older alias of it. Docs: [Spans](https://docs.uselemma.ai/tracing/instrumentation/spans.md).
 
 ## Detached Recording by ID
 
@@ -244,18 +293,18 @@ Use this TypeScript client pattern only when a helper cannot receive the trace o
 const trace = lemma.trace({ name: "support-agent", input });
 const span = lemma.startSpan({
   traceId: trace.id,
-  name: "retrieve-context",
+  name: "handle-refund",
 });
 
 lemma.recordTool({
   traceId: trace.id,
   parentSpanId: span.id,
-  name: "search_docs",
-  input: { query },
-  output: docs,
+  name: "lookup_order",
+  input: { orderId },
+  output: order,
 });
 
-span.end({ output: { count: docs.length } });
+span.end({ output: { status: order.status } });
 await trace.end({ output });
 ```
 
@@ -315,7 +364,10 @@ Prefer SDK props over hand-built attribute names:
 
 - Generation: `model`, `llmInputMessages`, `llmOutputMessages`, `llmTools`, `llmInvocationParameters`, `llmPromptTemplate`, `llmPromptTemplateVariables`.
 - Tool: `toolDescription`, `toolParameters`.
-- Span: `embeddingModelName`, `embeddingInvocationParameters`, `rerankerInputDocuments`, `rerankerOutputDocuments`.
+- Retrieval: `retrievalDocuments`.
+- Embedding: `model`, `provider`, `invocationParameters`, `usage`. `embeddingModelName` and `embeddingInvocationParameters` are older aliases of `model` and `invocationParameters`; use the canonical names in new code.
+- Reranker: `model`, `rerankerInputDocuments`, `rerankerOutputDocuments`.
+- Guardrail: `guardrailTriggered`.
 - Shared: `inputMimeType`, `outputMimeType`, `attributes`.
 
 Python uses snake_case versions, for example `llm_input_messages` and `tool_parameters`.

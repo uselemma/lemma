@@ -167,31 +167,31 @@ Interpret the logs:
 | A child span appears as its own trace | The child was recorded outside the active root trace, or a helper created a new trace | Move the child recording inside `lemma.trace(...)`, pass the trace/span handle, or pass `traceId` and `parentSpanId` to detached helpers |
 | A span is present but root-level instead of nested | The record call did not use the parent span handle and no `parentSpanId` was provided | Call `parent.recordTool(...)`, `parent.recordGeneration(...)`, or `parent.recordSpan(...)`; for detached helpers, pass `parentSpanId` |
 | Expected span is absent and `spanCount` is too low | The recording code did not run, ran after the trace ended, or ran in a different async context | Add a temporary app log next to the recording call, keep it inside the trace callback, or end only after child work completes |
-| Debug logs show the span, but dashboard shape is still wrong | The span type or contract fields are wrong | Use typed helpers: `recordTool`, `recordGeneration`, `recordSpan`; include native fields like `model`, `input`, `output`, and `toolParameters` |
+| Debug logs show the span, but dashboard shape is still wrong | The span type or contract fields are wrong | Use typed helpers: `recordTool`, `recordGeneration`, `recordRetrieval`, `recordEmbedding`, `recordReranker`, `recordGuardrail`, and `recordSpan` only for other app logic; include native fields like `model`, `input`, `output`, `toolParameters`, and `retrievalDocuments` |
 
 Correct nested handle pattern:
 
 ```typescript
-const retrieve = trace.startSpan({ name: "retrieve-context" });
-const docs = await searchDocs(query);
-retrieve.recordTool({ name: "search_docs", input: { query }, output: docs });
-retrieve.end({ output: { count: docs.length } });
+const refund = trace.startSpan({ name: "handle-refund" });
+const order = await lookupOrder(orderId);
+refund.recordTool({ name: "lookup_order", input: { orderId }, output: order });
+refund.end({ output: { status: order.status } });
 ```
 
 Correct detached pattern:
 
 ```typescript
-const retrieve = lemma.startSpan({
+const refund = lemma.startSpan({
   traceId: trace.id,
-  name: "retrieve-context",
+  name: "handle-refund",
 });
 
 lemma.recordTool({
   traceId: trace.id,
-  parentSpanId: retrieve.id,
-  name: "search_docs",
-  input: { query },
-  output: docs,
+  parentSpanId: refund.id,
+  name: "lookup_order",
+  input: { orderId },
+  output: order,
 });
 ```
 
@@ -234,10 +234,10 @@ trace.recordTool({
 For nested tools, call the helper from the parent span handle:
 
 ```typescript
-const retrieve = trace.startSpan({ name: "retrieve-context" });
-const docs = await searchDocs(query);
-retrieve.recordTool({ name: "search_docs", input: { query }, output: docs });
-retrieve.end({ output: { count: docs.length } });
+const refund = trace.startSpan({ name: "handle-refund" });
+const order = await lookupOrder(orderId);
+refund.recordTool({ name: "lookup_order", input: { orderId }, output: order });
+refund.end({ output: { status: order.status } });
 ```
 
 ## Debug Missing Generations or Content
