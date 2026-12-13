@@ -80,10 +80,13 @@ const answer = await lemma.trace(
   },
   async (trace) => {
     const docs = await searchDocs(userMessage);
-    trace.recordTool({
-      name: "search_docs",
-      input: { query: userMessage },
-      output: docs,
+    trace.recordRetrieval({
+      name: "search-docs",
+      input: userMessage,
+      retrievalDocuments: docs.map((doc) => ({
+        id: doc.id,
+        content: doc.text,
+      })),
     });
 
     const response = await callModel(userMessage, docs);
@@ -104,10 +107,12 @@ Python:
 ```python
 def run(trace):
     docs = search_docs(message)
-    trace.record_tool(
-        name="search_docs",
-        input={"query": message},
-        output=docs,
+    trace.record_retrieval(
+        name="search-docs",
+        input=message,
+        retrieval_documents=[
+            {"id": doc.id, "content": doc.text} for doc in docs
+        ],
     )
 
     response = call_model(message, docs)
@@ -133,10 +138,12 @@ For an `async def` agent, use `async_trace` and await it. From Python SDK 7.15.0
 ```python
 async def run(trace):
     docs = await search_docs(message)
-    trace.record_tool(
-        name="search_docs",
-        input={"query": message},
-        output=docs,
+    trace.record_retrieval(
+        name="search-docs",
+        input=message,
+        retrieval_documents=[
+            {"id": doc.id, "content": doc.text} for doc in docs
+        ],
     )
     response = await call_model(message, docs)
     trace.record_generation(
@@ -216,14 +223,14 @@ Use start helpers when the work has not finished yet. These are available on the
 
 ```typescript
 const tool = trace.startTool({
-  name: "search_docs",
-  input: { query },
+  name: "lookup_order",
+  input: { orderId },
 });
 
 try {
-  const docs = await searchDocs(query);
-  tool.end({ output: docs });
-  return docs;
+  const order = await lookupOrder(orderId);
+  tool.end({ output: order });
+  return order;
 } catch (error) {
   tool.end({ error });
   throw error;

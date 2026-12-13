@@ -223,11 +223,11 @@ Use debug mode like this:
 Correct shape:
 
 ```typescript
-const docs = await searchDocs(query);
+const order = await lookupOrder(orderId);
 trace.recordTool({
-  name: "search_docs",
-  input: { query },
-  output: docs,
+  name: "lookup_order",
+  input: { orderId },
+  output: order,
 });
 ```
 

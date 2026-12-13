@@ -108,13 +108,16 @@ unchanged.
 
 ## Live Spans
 
-Use `startSpan()`, `startTool()`, or `startGeneration()` when you want the SDK to measure work from a handle and finish it later:
+Use `startSpan()`, `startTool()`, `startGeneration()`, or a typed span helper such as `startRetrieval()` when you want the SDK to measure work from a handle and finish it later. Retrieval, embedding, reranking, and guardrail checks use `startRetrieval()`, `startEmbedding()`, `startReranker()`, and `startGuardrail()`; `startSpan()` is for other app logic:
 
 ```typescript
-const span = trace.startSpan({ name: "retrieve-context", input: query });
+const span = trace.startRetrieval({ name: "search-knowledge-base", input: query });
 try {
   const docs = await retrieve(query);
-  span.end({ output: docs });
+  span.end({
+    output: { count: docs.length },
+    retrievalDocuments: docs.map((doc) => ({ id: doc.id, content: doc.text })),
+  });
 } catch (error) {
   span.end({ error });
   throw error;
@@ -142,16 +145,16 @@ You can also create a trace handle first and record work on it over time:
 ```typescript
 const trace = lemma.trace({ name: "support-agent", input: userMessage });
 
-const span = trace.startSpan("retrieve-context");
-const docs = await retrieve(userMessage);
+const span = trace.startSpan("handle-refund");
+const order = await lookupOrder(orderId);
 span.recordTool({
-  name: "search_docs",
-  input: { query: userMessage },
-  output: docs,
-  toolParameters: { query: "string" },
+  name: "lookup_order",
+  input: { orderId },
+  output: order,
+  toolParameters: { orderId: "string" },
 });
 span.end({
-  output: { count: docs.length },
+  output: { status: order.status },
 });
 
 await trace.end({ output: "final answer" });

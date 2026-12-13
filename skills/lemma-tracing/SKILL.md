@@ -35,7 +35,7 @@ Every integration must satisfy this product contract:
 - LLM calls are generation children: `recordGeneration(...)` / `record_generation(...)` or `startGeneration(...)` / `start_generation(...)`.
 - Tool invocations are tool children: `recordTool(...)` / `record_tool(...)` or `startTool(...)` / `start_tool(...)`.
 - A background tool's answer that arrives in a later trace is `recordToolResult(...)` / `record_tool_result(...)` with the same tool call ID as the original call. It takes no input.
-- Retrieval, embedding, reranking, and guardrail checks are typed spans: `startRetrieval(...)` / `recordRetrieval(...)` (Python `start_retrieval` / `record_retrieval`, Go `StartRetrieval` / `RecordRetrieval`) and the matching `Embedding`, `Reranker`, and `Guardrail` helpers. Pass the documents a search returned as `retrievalDocuments` / `retrieval_documents`, the embedding or reranker model as `model`, the reranker's documents as `rerankerInputDocuments` / `rerankerOutputDocuments`, and a guardrail's result as `guardrailTriggered` / `guardrail_triggered`. See [Typed Spans](references/direct-sdk.md#typed-spans).
+- Retrieval, embedding, reranking, and guardrail checks are typed spans: `recordRetrieval(...)` / `record_retrieval(...)` or `startRetrieval(...)` / `start_retrieval(...)`, and the matching `Embedding`, `Reranker`, and `Guardrail` helpers. See [Typed Spans](references/direct-sdk.md#typed-spans).
 - Planning, routing, and other app logic are generic spans: `recordSpan(...)` / `record_span(...)` or `startSpan(...)` / `start_span(...)`. Do not record retrieval, embedding, reranking, or a guardrail check as a generic span.
 - Nested work is recorded on the parent span handle when it should appear under that parent.
 

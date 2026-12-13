@@ -62,10 +62,15 @@ falls back to `LEMMA_RELEASE`. Empty or invalid values are omitted.
 
 ```python
 def run(trace):
-    span = trace.start_span(name="retrieve-context", input=query)
+    span = trace.start_retrieval(name="search-knowledge-base", input=query)
     try:
         docs = retrieve(query)
-        span.end(output={"count": len(docs)})
+        span.end(
+            output={"count": len(docs)},
+            retrieval_documents=[
+                {"id": doc.id, "content": doc.text} for doc in docs
+            ],
+        )
         return docs
     except Exception as error:
         span.end(status="ERROR", error=error)
