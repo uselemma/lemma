@@ -201,7 +201,7 @@ trace.recordGeneration({
 await trace.end({ output: response.text });
 ```
 
-Record retrieval on a handle with `trace.startRetrieval(...)`, as in [Typed Spans](#typed-spans).
+Record retrieval on a handle with `trace.startRetrieval(...)`; [Typed Spans](#typed-spans) lists the helpers and [Callback Trace](#callback-trace) shows the documents.
 
 Do not invent a final trace duration before the work is done. The SDK knows the final elapsed time when `trace.end(...)` runs. Pass `durationMs` only if the application has already measured the completed operation.
 
@@ -260,33 +260,51 @@ Retrieval, embedding, reranking, and guardrail checks each have a typed span. Us
 
 The helpers are on the TypeScript trace and span handles and the Python trace context and `TraceHandle`. Go has the same helpers on its trace and span, such as `StartRetrieval` and `RecordGuardrail`. They need `@uselemma/tracing` 7.16.0, `uselemma-tracing` 7.16.0, or the Go module v0.2.0 or later.
 
+[Callback Trace](#callback-trace) shows a retrieval with its documents. The other three kinds, recorded after the work finished:
+
 ```typescript
-const span = trace.startRetrieval({
-  name: "search-knowledge-base",
+trace.recordEmbedding({
+  name: "embed-query",
   input: query,
+  model: "text-embedding-3-small",
+  provider: "openai",
 });
 
-const hits = await vectorStore.search(query);
-span.end({
-  output: { count: hits.length },
-  retrievalDocuments: hits.map((hit) => ({
-    id: hit.id,
-    content: hit.text,
-    score: hit.score,
-  })),
+trace.recordReranker({
+  name: "rerank-results",
+  model: "rerank-v3.5",
+  rerankerInputDocuments: candidates,
+  rerankerOutputDocuments: ranked,
+});
+
+trace.recordGuardrail({
+  name: "check-policy",
+  input: draftAnswer,
+  output: verdict,
+  guardrailTriggered: verdict.blocked,
 });
 ```
 
 ```python
-span = trace.start_retrieval(name="search-knowledge-base", input=query)
+trace.record_embedding(
+    name="embed-query",
+    input=query,
+    model="text-embedding-3-small",
+    provider="openai",
+)
 
-hits = vector_store.search(query)
-span.end(
-    output={"count": len(hits)},
-    retrieval_documents=[
-        {"id": hit.id, "content": hit.text, "score": hit.score}
-        for hit in hits
-    ],
+trace.record_reranker(
+    name="rerank-results",
+    model="rerank-v3.5",
+    reranker_input_documents=candidates,
+    reranker_output_documents=ranked,
+)
+
+trace.record_guardrail(
+    name="check-policy",
+    input=draft_answer,
+    output=verdict,
+    guardrail_triggered=verdict["blocked"],
 )
 ```
 

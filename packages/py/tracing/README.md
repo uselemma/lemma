@@ -78,6 +78,20 @@ def run(trace):
         raise
 ```
 
+Embedding, reranking, and guardrail checks have the same kind of helper:
+`start_embedding` / `record_embedding`, `start_reranker` / `record_reranker`,
+and `start_guardrail` / `record_guardrail`. Use `start_span` only for other app
+logic. For example, a guardrail that already ran:
+
+```python
+trace.record_guardrail(
+    name="check-policy",
+    input=draft_answer,
+    output=verdict,
+    guardrail_triggered=verdict["blocked"],
+)
+```
+
 Live handles know their start time when created and their end time when
 `.end()` is called, so you usually do not pass `duration_ms`. Pass
 `duration_ms` only when replaying historical work or overriding the measured
