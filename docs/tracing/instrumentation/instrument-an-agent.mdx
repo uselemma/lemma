@@ -18,7 +18,7 @@ One agent execution is one `lemma.trace()` call. Record model calls, tool calls,
 ```text
 support-agent                  <- trace root (input, output, agent name, thread, user)
 ├── retrieve-context           <- retrieval span (query, documents)
-├── search_docs                <- tool call (query, docs)
+│   └── search_docs            <- tool call (query, docs)
 ├── lookup_order               <- tool call (user ID, order)
 └── answer                     <- generation (model, prompt, completion)
 ```
@@ -130,7 +130,7 @@ The client reads both variables from the environment. The examples assume you al
   </Step>
 
   <Step title="Add a retrieval span">
-    Use a retrieval span for the search that finds context for the model. For other app work that is not a model call or tool call, use a [generic span](/tracing/instrumentation/spans).
+    Use a retrieval span for the search that finds context for the model, and record the search tool under it. For other app work that is not a model call or tool call, use a [generic span](/tracing/instrumentation/spans).
 
     <Tabs>
       <Tab title="TypeScript">
@@ -141,6 +141,13 @@ The client reads both variables from the environment. The examples assume you al
         });
 
         const docs = await searchDocs(req.message);
+        retrieve.recordTool({
+          name: "search_docs",
+          input: { query: req.message },
+          output: docs,
+          durationMs: 45,
+          toolParameters: { query: "string" },
+        });
 
         retrieve.end({
           output: { count: docs.length },
@@ -157,6 +164,14 @@ The client reads both variables from the environment. The examples assume you al
         )
 
         docs = search_docs(message)
+        trace.record_tool(
+            name="search_docs",
+            input={"query": message},
+            output=docs,
+            duration_ms=45,
+            tool_parameters={"query": "string"},
+            parent_id=retrieve.id,
+        )
 
         retrieve.end(
             output={"count": len(docs)},
@@ -167,23 +182,15 @@ The client reads both variables from the environment. The examples assume you al
       </Tab>
     </Tabs>
 
-    `retrievalDocuments` / `retrieval_documents` takes strings or objects with `content` and optional `id`, `score`, and `metadata`. Pass `durationMs` / `duration_ms` when you already measured the retrieval time. If you omit it, the SDK records timestamps and Lemma can allocate missing child durations from the parent.
+    In TypeScript, a tool recorded on the retrieval handle nests under it. In Python, pass the handle’s `id` as `parent_id`. `retrievalDocuments` / `retrieval_documents` takes strings or objects with `content` and optional `id`, `score`, and `metadata`. Pass `durationMs` / `duration_ms` when you already measured the retrieval time. If you omit it, the SDK records timestamps and Lemma can allocate missing child durations from the parent.
   </Step>
 
   <Step title="Record each tool call">
-    Record tools after they return so you can include both arguments and results.
+    Record the remaining tools after they return so you can include both arguments and results. `search_docs` is already recorded under the retrieval span.
 
     <Tabs>
       <Tab title="TypeScript">
         ```typescript
-        trace.recordTool({
-          name: "search_docs",
-          input: { query: req.message },
-          output: docs,
-          durationMs: 45,
-          toolParameters: { query: "string" },
-        });
-
         const order = await lookupOrder(req.userId);
         trace.recordTool({
           name: "lookup_order",
@@ -195,14 +202,6 @@ The client reads both variables from the environment. The examples assume you al
       </Tab>
       <Tab title="Python">
         ```python
-        trace.record_tool(
-            name="search_docs",
-            input={"query": message},
-            output=docs,
-            duration_ms=45,
-            tool_parameters={"query": "string"},
-        )
-
         order = lookup_order(user_id)
         trace.record_tool(
             name="lookup_order",
