@@ -9,7 +9,7 @@ meta:
   audience: "People reading the Lemma docs"
 ---
 
-<Update label="December 9, 2026" tags={["Improvements", "[Tracing]", "[Connections]", "[Guides]", "[Reference]"]} rss={{ title: "Slack issue digest page, and length caps on identifier fields" }}>
+<Update label="December 9, 2026" tags={["Improvements", "[Tracing]", "[Connections]", "[Guides]", "[Reference]", "[Platform]", "[Getting started]"]} rss={{ title: "Slack issue digest page, and length caps on identifier fields" }}>
 
   ## Tracing
 
@@ -31,9 +31,17 @@ meta:
   - **Status codes:** The `400` line lists an identifier field over its cap.
   - **Triage sheet:** [Triage sheet](/reference/triage-output) gives the limits of `lemma-triage` 0.2.1.
 
+  ## Platform
+
+  - **Issue digest:** [Platform overview](/platform/overview), [Concepts](/platform/concepts), [Issues](/platform/issues), and [Artifacts](/platform/artifacts) say “issue digest” where they said issue alerts or Issue Briefs.
+
+  ## Getting started
+
+  - **Slack card:** [Introduction](/getting-started/introduction) says a daily or weekly issue digest, where it said issue alerts and optional Issue Briefs.
+
 </Update>
 
-<Update label="December 8, 2026" tags={["New releases", "[Guides]", "[Reference]"]} rss={{ title: "The lemma-triage skill replaces lemma-brief" }}>
+<Update label="December 8, 2026" tags={["New releases", "Bug fixes", "[Guides]", "[Reference]", "[Tracing]"]} rss={{ title: "The lemma-triage skill replaces lemma-brief, and 429 retries honor Retry-After" }}>
 
   ## Guides
 
@@ -44,26 +52,45 @@ meta:
 
   - **Triage sheet:** [Triage sheet](/reference/triage-output) replaces Brief output. It specifies what puts an issue in each group, the views you can type, what each action writes to Lemma, and the limits of version 0.2.0.
 
+  ## Tracing
+
+  - **Rate-limited uploads:** [Delivery and retries](/tracing/instrumentation/traces#delivery-and-retries) says a 429 with a numeric `Retry-After` waits at least that long when the retry fits the delivery budget. If it can’t fit, the SDK drops the trace and reports the reason.
+
 </Update>
 
-<Update label="December 7, 2026" tags={["Improvements", "Bug fixes", "[Tracing]", "[Reference]"]} rss={{ title: "Name and error length caps in the trace contract" }}>
+<Update label="December 7, 2026" tags={["Improvements", "Bug fixes", "[Tracing]", "[Reference]", "[Connections]", "[Integrations]"]} rss={{ title: "Webhook signatures include the send time, and servers finish open traces on shutdown" }}>
 
   ## Tracing
 
   - **Go payload size:** [Understand delivery](/tracing/instrumentation/go#understand-delivery) says the Go client sends identifier fields such as names, IDs, `model`, and `provider` uncapped, and that Lemma cuts a trace or span name longer than 1,024 characters.
+  - **Shutdown:** [Stop a long-running server](/tracing/instrumentation/traces#stop-a-long-running-server) shows how a TypeScript server awaits `lemma.shutdown()` on stop so open traces are sent. [Traces are missing after a server stops or restarts](/tracing/troubleshooting/common-issues#traces-are-missing-after-a-server-stops-or-restarts) points there.
+  - **Dropped traces:** [Delivery and retries](/tracing/instrumentation/traces#delivery-and-retries) says drops in the minute after a warning are counted. In TypeScript, `lemma.droppedTraceCount()` returns how many that client has dropped, and `LEMMA_DEBUG=1` logs every dropped trace.
+  - **Detached calls:** A detached span, generation, or tool needs the `traceId` of a trace this client started and hasn’t ended. Pass the parent as `parentSpanId` or `parentId`. See [Spans](/tracing/instrumentation/spans).
+  - **Provider:** [Generations](/tracing/instrumentation/generations) sets `provider`. In TypeScript, `llmProvider` is deprecated, and when a call sets both, the SDK sends `provider`.
 
   ## Reference
 
   - **Name and error caps:** [Size caps and serialization](/reference/trace-contract#size-caps-and-serialization) gives the 1,024-character cap on trace and span `name` and the 131,072-character cap on trace and span `error`. Ingest keeps the start of a longer value, appends `…[truncated N chars]`, and stores the trace.
   - **Oversized spans:** The same section says ingest truncates the largest content fields of a span over 5&nbsp;MiB until it fits, and stores the trace.
+  - **TypeScript span budget:** The same section says the TypeScript SDK trims a span over 2&nbsp;MiB as sent and marks trimmed JSON with `kind: "span_cap"`. A span that still doesn’t fit after ingest’s cuts is rejected with HTTP 413.
   - **Go string cap:** The same section says the Go SDK’s 65,536-character cap doesn’t apply to identifier fields such as names, IDs, `model`, or `provider`.
   - **Payload byte cap fields:** [Payload shaping hooks and sentinels](/reference/trace-contract#payload-shaping-hooks-and-sentinels) lists every field the payload byte cap truncates, including `tools[].description` and `tools[].parameters`. Only the Python and Go SDKs truncate `error`, `tool_description`, and `user_facing_message`.
   - **Ingest truncation sentinel:** [Payload shaping hooks and sentinels](/reference/trace-contract#payload-shaping-hooks-and-sentinels) lists the `ingest_span_cap` sentinel `kind`, which marks a JSON value ingest truncated to fit a span under its 5&nbsp;MiB cap.
   - **Setup command:** [Where the lemma server goes for each coding agent](/reference/setup-command#where-the-lemma-server-goes-for-each-coding-agent) gives `https://api.uselemma.ai/mcp` as the URL setup writes for the `lemma` server. A `lemma` server at `/mcp/` keeps working, and running setup again replaces it unless it sends an API key.
 
+  ## Connections
+
+  - **Webhook signature:** [Configure webhook verification](/connections/webhooks) checks `X-Lemma-Signature-V2` over the timestamp, a `.`, and the raw body, and rejects a timestamp more than five minutes from your clock. `X-Lemma-Signature` still signs the body only. Ask [Lemma support](mailto:support@uselemma.ai) to confirm older deliveries have finished before you require V2.
+  - **Webhook events:** The same page lists `issue.merged` with the other issue events, and [Issues](/platform/issues) points at that list.
+  - **MCP URL:** [Lemma MCP](/connections/mcp) gives `https://api.uselemma.ai/mcp` for each client. A server saved at `/mcp/` still connects.
+
+  ## Integrations
+
+  - **Agent name:** [Vercel AI SDK](/integrations/vercel-ai) says `vercelAI({ agentName })` names traces that don’t set `functionId`, and a call’s own `functionId` wins.
+
 </Update>
 
-<Update label="December 6, 2026" tags={["New releases", "[Guides]", "[Reference]"]} rss={{ title: "Check Lemma issues against your code from your coding agent" }}>
+<Update label="December 6, 2026" tags={["New releases", "Improvements", "[Guides]", "[Reference]", "[Tracing]"]} rss={{ title: "Check issues against your code, and record a tool result from a later run" }}>
 
   ## Guides
 
@@ -73,9 +100,21 @@ meta:
 
   - **Brief output:** [Brief output](/reference/brief-output) specifies each tag, verdict, and choice in a finding, what each choice writes to Lemma, and the limits of version 0.1.0.
 
+  ## Tracing
+
+  - **Later tool result:** [Record a result that arrives in a later run](/tracing/instrumentation/tool-calls#record-a-result-that-arrives-in-a-later-run) shows how to record a background tool’s call, with its arguments, in the first trace, then record the answer in a later trace with `recordToolResult()` or `record_tool_result()`. [Go](/tracing/instrumentation/go) shows `RecordToolResult`. A result takes no arguments, and Lemma doesn’t count it as a second tool call. [Building high-quality traces](/guides/building-high-quality-traces) points at that case.
+
 </Update>
 
-<Update label="December 2, 2026" tags={["Improvements", "Bug fixes", "[Connections]", "[Tracing]", "[Integrations]", "[Reference]", "[Guides]", "[Platform]"]} rss={{ title: "Slack alerts, reserved metadata keys, and cancelled runs in analytics" }}>
+<Update label="December 4, 2026" tags={["Improvements", "[Reference]"]} rss={{ title: "Trace contract documents deferred tool results" }}>
+
+  ## Reference
+
+  - **Deferred tool results:** [Deferred tool results](/reference/trace-contract#deferred-tool-results) shows a background tool that answers after its trace has ended as two tool spans with one `tool_call_id`. The later span sets `deferred_result` to true, carries `output` or `error`, and omits `input`.
+
+</Update>
+
+<Update label="December 2, 2026" tags={["Improvements", "Bug fixes", "[Connections]", "[Tracing]", "[Integrations]", "[Reference]", "[Guides]", "[Platform]"]} rss={{ title: "Slack alerts, reserved metadata keys, cancelled runs, the trace contract, and ingest troubleshooting" }}>
 
   ## Connections
 
@@ -87,7 +126,7 @@ meta:
   - **Streaming in Python:** [Streaming in Python](/tracing/instrumentation/traces#streaming-in-python) shows how to trace a streamed response with a `TraceHandle`, since a callback trace is sent when its callback returns, before a returned generator is read.
   - **Go delivery:** [Understand delivery](/tracing/instrumentation/go#understand-delivery) gives the Go client’s 4-second request timeout, the 10-second limit for `End`, the 65,536-character string cap, and the `*lemma.IngestError` that `End`’s error wraps when Lemma rejects a trace. [Record failures](/tracing/instrumentation/go#record-failures) says a second `trace.End` resends a trace whose send failed.
   - **Smoke test and verify flag:** [Run a smoke test](/tracing/troubleshooting/debug-mode#run-a-smoke-test) says how to confirm the smoke test’s trace on the Traces page, and how to read the result on `@uselemma/tracing` 7.15.0 and `uselemma-tracing` 7.15.1 and earlier, which also request a retired status route. The page also says `LEMMA_DEBUG_VERIFY` makes no request from `@uselemma/tracing` 7.15.1 and `uselemma-tracing` 7.15.2.
-  - **Ingest status codes:** [Missing traces](/tracing/troubleshooting/debug-mode#missing-traces) corrects what each status on a `trace ingest failed` line means, such as a `404` “Project not found” for a wrong project ID, and says to trust the status and body over the SDK’s `hint`.
+  - **Ingest status codes:** [Missing traces](/tracing/troubleshooting/debug-mode#missing-traces) says what each status on a `trace ingest failed` line means, such as a `404` “Project not found” for a wrong project ID. From `@uselemma/tracing` 7.15.3 and `uselemma-tracing` 7.15.3, the `hint` and a `dropped trace` warning name that cause, and the warning repeats the body’s `detail`. On earlier versions, trust the status and body over the `hint`.
 
   ## Integrations
 
@@ -97,6 +136,7 @@ meta:
   ## Reference
 
   - **Canonical v1 trace contract:** [Trace contract](/reference/trace-contract) now documents the canonical `schema_version: 1` wire format with schema-generated field tables and fixture examples, transport headers (`User-Agent`, `Content-Encoding: gzip`), size caps (32&nbsp;MiB request, 5&nbsp;MiB span, 65,536-character string, `[binary N bytes]`), all 7 span kinds, `tool_call_id` deduplication, `finish_reason`, `time_to_first_token_ms`, payload shaping hooks (`before_send`, `max_payload_bytes`), and TypeScript, Python, and Go SDK field mappings. [Analytics telemetry](/reference/analytics-telemetry) aligns its signal and upgrade tables with `v1`.
+  - **Python values:** [Values the Python SDK replaces](/reference/trace-contract#values-the-python-sdk-replaces) says which values become `[unserializable: <type>]`, that `NaN` and infinities are sent as `null`, and how a pydantic model, a dataclass, a LangChain message or document, a datetime, an enum, a set, and any other object is sent.
   - **Reserved keys:** [Reserved keys](/reference/trace-contract#reserved-keys) says Lemma reserves `lemma` and keys starting with `lemma.` in metadata and attributes, lists the keys Lemma sets, and explains why Lemma reads such a key of yours as its own.
   - **Provenance attributes:** [Provenance attributes](/reference/analytics-telemetry#provenance-attributes) says the SDKs set `lemma.sdk.language` and `lemma.sdk.integration` on child spans, and lists `coding-agent` as an integration value. [Client fields vs ingest normalization](/reference/trace-contract#client-fields-vs-ingest-normalization) maps `trace.release` to `lemma.release`.
   - **Cancelled runs in analytics:** [Cancelled runs](/reference/analytics-query#cancelled-runs) lists the `cancelled` measure on `trace.processed`, `generation.completed`, `tool.called`, and `span.errored`, and the `run_status` dimension on `trace.processed`. [Error rates in preset views](/reference/analytics-query#error-rates-in-preset-views) gives the formulas that leave cancelled runs out.
@@ -148,6 +188,7 @@ meta:
   ## Guides
 
   - **Querying analytics:** [Querying analytics](/guides/query-analytics) uses the corrected catalog route and snake_case keys on MCP, and [Preset views](/guides/query-analytics#preset-views) gives the corrected route and the `get_project_analytics` MCP tool.
+  - **Examples:** [Examples](/guides/examples) runs one TypeScript question from the repo root with `pnpm example direct-sdk "How do I instrument a Vercel AI agent?"` after `pnpm install`. That command builds the local tracing package first. To chat over several turns, follow the page’s [Interactive prompt](https://github.com/uselemma/lemma/blob/main/examples/README.md#interactive-prompt).
 
 </Update>
 
@@ -182,6 +223,48 @@ meta:
   ## Guides
 
   - **Setup steps in guides:** [Querying analytics](/guides/query-analytics) corrects where to create the organization API key it needs: under **Developer → API keys** in your organization settings. The [Langfuse](/guides/migrations/langfuse), [OpenTelemetry](/guides/migrations/opentelemetry), and [Raindrop](/guides/migrations/raindrop) migration guides point to [Instrument an agent](/tracing/instrumentation/instrument-an-agent#before-you-start) for the install and credentials.
+
+</Update>
+
+<Update label="November 29, 2026" tags={["New releases", "Improvements", "[Tracing]", "[Integrations]", "[Connections]", "[Reference]"]} rss={{ title: "Setup starts from an agent prompt, and failed uploads name the drop" }}>
+
+  ## Tracing
+
+  - **Agent prompt:** [Send your first trace](/tracing/instrumentation/setup) starts with a prompt you paste into a coding agent. You approve in the browser. The agent saves an ingest key and connects itself to Lemma.
+  - **Manual setup:** [Set up manually](/tracing/instrumentation/setup#set-up-manually) is the path when you can’t run `npx`. [Instrument an agent](/tracing/instrumentation/instrument-an-agent) holds the SDK install and the first trace.
+  - **Dropped traces:** [Delivery and retries](/tracing/instrumentation/traces#delivery-and-retries) logs `dropped trace` with the status or the network error when an upload fails. Drops during the next minute are counted on the following warning.
+  - **Base URL:** [No traces in Lemma](/tracing/troubleshooting/common-issues#no-traces-in-lemma) says the SDK reads `LEMMA_BASE_URL` when you don’t pass `baseUrl` or `base_url`. Passing either ignores `LEMMA_BASE_URL`.
+
+  ## Integrations
+
+  - **Async flush:** [LangChain](/integrations/langchain) `ainvoke()` returns before delivery finishes. Await `aflush()` before a short-lived process returns. Async [OpenAI Agents](/integrations/openai-agents) does the same with `aforce_flush()`. [Mastra](/integrations/mastra) `flush()` waits for the exporter you registered.
+
+  ## Connections
+
+  - **Sign in:** [Lemma MCP](/connections/mcp) connects a coding agent by signing in, so the agent acts as you. A machine with no person to sign in still uses an organization API key.
+
+  ## Reference
+
+  - **Setup command:** [Setup command](/reference/setup-command) lists `start` and `wait`, the files they write, and how each coding agent loads the `lemma` server.
+
+</Update>
+
+<Update label="November 23, 2026" tags={["Improvements", "[Connections]", "[Guides]", "[Integrations]"]} rss={{ title: "Slack alerts skip resolve and reopen, and AI SDK v7 passes thread ids to vercelAI" }}>
+
+  ## Connections
+
+  - **Alert rule:** [Slack](/connections/slack) says an issue gets at most one yellow alert and one red alert. Red can come first. Slack doesn’t post when the issue is resolved, dismissed, or reopens. [Webhooks](/connections/webhooks) report those changes.
+  - **Where to read it:** [Issues](/platform/issues), [Concepts](/platform/concepts), [Monitors](/platform/monitors), and [Turning issues into fixes](/guides/turning-issues-into-fixes) point to [when Slack alerts](/connections/slack).
+
+  ## Guides
+
+  - **Reopen:** [Turning issues into fixes](/guides/turning-issues-into-fixes) says to catch a reopen on the `issue.reopened` webhook or on **Issues**.
+  - **Linear comment:** [Turning issues into fixes](/guides/turning-issues-into-fixes) says a reopen from matching evidence adds one comment on the linked [Linear](/connections/linear) ticket.
+
+  ## Integrations
+
+  - **AI SDK v7:** On [Vercel AI SDK](/integrations/vercel-ai), pass `threadId` and `userId` in `vercelAI({ metadata })`. AI SDK v7 has no `telemetry.metadata`. Lemma doesn’t read those ids from `runtimeContext`.
+  - **LangGraph:** The [LangGraph](/integrations/langgraph) TypeScript snippet defines graph state with `Annotation.Root`.
 
 </Update>
 
