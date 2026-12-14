@@ -9,7 +9,15 @@ meta:
   audience: "People using the Lemma dashboard and API"
 ---
 
-<Update label="December 9, 2026" tags={["New releases", "[Slack]"]} rss={{ title: "Daily and weekly issue digests replace per-issue Slack alerts" }}>
+<Update label="December 11, 2026" tags={["Improvements", "[Slack]"]} rss={{ title: "Instrumentation digests ask for a fix plan before code changes" }}>
+
+  ## Slack
+
+  - **Fix plan:** The instrumentation digest’s **Paste into your coding agent** prompt asks the agent to check the findings against your code and propose a plan for you to approve before it changes any code.
+
+</Update>
+
+<Update label="December 9, 2026" tags={["New releases", "Improvements", "Bug fixes", "[Slack]", "[Dashboard]", "[Traces]", "[API]", "[MCP]"]} rss={{ title: "Daily and weekly issue digests replace per-issue Slack alerts, and monitors show judged traces" }}>
 
   ## Slack
 
@@ -18,24 +26,688 @@ meta:
   - **Daily by default:** Lemma moved every existing project to **Daily**, which covers the day before. A project with the digest turned off stays off.
   - **Weekly:** Set **How often** to **Weekly** in the project’s **Issue digest** settings to get one digest each Monday about the week before.
   - **Agent health:** The weekly issue digest adds an [Agent health](/connections/slack#agent-health-in-the-weekly-issue-digest) section. It shows the share of each agent’s checked runs that had a problem last week, day by day.
+  - **Instrumentation digest:** An instrumentation digest lists findings in a table: the finding, what it breaks, **Must fix** or **Should fix**, and how many sampled traces failed. The channel message shows at most six findings. The thread reply holds the fix plan.
+
+  ## Dashboard
+
+  - **Setting up:** While a [monitor](/platform/monitors) is still reading traces, the chip says **Setting up** and the panel says **Finding traces that fit.** Issue and trace counts stay hidden until results show.
+  - **Backfill:** While a monitor is **Backfilling**, it shows how many retained traces it has judged out of the total, once that total is known. Until then it says **Backfilling past traces**.
+
+  ## Traces
+
+  - **Long lists:** You can read a span that has a very long message, tool, or attribute list.
+
+  ## API
+
+  - **Identifier length:** Ingest refuses an identifier field or identity key longer than 1,024 characters with a `400` that names the field. It stores nothing, and it does not answer `413`. See [Size caps and serialization](/reference/trace-contract#size-caps-and-serialization).
+
+  ## MCP
+
+  - **Tool titles:** Each tool in the MCP catalog includes a title, the summary of its API operation.
+  - **Direct catalog:** `POST /mcp/direct` lists every tool with those titles. It leaves out `search_tools`, `list_tools`, and `call_tool`, and a `tools` query doesn’t change the list. See [Lemma MCP server](/connections/mcp).
 
 </Update>
 
-<Update label="December 2, 2026" tags={["New releases", "[Slack]"]} rss={{ title: "Slack alerts reply with evidence in their thread" }}>
+<Update label="December 8, 2026" tags={["Improvements", "Bug fixes", "[Traces]", "[Inspect]", "[Dashboard]", "[Slack]"]} rss={{ title: "A sent trace id opens once processing finishes" }}>
+
+  ## Traces
+
+  - **Sent id:** Opening a [trace](/platform/traces) by the id you sent shows that trace once processing finishes. The address keeps the id you opened.
+
+  ## Inspect
+
+  - **That trace:** [Inspect](/platform/inspect) uses the trace’s Lemma id, so opening by the id you sent doesn’t fail.
+  - **Trace check:** Opening Inspect on a trace no longer fails before the conversation starts.
+  - **Share:** Clicking inside **Share conversation** keeps Inspect open. **Save access** closes the share dialog and leaves Inspect open.
+
+  ## Dashboard
+
+  - **No traces yet:** A monitor learning an agent that has sent no traces says “No traces from this agent yet.” on the card, the overview, and the trace table. See [Monitors](/platform/monitors).
+  - **Duplicate names:** A custom monitor name that matches another live monitor on that agent shows “This agent already has a monitor with this name.” A group name that matches another group on the board shows “This project already has a group with this name.” You can still save.
+  - **Text length:** A monitor or group name stops at 120 characters. **Which traces count**, **Scenario**, **What this monitor looks for**, and **What counts as an issue** stop at 2,000 characters. The API rejects a longer value, and a counter appears once the field reaches 1,600.
+  - **Unsaved edits:** Closing **Edit monitor** or a trace feedback reason with unsaved changes asks “Discard unsaved edits?” **Cancel** keeps the draft.
+  - **Shared view:** A Monitors link keeps the open tab, **Percent** or **Count**, the board’s agent and group, and the timeframe. `?tab=traces` opens the Traces tab.
+
+  ## Slack
+
+  - **Brief cadence:** Projects on weekly [Issue Briefs](/connections/slack) are daily now, so the brief covers the prior 24 hours each day. A new Slack connection starts briefs on daily. You can set weekly again in Slack settings.
+
+</Update>
+
+<Update label="December 7, 2026" tags={["Improvements", "Bug fixes", "[Traces]", "[API]", "[Webhooks]", "[Issues]", "[Slack]", "[Dashboard]", "[Artifacts]", "[Analytics]", "[API keys]", "[Settings]"]} rss={{ title: "MCP works at either URL, and webhook signatures include the send time" }}>
+
+  ## Traces
+
+  - **Search window:** Keyword search on [traces](/platform/traces) matches spans created in the selected time range.
+  - **OR:** A search that uses OR says OR groups are not supported, and to run separate searches.
+  - **Still processing:** A trace that is stored but not ready yet shows **Trace still processing** with **Retry**, and the read is HTTP 409. A missing trace stays HTTP 404.
+  - **Select all:** When every loaded row is selected and more traces match, the list offers to select every matching trace. Delete is not available for that full selection.
+  - **Delete:** **Delete** asks you to confirm, then removes the traces, their spans, and their issue occurrences. A trace the server did not delete stays selected.
+
+  ## API
+
+  - **Trace id:** Trace reads, search, a single delete, and a batch delete accept the id the SDK returned or Lemma’s id.
+  - **MCP URL:** `https://api.uselemma.ai/mcp` and `https://api.uselemma.ai/mcp/` both serve MCP, and a token for either path works on either path.
+  - **Authorization:** `Authorization` accepts the Bearer scheme in any letter case.
+  - **SDK ingest:** On SDK ingest, a span over 5&nbsp;MiB is shortened and the trace is stored. A span that still doesn’t fit is HTTP 413. A name longer than 1,024 characters, or an error longer than 131,072 characters, is cut, and the trace is stored.
+  - **Retry-After:** A rate-limited ingest response includes `Retry-After` set to the seconds left in the current window.
+
+  ## Webhooks
+
+  - **Signature:** Each delivery includes `X-Lemma-Signature-V2`, over the timestamp, a `.`, and the raw body, and `X-Lemma-Signature`, over the raw body. See [Webhooks](/connections/webhooks).
+
+  ## Issues
+
+  - **Search:** The [issues](/platform/issues) search keeps a space you type, so the words stay separate.
+  - **Copy:** **Copy to markdown** copies the issue and its 10 most recent occurrences as Markdown.
+  - **Empty release:** A release filter that matches nothing keeps the issues list.
+  - **Dismiss:** Opening **Dismiss** starts with an empty reason and detail.
+  - **Stale tab:** A resolve, dismiss, or similar action from a tab that is behind says the issue was changed elsewhere and shows its current state.
+
+  ## Slack
+
+  - **Monitor alerts:** Project Slack settings and setup say the channel receives this project’s monitor alerts.
+  - **Reconnect:** Reconnecting Slack to a different workspace clears project channels that belonged to the previous workspace.
+  - **One post:** A monitor alert is posted once. A slow send doesn’t post it again.
+
+  ## Dashboard
+
+  - **Feedback:** A [monitor](/platform/monitors) **Feedback** tab shows one row per trace.
+  - **Mark incorrect:** **Mark incorrect** stays marked while a correction is active.
+  - **Missing monitor:** A bad or deleted monitor URL shows **Monitor not found**.
+  - **Board order:** Saving an order that leaves out a live monitor keeps that monitor on the board.
+  - **Templates:** **Added** on the Template tab follows the agent you picked.
+
+  ## Artifacts
+
+  - **Revisions:** On [Artifacts](/platform/artifacts), revision history opens an older version read only.
+  - **Missing agent:** An unknown agent link says the agent was not found.
+  - **Missing version:** A bad version link says the version was not found.
+
+  ## Analytics
+
+  - **Custom range:** A custom date range stays after you pick its dates.
+  - **Per day:** Per-day headlines divide by the calendar days in the range.
+  - **UTC:** The range uses UTC days in every time zone.
+  - **Layout:** The widget arrangement is saved for that project in this browser.
+
+  ## API keys
+
+  - **Name:** **Create New API Key** requires a name.
+
+  ## Settings
+
+  - **Project name:** A project name can be at most 100 characters.
+  - **Organization name:** An organization name can be at most 128 characters.
+  - **Sign-in code:** The sign-in page says the code expires in 10 minutes and to check spam.
+  - **Resend:** A pending invitation can be sent again.
+
+</Update>
+
+<Update label="December 6, 2026" tags={["Improvements", "Bug fixes", "[Issues]", "[Slack]", "[API]"]} rss={{ title: "Issues show priority and severity, and a merged link opens the surviving issue" }}>
+
+  ## Issues
+
+  - **Scores:** The [issues](/platform/issues) list shows **Priority** and **Severity** after **Impact**. On an issue, **Details** shows **Priority**, **Impact**, and **Severity**. **Priority** is `P0` to `P3`, and `P0` is the most urgent. It comes from severity and impact. **Severity** is **High**, **Medium**, or **Low**, from recent occurrences. **Impact** is the percent of recent threads affected. A missing value is a dash. You can’t sort or filter on **Priority** or **Severity**.
+  - **Filtered list:** Open the issue from a release-filtered list and **Priority** and **Severity** are a dash. Open it from a monitor’s issues and **Impact**, **Priority**, and **Severity** are a dash. Open the issue on its own and those rows use the unfiltered scores.
+  - **Issue read:** `GET /issues/{issue_id}` and `get_issue` return `impact_share`, `priority`, and `severity` for that unfiltered list. A write that returns the issue includes the same fields.
+  - **Summary title:** When an issue or occurrence has a summary, the list, the issue page, and the occurrence row use its title, and issue search matches that title. Without a summary, the original title stays.
+  - **Summary steps:** The issue page and an expanded occurrence show the summary’s steps, with the failing step marked. The Markdown download lists those steps under **What happened**.
+  - **Summary fields:** Issue and occurrence reads include `display_title` and `abstract`, including `list_trace_occurrences`, `list_thread_occurrences`, and `list_thread_issue_summaries`. Reads omit both when there is no summary.
+  - **Merged link:** A link to an issue Lemma merged into another opens the surviving issue, which says **The issue this link pointed to was merged into this one.**
+  - **Retired id:** A call that names an issue id Lemma merged away, or removed for retention, returns HTTP 404 `not_found` with `retirement`. `status` `merged` includes `merged_into`, the surviving issue. `status` `aged_out` does not. `merge_issues` merges nothing when an id is missing, and lists every missing id.
+
+  ## Slack
+
+  - **Download:** Downloading a merged issue from Slack says it was merged into another issue and that its occurrences moved there. Open the issue in Lemma to see the one it was merged into. See [Slack](/connections/slack).
+
+  ## API
+
+  - **Insights:** `GET /insights` and `GET /insights/{insight_id}` are no longer available, on REST or as `list_insights` and `get_insight`. `list_issues` and `get_issue` omit `insight` and `assessment`.
+
+</Update>
+
+<Update label="December 5, 2026" tags={["New releases", "Improvements", "Bug fixes", "[Issues]", "[Traces]", "[Analytics]", "[Dashboard]", "[Accounts]"]} rss={{ title: "Issue lists include priority, and a sign-in code needs an account" }}>
+
+  ## Issues
+
+  - **Priority:** `list_issues` includes `priority` from 0, most urgent, to 3, and `severity` of `high`, `medium`, or `low`. Both are scored over the last 7 days.
+  - **No recent occurrence:** An issue with no occurrence in those 7 days is priority 3 and has no severity.
+  - **Filters:** A release filter or `monitor_id` leaves `priority` and `severity` null. The list doesn’t sort or filter by them.
+  - **Resolved at:** `resolved_at` is set while the issue is resolved, and null after you reopen it.
+  - **Agent name:** On the [issues](/platform/issues) list, hovering a cut-off agent name shows the full name at once.
+
+  ## Traces
+
+  - **Stored stats:** `get_trace` and `get_trace_thread` can return `input_tokens`, `output_tokens`, `error_count`, `tool_call_count`, `estimated_cost_usd`, and `estimated_cost_basis`. Name them in `fields`. Lemma sets the cost amount only when the basis is `priced`. Counts and cost are null when the trace has no stored stats. A thread row can also name `root_span`.
+  - **Deferred result:** Ingest accepts `deferred_result` on a tool span whose answer arrives in a later trace. The span needs that call’s tool call id and an output or an error, and it has no input. Lemma doesn’t count it as another tool call. See [Deferred tool results](/reference/trace-contract#deferred-tool-results).
+  - **No monitors:** A [trace](/platform/traces) with no monitors no longer shows an empty monitors band under the header, or under the exchange in a thread.
+  - **Arrow keys:** In a thread, ← and → with ⌘, Ctrl, or Alt no longer change the exchange. Arrow keys while a control is focused stay with that control.
+
+  ## Analytics
+
+  - **Tables:** On [Analytics](/platform/analytics), a table with more than five rows scrolls in the card. Expand opens the full table.
+  - **Stats:** A headline stat shows the value and how it changed. Expand opens its chart.
+  - **Tooltips:** A chart tooltip shortens a long series name with an ellipsis.
+  - **Failed runs:** The ROI view’s daily series add `failed_runs` and `finished_runs`. `failed_runs` counts runs whose root span ended in error. `finished_runs` counts runs with a known root status that the caller did not stop. Read them with `get_project_analytics` and `view=roi`.
+
+  ## Dashboard
+
+  - **To-dos:** The to-do card no longer includes **Get the most out of Lemma**, **Review your first issue**, or **Add context about your agent**.
+
+  ## Accounts
+
+  - **Sign-in code:** **Email me a code instead** signs in an existing account. An email with no account still shows the code step, and Lemma sends no email. Create the account with sign-up, Google, GitHub, or SSO.
+
+</Update>
+
+<Update label="December 4, 2026" tags={["Bug fixes", "[Slack]", "[API]", "[Traces]", "[Dashboard]"]} rss={{ title: "Slack stops issue alerts, and older SDK traces ingest" }}>
+
+  ## Slack
+
+  - **Issue alerts:** [Slack](/connections/slack) doesn’t send issue alerts. A monitor’s own alerts are unchanged.
+
+  ## API
+
+  - **Omitted version:** `POST /traces/ingest` accepts a trace that omits `schema_version`. Any other value than `1` is HTTP 400. See [Trace contract](/reference/trace-contract).
+  - **Content type:** `application/json`, `text/plain`, and `application/x-www-form-urlencoded` ingest when the body is JSON. Omitting `Content-Type` still ingests. Any other type is HTTP 415.
+
+  ## Traces
+
+  - **Thread:** Opening a [trace](/platform/traces) that belongs to a thread shows that conversation once, already at the exchange you opened.
+  - **Retry:** If that read fails, the drawer shows the error and **Retry**.
+  - **Older tool results:** A trace from before December 2 that packed several tool results into one message shows each result’s text. A failed result shows as an error.
+
+  ## Dashboard
+
+  - **Session:** A page whose session token is rejected tries once with a new token. If you are signed out, it opens sign-in and brings you back to that page after you sign in.
+  - **Monitors panel:** The project dashboard’s Monitors panel stays loaded after the page arrives.
+  - **Delete:** Deleting a [monitor](/platform/monitors) stops its judging.
+
+</Update>
+
+<Update label="December 3, 2026" tags={["New releases", "Improvements", "Bug fixes", "[Traces]", "[Issues]", "[Dashboard]", "[Slack]", "[API]"]} rss={{ title: "Slack mentions need a reconnect, and trace search stays on processed traces" }}>
+
+  ## Traces
+
+  - **Search:** With **Show unprocessed** off, a [traces](/platform/traces) search page fills with processed traces.
+  - **Processed filter:** `POST /traces/query` and MCP `query_traces`, and `POST /traces/facets` and MCP `query_trace_facets`, accept `filters.has_issue_extraction`. `true` keeps processed traces.
+  - **Agent filter:** Filtering that list by agent counts that agent’s traces, so an empty processed list can say that unprocessed traces are hidden.
+
+  ## Issues
+
+  - **Merged link:** Opening a link to an issue Lemma merged into another issue opens that issue. Back does not return to the merged link.
+  - **Agent name:** A long agent name in the [issues](/platform/issues) table keeps its start and shortens the end. Hover the name to see all of it when it does not fit.
+
+  ## Dashboard
+
+  - **Reload:** When a project page, Setup, or the project setup dialog cannot load after an update, that view shows **Lemma was updated**. **Reload** loads the page again. On a project page, the sidebar stays up.
+  - **Retry:** Any other error rendering a project page, Setup, or that dialog shows **Something went wrong**. **Retry** tries that view again.
+
+  ## Slack
+
+  - **Mentions:** A new Slack connect, and a reconnect, lets Lemma see an @mention and the replies in that thread. A workspace that connected earlier still needs a reconnect. See [Slack](/connections/slack).
+
+  ## API
+
+  - **Trace ingest:** `POST /traces/ingest` now requires `schema_version` `1`. A body that leaves it out is HTTP 400 and is not stored. A request with no content type is HTTP 415 and is not stored. Send `Content-Type: application/json`. See [Trace contract](/reference/trace-contract).
+
+</Update>
+
+<Update label="December 2, 2026" tags={["New releases", "Improvements", "[Slack]", "[Traces]"]} rss={{ title: "Slack alerts reply with evidence, and trace ingest enforces version and size" }}>
 
   ## Slack
 
   - **Evidence reply:** Right after an alert, Lemma replies in its thread with evidence from one occurrence: quotes from the user, the agent, its system prompt, and its tool calls, each labeled by its source. A failed call shows its status and how long it ran. See [Slack](/connections/slack).
 
+  ## Traces
+
+  - **Version 1:** `POST /traces/ingest` accepts a trace whose `schema_version` is 1. A trace that sets another version returns HTTP 400. A trace that omits `schema_version` still ingests. See [Trace contract](/reference/trace-contract).
+  - **Size:** A body over 32 MiB, or a span over 5 MiB, returns HTTP 413, and that trace is not stored.
+  - **Gzip:** A body with `Content-Encoding: gzip` or `identity`, or with no content encoding, ingests. Any other encoding returns HTTP 415. A gzip body that can’t be read returns HTTP 400.
+  - **Content type:** A content type other than `application/json` returns HTTP 415. Omitting the content type still ingests.
+
 </Update>
 
-<Update label="December 1, 2026" tags={["Improvements", "[Slack]"]} rss={{ title: "Slack alerts say Urgent or Watch" }}>
+<Update label="December 1, 2026" tags={["Improvements", "Bug fixes", "[Slack]", "[Traces]", "[Issues]", "[Dashboard]", "[Analytics]", "[API]", "[Accounts]"]} rss={{ title: "Slack check-ups list each problem once, and a stopped run stays out of issues" }}>
 
   ## Slack
 
   - **Levels:** An alert for a top-priority issue says **Urgent**, marked ⚠️, and one for a priority issue says **Watch**, in place of the red and yellow dots. See [Slack](/connections/slack).
   - **Layout:** The alert shows the title and an example of what went wrong, then how many conversations it affected, when it was first seen, the agent, and its occurrences, with a two-week chart.
   - **Buttons:** **Open issue in Lemma** opens the issue, and **Download issue as Markdown** gives you its details as a file.
+  - **Check-up:** The daily instrumentation check-up lists each problem once, under **Must fix** or **Should fix**, with how many agents and traces it covers. Its thread is one **Fix plan**: numbered steps, most urgent first, then a prompt for your coding agent.
+  - **Dismiss:** That check-up ends with **Dismiss for 1 week** and **Dismiss permanently**. **Undo** turns the Slack post back on. Dismissing stops the post. The checks still run.
+  - **Checks:** The check-up no longer reports flat span nesting, a successful span missing input or output, or generations that share one generic name. A missing thread id is reported only for an agent that holds a conversation.
+  - **Unfinished model calls:** A model call that failed, timed out, or was cancelled is no longer a check-up finding.
+  - **Brief:** An Issue Brief’s headline says how many new issues the day or week had. It names the issue behind the most occurrences, and when two or more issues lead, it lists each as a share of that period. **Open project in Lemma** opens the project.
+
+  ## Traces
+
+  - **Child span duration:** A child span keeps the duration from its start and end. Lemma no longer replaces that duration with a share of the parent’s time, and the check-up no longer flags that span for it.
+
+  ## Issues
+
+  - **Cancelled runs:** Lemma does not file an issue from a run the caller stopped, and that turn does not extend the thread it is reading.
+
+  ## Dashboard
+
+  - **Cancelled runs:** A [monitor](/platform/monitors) does not judge a run the caller stopped, including while it judges traces it already stored.
+
+  ## Analytics
+
+  - **Cancelled runs:** [Analytics](/platform/analytics) error rates, and the same REST and MCP views, leave out a run the caller stopped.
+
+  ## API
+
+  - **Text search:** `query_traces` returns `match_set_truncated` when a text search stops at 10,000 matches. Narrow the time window or the filters and search again.
+  - **Unknown arguments:** MCP refuses a top-level argument the tool does not name, and the error names that argument.
+  - **Large trace text:** `get_trace` pages `agent_input` and `agent_output` when you pass `content` for that field. Follow `next_request` until it is null. REST and MCP both do this.
+  - **Large span attributes:** On MCP, `query_trace_spans` keeps a span whose attributes do not fit and replaces `attributes` with `content_ref`. Read them with `content`, and follow `next_request`. REST still returns the whole span.
+  - **Unexpected errors:** An unexpected failure on REST or MCP returns `code` `internal_error`, `retryable` false, and a `request_id`.
+  - **MCP methods:** `/mcp/` accepts POST only. GET and DELETE return HTTP 405 at once, so a client no longer waits on an idle stream.
+
+  ## Accounts
+
+  - **Waiting page:** A member waiting on an organization with no plan sees who is signed in. **Log out** leaves that account. With more than one organization, **Switch organization** is on that page.
+
+</Update>
+
+<Update label="November 30, 2026" tags={["New releases", "Improvements", "[Issues]"]} rss={{ title: "Filter issues by release" }}>
+
+  ## Issues
+
+  - **Release:** [Issues](/platform/issues) adds **Release** when the project has observed releases. Pick one or more, or **and newer** to include that release and every release first observed after it. **Unreleased** selects traces with no release. A project with no observed releases hides **Release**.
+  - **List:** The list, **Previous issue**, and **Next issue** follow that filter. A release filter shows every issue in the selection, including issues below **Less common issues live below this line**.
+  - **Names:** An **Open** or **In review** issue can get a new name when its name no longer describes the occurrences grouped there. A name that still fits stays. **Resolved** and **Dismissed** issues keep their names.
+  - **New turns:** Lemma reads a conversation’s new turns. A conversation that keeps going is read after 10 new turns. A later turn can add, change, or remove an earlier finding on that conversation.
+
+</Update>
+
+<Update label="November 29, 2026" tags={["New releases", "[Issues]"]} rss={{ title: "Issue lists can stay inside selected releases" }}>
+
+  ## Issues
+
+  - **Selected releases:** `GET /issues` and `list_issues` accept `release`, repeated up to 100 times. An empty `release` is telemetry with no release. `occurrence_count`, `trace_count`, `first_seen_at`, and `last_seen_at` count only those releases, and an issue with none of them is left out. With no `release`, the list is unchanged.
+  - **From one release:** `release_from` keeps that release and every release first observed after it. An unknown value lists no issues. It can’t be combined with `release` or `monitor_id`.
+  - **Impact:** With `release` or `release_from`, `impact_share` counts only those releases, over 90 days instead of the last 7.
+  - **Release catalog:** `GET /releases` and `list_releases` return the project’s releases, newest first, up to 200 per page.
+
+</Update>
+
+<Update label="November 24, 2026" tags={["Improvements", "Bug fixes", "[Issues]", "[Traces]", "[Billing]", "[Settings]"]} rss={{ title: "Issues show impact, and traces name the monitors that count them" }}>
+
+  ## Issues
+
+  - **Impact:** The [issues](/platform/issues) list shows **Impact**, the percent of recent threads the issue affected. An issue with no judged threads shows a dash. You can’t sort or filter by it.
+  - **Impact share:** `GET /issues` and `list_issues` return `impact_share` from 0 to 1. It is null when no thread was judged, and when the list names a monitor.
+
+  ## Traces
+
+  - **Monitor:** The [traces](/platform/traces) table’s **Monitor** column sits before **Duration**. Each badge is a live monitor that counts the trace, and it opens that monitor. Badges that don’t fit show **+N**. The cell shows a dash when no monitor counts the trace.
+
+  ## Billing
+
+  - **Checkout:** If starting checkout fails, you can start it again. The toast says **We couldn’t start checkout. Please try again.**
+
+  ## Settings
+
+  - **Linear:** **Open organization settings** on a project’s [Linear](/connections/linear) card opens that organization’s Linear settings. **Connect Linear to Lemma organization** on the dashboard opens the same page. **Connect your Lemma account with Linear** opens **Profile**.
+
+</Update>
+
+<Update label="November 23, 2026" tags={["Bug fixes", "[Slack]"]} rss={{ title: "Disconnect Slack works while a project has an alert channel" }}>
+
+  ## Slack
+
+  - **Disconnect:** An owner or admin can disconnect [Slack](/connections/slack) while a project has an alert channel. Delivery stops for the organization.
+  - **Delete organization:** Deleting the organization revokes Slack, including when a project has an alert channel.
+
+</Update>
+
+<Update label="November 22, 2026" tags={["Bug fixes", "[Billing]", "[Slack]"]} rss={{ title: "Checkout names the plan you bought" }}>
+
+  ## Billing
+
+  - **Lemma Jr.:** After checkout, the toast says you’re on Lemma Jr., with up to 2,000 issue reviews per month.
+  - **Pro:** After checkout, the toast says you’re on Pro, with up to 75,000 issue reviews per month.
+  - **Other plans:** Enterprise, or a checkout that doesn’t name a plan, says your subscription is active.
+
+  ## Slack
+
+  - **Docs links:** An instrumentation check up opens [Measure duration](/guides/building-high-quality-traces#measure-duration), [Record failures](/guides/building-high-quality-traces#record-failures), and [Input / output](/guides/building-high-quality-traces#input-/-output).
+
+</Update>
+
+<Update label="November 20, 2026" tags={["New releases", "Improvements", "Bug fixes", "[Billing]", "[Slack]", "[Issues]", "[Audit logs]", "[API]"]} rss={{ title: "Read the organization over the API, and a cancelled Slack connect returns you" }}>
+
+  ## Billing
+
+  - **Pro checkout:** After checkout, the toast says **You’re on Pro**, then “Enjoy higher usage limits, up to 75,000 issue reviews per month.”
+
+  ## Slack
+
+  - **Cancel:** Cancelling on [Slack](/connections/slack)’s consent screen returns you to setup, or to the project integrations page that started the connect.
+  - **Setup:** Setup says **Slack wasn’t connected**, with **Connect again or skip for now.**
+  - **Dashboard:** A cancel that can’t be matched to that connect opens the dashboard.
+
+  ## Issues
+
+  - **Writes:** Assignee, pin, tag, fix-link, and batch writes, and review, resolve, dismiss, and reopen, apply even when the issue changed since you read it.
+  - **Field:** A body that includes `expected_updated_at` returns HTTP 400, on REST and MCP. Omit the field.
+
+  ## Audit logs
+
+  - **MCP:** `list_audit_events` lists the same events as `GET /audit-events`. An owner, an admin, or an org-wide admin API key can call it. Lemma rejects a project-scoped key. Export the CSV with `GET /audit-events/export`.
+
+  ## API
+
+  - **Organization:** `GET /organization` returns the caller’s organization name, slug, logo, and `created_at`. The MCP tool is `get_organization`. An API key for that organization can call it.
+  - **Members:** `GET /organization/members` lists members, newest first, with name, email, and role. A member’s `id` is the user id you pass as an issue assignee. The MCP tool is `list_organization_members`.
+  - **Project id:** On REST, a `project_id` that isn’t a UUID returns HTTP 404 `not_found`, including a route that returned HTTP 400 or HTTP 500 for that id. A valid UUID is unchanged. An MCP tool whose schema checks the UUID still returns an invalid-arguments error, and `GET /otlp/authorize` still returns HTTP 400.
+
+</Update>
+
+<Update label="November 19, 2026" tags={["Improvements", "Bug fixes", "[Slack]", "[Issues]", "[Billing]", "[API]"]} rss={{ title: "Slack channel search loads later pages, and See conversation keeps the occurrence" }}>
+
+  ## Slack
+
+  - **Later pages:** The [Slack](/connections/slack) alert channel list keeps loading channels after the first page. Channels already loaded stay searchable while you type.
+  - **Loading:** The list says “Loading more channels…” while another page is in flight. A failed page says “Couldn’t load more channels.” and offers **Try again**.
+  - **Public channels:** A public channel appears even when the Lemma app is not a member of it.
+  - **Private channels:** A private channel appears only after you invite the Lemma app. The field says “For private channels, invite the Lemma app to the channel.”
+
+  ## Issues
+
+  - **See conversation:** **See conversation** keeps that occurrence on its exchange in the conversation view. [Open an occurrence](/platform/issues#open-an-occurrence) describes the span it selects.
+
+  ## Billing
+
+  - **Trial price:** The Pro trial card says “Then $350/mo billed annually when the trial ends. Downgrade to Lemma Jr. or cancel anytime.” The monthly period says “$365/mo billed monthly.”
+  - **Checkout period:** A Pro checkout that omits the period bills annually.
+
+  ## API
+
+  - **SDK versions:** `GET /projects/{project_id}/sdk-versions` lists each SDK name and version seen on ingest, with `first_seen_at` and `last_seen_at`. `last_seen_at` refreshes periodically. The route is REST only.
+  - **Unknown agent:** An unrecognized User-Agent is recorded as `sdk_name` `unknown` with `sdk_version` null.
+  - **Other projects:** A project in another organization returns HTTP 404.
+  - **Issue writes:** Assignee, pin, tag, and fix-link writes, and review, resolve, dismiss, and reopen, return HTTP 400 when the body includes `idempotency_key`, on REST and MCP. Omit the field.
+  - **Suggestion decisions:** A monitor suggestion decision returns HTTP 400 when the body includes `idempotency_key`. Omit the field.
+  - **Required keys:** `POST /issues/batch`, Linear ticket creation, and monitor corrections still require `idempotency_key`.
+
+</Update>
+
+<Update label="November 18, 2026" tags={["New releases", "Improvements", "Bug fixes", "[API]", "[Analytics]", "[Issues]", "[Traces]", "[Artifacts]", "[Dashboard]", "[Slack]"]} rss={{ title: "Issue status, analytics, and trace reads use one set of routes" }}>
+
+  ## API
+
+  - **Removed calls:** Superseded REST paths and MCP tools no longer respond, and there is no alias. That covers the old issue status and bulk routes, `read_issues`, `get_issue_markdown`, `GET /issues/{issue_id}/markdown`, `GET /traces/search`, `GET /projects/{project_id}/analytics/catalog`, `GET /projects/{project_id}/analytics?view=`, per-view paths such as `/agent-scorecard`, and `GET /projects/{project_id}/monitors/{monitor_id}`.
+
+  ## Issues
+
+  - **Review:** `review_issue` moves an open issue to `in_progress`. An existing assignee stays. `claim_unassigned` defaults to true.
+  - **Resolve:** `resolve_issue` resolves an open or `in_progress` issue. `resolution_evidence` is a `caller_attestation` or an HTTPS `deployment_reference`, and each needs an explanation of 1 to 2000 characters. Saving a pull request doesn’t resolve the issue.
+  - **Dismiss:** `dismiss_issue` requires `dismissal_reason` and a `dismissal_detail` of 1 to 2000 characters. `dismissal_reason` is `False positive`, `Working as intended`, `Test or synthetic traffic`, `Acceptable edge case`, `Known limitation`, or `Out of scope`.
+  - **Reopen:** `reopen_issue` returns an `in_progress`, `resolved`, or `dismissed` issue to `open`. An illegal status change returns 409 and changes nothing.
+  - **List:** `list_issues` returns issues that still have occurrences. Omit `status` for open and `in_progress`. `status=all` returns every status. Follow `next_request`. The cursor expires after 15 minutes.
+  - **Batch:** `batch_update_issues` applies one shared update to 1 to 50 issues. A failed id leaves the other issues applied.
+  - **Read:** `get_issue` omits the Linear ticket. `list_issue_occurrences` lists occurrences newest first. `get_issue_series` returns the daily counts.
+  - **Unsupported request:** New traces don’t file **Unsupported request**. A correct decline leaves no occurrence. A false claim that the work succeeded stays **Factual misrepresentation**. A task the agent could perform and skipped stays **Skipped work**. The category filter omits **Unsupported request**. An existing issue in that category stays on the list until you dismiss it.
+
+  ## Traces
+
+  - **Search:** `query_traces` takes a match of `none`, `trace_input`, or `span_content`. The match names the fields to return, and `id` is always included.
+  - **Read:** `get_trace` requires `fields`, and `id` is always included. A missing trace, or another project’s trace, is 404.
+  - **Facets:** `query_trace_facets` returns counts for the matching traces.
+  - **Spans:** `query_trace_spans` accepts `limit` from 1 to 500, default 100, and a page returns at most 100 spans. REST returns one full span under the HTTP response ceiling. MCP returns 400 `item_too_large` when a span and its requested context exceed the 64 KiB agent ceiling.
+  - **Open a trace:** Opening a [trace](/platform/traces) shows the span, including a span larger than 64 KiB.
+  - **Conversation:** In the trace drawer, tool calls sit between the user message and the reply. A row opens that span.
+  - **Carried tool result:** On a new trace, an AI SDK tool result in the next generation’s input counts as a tool call. Tool-call stats and issue detection see that the tool ran. The result doesn’t count as a failed tool call. Traces already stored stay as they are.
+
+  ## Analytics
+
+  - **Catalog:** `GET /projects/{project_id}/analytics` (`describe_project_analytics`) lists events, fields, operators, time buckets, and query limits.
+  - **Views:** `GET /projects/{project_id}/analytics/views` (`get_project_analytics`) returns `{view, payload}`. `view` is `base`, `window`, `model_scorecard`, `agent_scorecard`, `tool_aggregates`, or `roi`. A windowed view needs `start_inclusive` and `end_exclusive`. `roi` doesn’t take that window.
+  - **Query:** `POST /projects/{project_id}/analytics/query` (`query_project_analytics`) runs one catalog query.
+
+  ## Artifacts
+
+  - **Agent:** `list_project_artifacts` requires `agent_name`. An empty value is the untagged agent. The string `null` is an agent name. Omitting `agent_name` is rejected, and the detail tells you to send null for the untagged agent.
+
+  ## Dashboard
+
+  - **Monitor:** `get_monitor_detail` includes the fit rate and series for the last 14 days. It omits the learned format, the seed hint, and the expected behavior. A deleted monitor is 404.
+  - **Monitor list:** `list_monitors` lists live monitors. `agent_name` is an exact match, and a miss is an empty list.
+  - **Correction:** `correct_monitor_judgment` records, undoes, or restores one judgment correction. It doesn’t change issue status or start recalibration. The same key and body replay for 30 days. A different body with that key returns 409.
+  - **Setup failed:** A [monitor](/platform/monitors) whose setup failed shows **Setup didn’t finish.** and **Internal error.** **Retry setup** starts creation again.
+  - **Long tool result:** A monitor that reads a trace without a field cap keeps each tool result whole, including the end of a long result.
+
+  ## Slack
+
+  - **Unsupported request:** [Slack](/connections/slack) doesn’t page an issue in the **Unsupported request** category.
+  - **Alert channel:** The Slack alert channel shows the channel already chosen until you search. A search loads one page of matches. Loading channels doesn’t show as a reconnect error.
+
+</Update>
+
+<Update label="November 17, 2026" tags={["Improvements", "Bug fixes", "[Dashboard]", "[Billing]", "[Accounts]", "[Artifacts]", "[API]"]} rss={{ title: "Every project can create a monitor, and active Pro can switch to Lemma Jr." }}>
+
+  ## Dashboard
+
+  - **New monitor:** **New monitor** works on every project, including a new one. Creating a monitor no longer fails with an internal server error.
+  - **Judging:** Monitors judge traces on every project, including a new one.
+  - **Failed setup:** A [monitor](/platform/monitors) that shows **Exploration failed** stays in the list until you delete it. It isn’t removed overnight.
+  - **To-do items:** **To-do items** stays empty until Slack, MCP, traces, context, and Linear have all settled. The full list then appears together.
+
+  ## Billing
+
+  - **Lemma Jr.:** On an active Pro plan, **Manage billing** can switch the plan to Lemma Jr. The change takes effect at the end of the current period.
+
+  ## Accounts
+
+  - **No plan:** An owner or admin of an organization that finished onboarding and has no plan signs in to the plan step. Sign-in no longer fails, and onboarding doesn’t start over.
+
+  ## Artifacts
+
+  - **Loading:** [Artifacts](/platform/artifacts) shows the diagram and understanding layout only after the agent artifact is readable. Until then, it keeps the generating message.
+
+  ## API
+
+  - **Thread tool calls:** With `include_details` true, `get_trace_thread` adds each tool call’s recorded span attributes. `include_tool_attributes` defaults to true. A tool call that is too large or unavailable sets `attributes_omitted` to true. REST and MCP share that operation.
+  - **Matched spans:** A span-content `query_traces` search with `include_matching_spans` true lists each match site. The first site for a span includes its kind, status, and attributes. When the attributes are too large, that site sets `attributes_omitted` to true. The default leaves matching spans out.
+  - **Unauthenticated:** A call without credentials returns HTTP 401 with `code` set to `unauthenticated`. The detail stays `You must be authenticated`. REST and MCP use the same body.
+
+</Update>
+
+<Update label="November 16, 2026" tags={["Bug fixes", "[Dashboard]", "[Issues]", "[Settings]"]} rss={{ title: "Header links return to the list, and Linear names a workspace conflict" }}>
+
+  ## Dashboard
+
+  - **Monitors:** On a [monitor](/platform/monitors), **Monitors** opens that project’s monitor list.
+
+  ## Issues
+
+  - **Loading:** While an [issue](/platform/issues) page loads, **Issues** and the back arrow open the issue list with the current filters.
+  - **Linear card:** An issue with no Linear ticket hides the Linear card while the workspace is disconnected. A linked ticket still opens and unlinks. Connect and reconnect stay in organization settings.
+
+  ## Settings
+
+  - **Already connected:** Project **Linear** and organization **Linear** show **Linear workspace already connected** when this [Linear](/connections/linear) workspace belongs to another Lemma organization. Disconnect that workspace from the other organization before you try again. The notice stays while settings load.
+  - **Organization settings:** When the workspace is already connected, **Open organization settings** on the project card opens organization **Linear** with the same notice.
+  - **Other errors:** Any other Linear connection error still shows a toast.
+
+</Update>
+
+<Update label="November 15, 2026" tags={["New releases", "Improvements", "Bug fixes", "[Analytics]", "[Inspect]", "[Issues]", "[Linear]", "[Accounts]", "[Artifacts]"]} rss={{ title: "Analytics, Inspect, and Linear are in the dashboard" }}>
+
+  ## Analytics
+
+  - **Dashboard:** [Analytics](/platform/analytics) charts volume, latency, errors, tools, models, and estimated cost once a project has traces. Pick this week, this month, this quarter, this year, a custom range, or all time. Charts include the last 90 days.
+  - **Widgets:** Add, remove, and reorder a widget when its telemetry is present: agent scorecard, trace latency, model comparison, cost by model, tool call volume, tool comparison, error rate, and tool error concentration.
+  - **Cost:** A cost figure is an estimate from recorded usage, not an invoice.
+
+  ## Inspect
+
+  - **Ask:** [Inspect](/platform/inspect) answers from this project’s traces, issues, artifacts, and settings. Open **Inspect** in the sidebar, or the widget on other project pages.
+  - **Context:** It uses the URL and an open trace drawer, so “this issue” and “this trace” mean what you’re viewing. An open trace drawer wins over the issue page behind it.
+  - **History:** Conversations stay saved. Resume one from history, or share it with your organization.
+
+  ## Issues
+
+  - **Releases:** When an issue has a release, the detail rail shows **Releases**. **seen in** names the first release and the latest. **seen only in** names that release when they match.
+  - **Occurrence release:** Each occurrence row shows its release. A missing release shows a dash.
+  - **Trace release:** The trace drawer says **ran on** one release, or **ran across** the first and last when they differ. If no exchange has a release, it says **no release on any exchange**. If some exchanges have no release, it adds **some exchanges unreleased**.
+  - **Release fields:** `list_issues` and `get_issue` include `introduced_in_release` and `last_seen_in_release`. `list_issue_occurrences` includes `release` on each occurrence and on its trace summary. MCP returns the same objects.
+  - **Time window:** `GET /issues/{issue_id}/occurrences` and `list_issue_occurrences` take `start_inclusive` and `end_exclusive`. The list includes occurrences created at or after the start and before the end.
+  - **Counts:** `total`, `trace_total`, `has_more`, and the page include only that window. `limit=1` returns the windowed count.
+  - **Bounds:** Omit either bound to leave that side open. Omit both and the list matches the unwindowed read. `start_inclusive` has to be earlier than `end_exclusive`.
+  - **Next page:** `next_request` keeps the window and the `release` filter.
+  - **Titles:** A new issue name is a complete short phrase. It is not cut off at 80 characters. Names already on an issue stay as they are.
+
+  ## Linear
+
+  - **Workspace:** An organization owner or admin connects one Linear workspace from **Manage organization → Integrations**. [Linear](/connections/linear) explains the connection.
+  - **Defaults:** **Settings → Linear** sets the default team, and optionally a Linear project under that team.
+  - **Tickets:** From an issue, create one ticket, link an exact Linear URL or identifier, or unlink. Connecting the workspace does not create a ticket, and a new occurrence does not either.
+
+  ## Accounts
+
+  - **Wizard:** A new organization sets up in the wizard: **Set up your workspace**, **What Lemma does**, **Choose your plan**, **Connect to Slack**, **Connect your agent**, and **Describe your agent**.
+  - **Required:** **Set up your workspace** and **Choose your plan** have to be finished. The other steps can be skipped. An Enterprise organization skips **Choose your plan**.
+  - **Already set up:** An organization that is already set up stays on the dashboard.
+
+  ## Artifacts
+
+  - **Diagram:** The opened agent diagram on [Artifacts](/platform/artifacts) starts at half the canvas width, lined up with the top, so the first nodes don’t fill the view. Zoom out to see the rest of a tall chart.
+  - **Hint:** Pan and zoom instructions sit in a card at the bottom right, and they fade after you pan or zoom.
+
+</Update>
+
+<Update label="November 14, 2026" tags={["Improvements", "[Slack]"]} rss={{ title: "A Slack reply names the running tool" }}>
+
+  ## Slack
+
+  - **Tool status:** While Lemma answers a mention or a thread reply in a project’s Slack channel, and the reply has no text yet, the status names the tool that started most recently. It doesn’t stay on **Thinking…**.
+
+</Update>
+
+<Update label="November 13, 2026" tags={["New releases", "Improvements", "Bug fixes", "[Accounts]", "[Billing]", "[Slack]", "[Traces]", "[Support access]"]} rss={{ title: "Account and billing emails, and one-trace conversations open" }}>
+
+  ## Accounts
+
+  - **Welcome:** After you create an account, Lemma emails you that it’s ready.
+  - **Organization:** After you create an organization, Lemma emails you that it’s ready. You choose a plan when you want to start.
+  - **Removed:** When you are removed from an organization, Lemma emails you that you no longer have access.
+  - **Account deleted:** After your account is deleted, Lemma emails you. If you didn’t delete it, contact support.
+  - **Organization deleted:** When an organization is deleted, each member gets an email that its projects and data are being removed.
+
+  ## Billing
+
+  - **Canceled:** When the subscription is canceled, Lemma emails the billing address. You can subscribe again from the dashboard.
+  - **Plan:** When the plan changes, Lemma emails the billing address. The message names the old plan and the new plan, which is already active.
+  - **Last charge:** When a failed payment has one charge left, Lemma emails the billing address. If that charge fails, the subscription is canceled.
+  - **Receipts:** Checkout sets the Stripe customer email to the current owner. Stripe receipts then use that address.
+
+  ## Slack
+
+  - **Severity:** A [Slack](/connections/slack) alert counts an occurrence with no severity as low. Those occurrences are part of the issue’s severity.
+  - **Unrated:** The alert’s count line includes how many occurrences have no severity.
+
+  ## Traces
+
+  - **One trace:** Opening a conversation with one trace, including from [See conversation](/platform/issues#open-an-occurrence), doesn’t crash the page.
+
+  ## Support access
+
+  - **Enterprise:** A new Enterprise organization starts with Lemma support access on. An owner can turn it off. Access that is already off stays off.
+
+</Update>
+
+<Update label="November 12, 2026" tags={["Improvements", "Bug fixes", "[Issues]", "[Traces]"]} rss={{ title: "Issue occurrences load a page at a time" }}>
+
+  ## Issues
+
+  - **Load more:** When an [issue](/platform/issues) has more than 100 occurrences, the list opens with the first 100. **Load more** fetches the next 100.
+  - **Showing:** Under that list, **Showing** states the loaded row count of the issue total.
+  - **Counts:** **Occurrences** and **Sessions** show the issue totals on the first page. **Sessions** counts distinct traces. `list_issue_occurrences` returns that count as `trace_total`.
+  - **Failed page:** A failed later page keeps the rows already shown, and **Retry** loads that page. A failed first page says **Couldn’t load occurrences**, and **Retry** loads it.
+  - **See conversation:** **See conversation** opens the trace, and the issue page stays loaded.
+
+  ## Traces
+
+  - **Spans:** A [trace](/platform/traces) loads up to 100 spans in one request. A longer trace takes another request for each further 100.
+  - **Byte budget:** On REST, `get_trace` with `response_version=sections` takes the `max_bytes` you set, with no 64 KB cap. MCP still rejects a `max_bytes` above 64 KB. Omitting `max_bytes` uses 32 KB. Each page holds at most 100 records.
+
+</Update>
+
+<Update label="November 11, 2026" tags={["Improvements", "Bug fixes", "[API]", "[Issues]", "[MCP]", "[Artifacts]", "[Billing]"]} rss={{ title: "Paged reads include the next call, and writes omit version checks" }}>
+
+  ## API
+
+  - **Next request:** An unfinished page returns `next_request` with the operation and the arguments for the next page. Call that operation with those arguments until `next_request` is null. The page keeps the filters, window, and sections you already sent. REST and MCP return the same object.
+  - **Older cursors:** `next_cursor` still continues a page when you repeat the other arguments. `next_page` alone is not the next call.
+  - **Paged reads:** Trace, issue, monitor, artifact, audit log, and Slack delivery reads return `next_request`. `list_monitor_traces` continues through `get_monitor`. The operation list is in the [API Reference](/api-reference).
+
+  ## Issues
+
+  - **Issue writes:** Leave `expected_updated_at` out of `update_issue_metadata` and `transition_issues`. REST and MCP reject that field. Keep the idempotency key. A change since your last read does not reject the write.
+
+  ## MCP
+
+  - **Selection guide:** `lemma://tool-selection-guide` names one canonical operation for each intent. Each entry says what the call returns, what a write changes, how to retry, and which older tool it replaces.
+  - **Resolve example:** The resolve example cites a release.
+  - **Fix references:** Put a pull request in `fix_references` on `update_issue_metadata`.
+  - **Resolve evidence:** A pull request alone does not resolve an issue.
+
+  ## Artifacts
+
+  - **Uploaded artifact writes:** Leave `expected_content_sha256` out of an uploaded-artifact update. REST and MCP reject that field.
+  - **Understanding writes:** Leave `expected_latest_version` out of an Agent understanding write. REST and MCP reject that field.
+  - **Stored text:** Read the stored text back to see what landed. An anchored edit still has to match the current text.
+  - **Unavailable:** When an agent’s knowledge content isn’t available to read, [Artifacts](/platform/artifacts) shows **Content unavailable** and **Refresh**. It doesn’t open the page error.
+
+  ## Billing
+
+  - **Back from checkout:** The browser Back button, after checkout, leaves the plan buttons usable. You don’t have to reload the billing page.
+
+</Update>
+
+<Update label="November 10, 2026" tags={["New releases", "Improvements", "[Traces]", "[Issues]", "[Analytics]", "[Dashboard]", "[Artifacts]", "[API]"]} rss={{ title: "Search traces in one query, and page issues and monitors" }}>
+
+  ## Traces
+
+  - **Query:** `POST /traces/query` and `query_traces` match structure, input text, or span content. The start is included and the end is not. A cursor expires after 15 minutes.
+  - **Relevance:** Relevance sort applies only to span content. `search_traces` keeps its inclusive window.
+  - **Thread:** `GET /traces/{trace_id}/thread` and `get_trace_thread` with `response_version=page` pages one conversation. `scope=all` lists turns. `scope=neighbors` returns the adjacent turns. These pages aren’t capped at 500 turns.
+  - **Sections:** `get_trace` with `response_version=sections` returns the summary, spans, issues, and context you include, each with its own cursor.
+
+  ## Issues
+
+  - **Filtered pages:** `GET /issues` and `list_issues` with `response_version=2` filter by status, exact agent name, and a case-insensitive title, then page that set. A cursor expires after 15 minutes.
+  - **Known issues:** `POST /issues/read` and `read_issues` read up to 50 issue ids. `include` selects `state`, `evidence`, `metrics`, and `fixes`.
+  - **Status:** `POST /issues/transitions` and `transition_issues` dismiss, resolve, reopen, or start review. A dismissal needs a reason and a detail. A resolution needs evidence. Send an idempotency key.
+  - **Fields:** `PATCH /issues` and `update_issue_metadata` assign, pin, tag, or save a fix link for up to 50 issues. A fix link doesn’t resolve the issue. Send an idempotency key.
+  - **Citations:** A new issue can cite a field inside a span, and a span from another turn in the thread. Each citation has to name a span in the thread, and one citation is in the issue’s own turn.
+
+  ## Analytics
+
+  - **View:** `GET /projects/{project_id}/analytics` and `get_project_analytics` select `base`, `window`, `model_scorecard`, `agent_scorecard`, `tool_aggregates`, or `roi`.
+  - **Tagged result:** `response_version=tagged` returns that view’s payload. The view-specific tools still answer.
+
+  ## Dashboard
+
+  - **One monitor:** `GET /projects/{project_id}/monitors/{monitor_id}` and `get_monitor` return the summary, traces, issues, and feedback you include. The start of the window is included and the end is not.
+  - **Monitor list:** `list_monitors` with `response_version=page` pages the list. A summary on that page needs `start_inclusive` and `end_exclusive`.
+  - **Fit:** `POST /projects/{project_id}/monitors/{monitor_id}/corrections` records whether a trace fits that monitor. It doesn’t dismiss an issue.
+  - **Suggestion:** `POST /projects/{project_id}/monitors/{monitor_id}/suggestions/{suggestion_id}/decision` accepts or dismisses one pending phrasing suggestion. The separate accept and dismiss routes still answer.
+
+  ## Artifacts
+
+  - **Chunks:** `POST /projects/{project_id}/artifacts/read` and `read_project_artifact` read an uploaded file or one agent-understanding version in order. Continue with the field cursor. An edit after you start returns `content_changed`.
+
+  ## API
+
+  - **Versioned responses:** Omit `response_version` and the previous response stays. The unversioned thread is capped at 500 turns. This covers the thread, trace sections, the issue list, the analytics payload, and the monitor list.
+  - **Readiness:** `GET /projects/{project_id}/capabilities` and `get_project_capabilities` return the readiness, Linear, GitHub, and ingest sections you name. One section can fail without dropping the others.
 
 </Update>
 
