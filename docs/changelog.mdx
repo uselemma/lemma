@@ -9,6 +9,48 @@ meta:
   audience: "People using the Lemma dashboard and API"
 ---
 
+<Update label="December 13, 2026" tags={["Improvements", "Bug fixes", "[Traces]", "[Issues]", "[Inspect]", "[Dashboard]", "[Analytics]", "[Webhooks]", "[Slack]"]} rss={{ title: "Inspect menus open above the panel, and a resolved issue stays resolved" }}>
+
+  ## Traces
+
+  - **Error and issue marks:** Hovering the red triangle on a [trace](/platform/traces) says “A step in this trace reported an error.” Hovering the red bug says “Lemma linked this trace to an Issue.” That sentence is also the screen-reader label. The marks use it on the traces list, the trace drawer, the thread drawer, and Inspect.
+  - **Large traces:** A trace with more than 10,000 spans opens in the list and in the drawer, including a span tree of more than 125,000 spans.
+  - **Still indexing:** A trace whose spans are still indexing stays on **Trace still processing** and keeps retrying. A span list for that trace returns HTTP 409 `trace_not_ready` on REST and MCP.
+  - **Columns:** The traces table keeps its columns on the first page, including when you switch from Issues in a project with one agent.
+  - **Span link:** Selecting a span in the trace drawer puts that span in the address, so a copied link opens it. Closing the span detail takes it out of the address.
+
+  ## Issues
+
+  - **Earlier traces:** Resolving an [issue](/platform/issues) keeps it resolved when Lemma later extracts a trace recorded before that resolution. That trace does not mark the issue regressed.
+  - **Filing:** A new finding shows on Issues within 10 seconds of extraction, so the issues page fills while the trace shows the issue mark.
+  - **Turns with no spans:** A thread turn that still has no spans after 5 minutes is skipped, and extraction continues with the later turns.
+
+  ## Inspect
+
+  - **Menus:** Rename, Delete, Report, and the History menu in [Inspect](/platform/inspect) open above the panel, so you can use them.
+  - **Stay open:** A click inside a menu, dialog, or tooltip that Inspect opened keeps Inspect open. A click in Inspect keeps the trace drawer open. A click on a Delete or Remove confirmation’s backdrop leaves Inspect open. A click on another dialog’s backdrop closes Inspect.
+
+  ## Dashboard
+
+  - **Agent health:** The Agent health chart can show one agent. The menu opens on **All agents** and lists up to 200 named agents, the ones with the most traces. Each row shows that agent’s share of traces with no error, and how that share changed. The biggest drop is first. Search finds an agent past that list. Your pick is saved for that project in this browser.
+  - **Rename while exploring:** You can rename a [monitor](/platform/monitors) while it is still exploring. A change to its phrasing waits until exploration finishes. An edit the monitor refuses returns HTTP 409 `monitor_illegal_transition` on REST and MCP.
+  - **Early load:** Hovering Issues, Traces, or Analytics, or focusing one from the keyboard, starts that page loading before you open it.
+  - **First open:** Opening a project shows the dashboard while Agent health is still loading.
+
+  ## Analytics
+
+  - **Loading:** Opening [Analytics](/platform/analytics) shows the page frame while a report is still loading.
+
+  ## Webhooks
+
+  - **Needs setup:** An enabled [webhook](/connections/webhooks) subscribed only to retired events shows **Needs setup**. **Test** stays hidden until you pick a current event. The URL and signing secret stay.
+
+  ## Slack
+
+  - **Uninstall:** When a Slack workspace uninstalls Lemma or revokes the app, Lemma disconnects that workspace. Setup shows Slack as disconnected, and later digests and monitor alerts are not sent to that workspace. See [Slack](/connections/slack).
+
+</Update>
+
 <Update label="December 11, 2026" tags={["Improvements", "[Slack]"]} rss={{ title: "Instrumentation digests ask for a fix plan before code changes" }}>
 
   ## Slack
