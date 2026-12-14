@@ -44,7 +44,6 @@ meta:
   ## MCP
 
   - **Tool titles:** Each tool in the MCP catalog includes a title, the summary of its API operation.
-  - **Direct catalog:** `POST /mcp/direct` lists every tool with those titles. It leaves out `search_tools`, `list_tools`, and `call_tool`, and a `tools` query doesn’t change the list. See [Lemma MCP server](/connections/mcp).
 
 </Update>
 
@@ -473,7 +472,7 @@ meta:
 
   ## Dashboard
 
-  - **Monitor:** `get_monitor_detail` includes the fit rate and series for the last 14 days. It omits the learned format, the seed hint, and the expected behavior. A deleted monitor is 404.
+  - **Monitor:** `get_monitor_detail` includes the fit rate and series for the last 14 days. A deleted monitor is 404.
   - **Monitor list:** `list_monitors` lists live monitors. `agent_name` is an exact match, and a miss is an empty list.
   - **Correction:** `correct_monitor_judgment` records, undoes, or restores one judgment correction. It doesn’t change issue status or start recalibration. The same key and body replay for 30 days. A different body with that key returns 409.
   - **Setup failed:** A [monitor](/platform/monitors) whose setup failed shows **Setup didn’t finish.** and **Internal error.** **Retry setup** starts creation again.
@@ -587,7 +586,7 @@ meta:
 
 </Update>
 
-<Update label="November 13, 2026" tags={["New releases", "Improvements", "Bug fixes", "[Accounts]", "[Billing]", "[Slack]", "[Traces]", "[Support access]"]} rss={{ title: "Account and billing emails, and one-trace conversations open" }}>
+<Update label="November 13, 2026" tags={["New releases", "Improvements", "Bug fixes", "[Accounts]", "[Billing]", "[Slack]", "[Traces]"]} rss={{ title: "Account and billing emails, and one-trace conversations open" }}>
 
   ## Accounts
 
@@ -613,10 +612,6 @@ meta:
 
   - **One trace:** Opening a conversation with one trace, including from [See conversation](/platform/issues#open-an-occurrence), doesn’t crash the page.
 
-  ## Support access
-
-  - **Enterprise:** A new Enterprise organization starts with Lemma support access on. An owner can turn it off. Access that is already off stays off.
-
 </Update>
 
 <Update label="November 12, 2026" tags={["Improvements", "Bug fixes", "[Issues]", "[Traces]"]} rss={{ title: "Issue occurrences load a page at a time" }}>
@@ -632,7 +627,6 @@ meta:
   ## Traces
 
   - **Spans:** A [trace](/platform/traces) loads up to 100 spans in one request. A longer trace takes another request for each further 100.
-  - **Byte budget:** On REST, `get_trace` with `response_version=sections` takes the `max_bytes` you set, with no 64 KB cap. MCP still rejects a `max_bytes` above 64 KB. Omitting `max_bytes` uses 32 KB. Each page holds at most 100 records.
 
 </Update>
 
@@ -668,18 +662,15 @@ meta:
 
 </Update>
 
-<Update label="November 10, 2026" tags={["New releases", "Improvements", "[Traces]", "[Issues]", "[Analytics]", "[Dashboard]", "[Artifacts]", "[API]"]} rss={{ title: "Search traces in one query, and page issues and monitors" }}>
+<Update label="November 10, 2026" tags={["New releases", "Improvements", "[Traces]", "[Issues]", "[Analytics]", "[Dashboard]", "[Artifacts]"]} rss={{ title: "Search traces in one query, and manage issues and monitors over the API" }}>
 
   ## Traces
 
   - **Query:** `POST /traces/query` and `query_traces` match structure, input text, or span content. The start is included and the end is not. A cursor expires after 15 minutes.
   - **Relevance:** Relevance sort applies only to span content. `search_traces` keeps its inclusive window.
-  - **Thread:** `GET /traces/{trace_id}/thread` and `get_trace_thread` with `response_version=page` pages one conversation. `scope=all` lists turns. `scope=neighbors` returns the adjacent turns. These pages aren’t capped at 500 turns.
-  - **Sections:** `get_trace` with `response_version=sections` returns the summary, spans, issues, and context you include, each with its own cursor.
 
   ## Issues
 
-  - **Filtered pages:** `GET /issues` and `list_issues` with `response_version=2` filter by status, exact agent name, and a case-insensitive title, then page that set. A cursor expires after 15 minutes.
   - **Known issues:** `POST /issues/read` and `read_issues` read up to 50 issue ids. `include` selects `state`, `evidence`, `metrics`, and `fixes`.
   - **Status:** `POST /issues/transitions` and `transition_issues` dismiss, resolve, reopen, or start review. A dismissal needs a reason and a detail. A resolution needs evidence. Send an idempotency key.
   - **Fields:** `PATCH /issues` and `update_issue_metadata` assign, pin, tag, or save a fix link for up to 50 issues. A fix link doesn’t resolve the issue. Send an idempotency key.
@@ -688,22 +679,16 @@ meta:
   ## Analytics
 
   - **View:** `GET /projects/{project_id}/analytics` and `get_project_analytics` select `base`, `window`, `model_scorecard`, `agent_scorecard`, `tool_aggregates`, or `roi`.
-  - **Tagged result:** `response_version=tagged` returns that view’s payload. The view-specific tools still answer.
 
   ## Dashboard
 
   - **One monitor:** `GET /projects/{project_id}/monitors/{monitor_id}` and `get_monitor` return the summary, traces, issues, and feedback you include. The start of the window is included and the end is not.
-  - **Monitor list:** `list_monitors` with `response_version=page` pages the list. A summary on that page needs `start_inclusive` and `end_exclusive`.
   - **Fit:** `POST /projects/{project_id}/monitors/{monitor_id}/corrections` records whether a trace fits that monitor. It doesn’t dismiss an issue.
   - **Suggestion:** `POST /projects/{project_id}/monitors/{monitor_id}/suggestions/{suggestion_id}/decision` accepts or dismisses one pending phrasing suggestion. The separate accept and dismiss routes still answer.
 
   ## Artifacts
 
   - **Chunks:** `POST /projects/{project_id}/artifacts/read` and `read_project_artifact` read an uploaded file or one agent-understanding version in order. Continue with the field cursor. An edit after you start returns `content_changed`.
-
-  ## API
-
-  - **Versioned responses:** Omit `response_version` and the previous response stays. The unversioned thread is capped at 500 turns. This covers the thread, trace sections, the issue list, the analytics payload, and the monitor list.
 
 </Update>
 
