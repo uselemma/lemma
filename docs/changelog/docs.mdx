@@ -9,6 +9,21 @@ meta:
   audience: "People reading the Lemma docs"
 ---
 
+<Update label="December 13, 2026" tags={["Improvements", "[Tracing]", "[Guides]"]} rss={{ title: "Docs show typed retrieval, embedding, reranker, and guardrail spans" }}>
+
+  ## Tracing
+
+  - **Typed spans:** [Spans](/tracing/instrumentation/spans#record-retrieval-embedding-reranker-and-guardrail-spans) shows how to record retrieval, embedding, reranker, and guardrail spans in TypeScript, Python, and Go. [Go](/tracing/instrumentation/go#record-retrieval-embedding-reranker-and-guardrail-spans) has the same helpers.
+  - **Tutorial:** [Instrument an agent](/tracing/instrumentation/instrument-an-agent) records a retrieval span and nests the search tool under it.
+  - **Span types:** [Concepts](/tracing/instrumentation/concepts) says those four checks are typed spans, and other app work is a generic span.
+
+  ## Guides
+
+  - **Migrations:** [Langfuse](/guides/migrations/langfuse) and [OpenTelemetry](/guides/migrations/opentelemetry) map those spans to the typed helpers, and leave other app logic on a generic span.
+  - **Retrieval example:** [Building high-quality traces](/guides/building-high-quality-traces) records a retrieval span with the documents it returned.
+
+</Update>
+
 <Update label="December 9, 2026" tags={["Improvements", "[Tracing]", "[Connections]", "[Guides]", "[Reference]", "[Platform]", "[Getting started]"]} rss={{ title: "Slack issue digest page, and length caps on identifier fields" }}>
 
   ## Tracing
