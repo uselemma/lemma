@@ -9,6 +9,58 @@ meta:
   audience: "People using the Lemma dashboard and API"
 ---
 
+<Update label="December 14, 2026" tags={["New releases", "Improvements", "Bug fixes", "[Dashboard]", "[Traces]", "[Inspect]", "[Settings]", "[Issues]", "[API]", "[MCP]", "[Linear]"]} rss={{ title: "Settings open on a search home, and the dashboard shows impact" }}>
+
+  ## Dashboard
+
+  - **Impact:** A project with results shows to-dos, a timeframe, and headline numbers: **Traces sent**, **New frequent issues**, and **Issues resolved or gone quiet**. A newer project also shows **Monitors running**. An established project shows **Fewer failures** and **Median time to resolve** in that spot. Under those are **Agent health**, **Severe issues**, **Monitors**, and live traces.
+  - **Setup:** The setup modal opens when you first sign in, including **Connect your agent**. See [Quickstart](/tracing/instrumentation/setup). An organization that was partway through the old setup resumes in that modal.
+  - **Deleted monitor:** A monitor that deletes successfully stays deleted when another delete in the same save fails.
+  - **Learning feedback:** Feedback you save on a trace while a monitor is learning is kept, including when that trace already has older undone feedback.
+
+  ## Traces
+
+  - **Conversation:** Opening a [trace](/platform/traces) shows the conversation beside **Trace detail** and **Timeline**, for one trace and for a thread. On a narrow window, the conversation stacks above those tabs.
+  - **Search navigation:** Browser Back, a saved search, and **Clear Search** apply that query.
+
+  ## Inspect
+
+  - **Finished reply:** [Inspect](/platform/inspect) stops showing busy once the reply is done, even if the last event arrives out of order.
+  - **Newer exchanges:** You can page forward into exchanges added after the loaded thread looked finished.
+  - **Restore:** When Inspect restores a conversation, it opens the newest one you can still reach.
+
+  ## Settings
+
+  - **Search home:** **Settings** in the sidebar and in the avatar menu opens a search over every setting. Results group by this project, other projects, the organization, and you, and show the current value for this project, the organization, and you.
+  - **Common tasks:** The home lists up to six tasks: settings to-dos, then failing connections, then standing tasks. Search and that list also open **Organizations**.
+  - **Command menu:** ⌘K (Ctrl+K) lists the same settings, grouped by owner. On the settings home, that shortcut focuses the search.
+  - **One owner:** Each page belongs to the project, the organization, or you. The header shows **Settings**, the owner, and the page name. The side rail lists **All settings** and that owner’s pages only.
+  - **Organization:** General, Members, Billing, API keys, Connections, and Audit log.
+  - **Project:** General, Integrations, **Alerts & digests**, Monitors, and Webhooks. **Alerts & digests** holds the alert channel, instrumentation alerts, the [issue digest](/connections/slack), and the support channel. The Slack card on Integrations keeps the workspace connection.
+  - **You:** Profile, Security, and **Coding agents**. **Coding agents** holds MCP setup and your connected clients. Those moved off the organization API keys page.
+  - **Way back:** A project link to an organization setting names that organization. From the organization page, you can return to the project page you opened it from.
+
+  ## Issues
+
+  - **Resolution:** An [issue](/platform/issues) shows **Resolution** with the fix explanation and deployment link saved when it was resolved, plus the issue’s fix links. Earlier resolutions stay after a reopen, under **Earlier resolutions**. A resolve with nothing saved says **Resolved without a recorded fix**. Only http and https links open.
+  - **Issue read:** `GET /issues/{issue_id}` and `get_issue` return `resolutions`, newest first. Each entry has `resolved_at`, `kind`, `explanation`, `url`, and `fix_reference_id`.
+  - **All issues by last seen:** **Recently active (all issues)** orders the whole matching queue by last seen, newest first, with no less-common divider. **Recently active** stays the default. Its divider reads **Less common issues · sorted separately**.
+  - **Hidden matches:** A filter that matches only less common issues says how many match and offers **Show them**, or **Show it** for one. Show expands the list and keeps the filters. **Show remaining** and the footer count only hidden issues that match. A filter that matches nothing still says **No issues match your filters.**
+  - **Open count:** On the Open queue, **Show remaining** counts less common open issues.
+  - **Selected agent:** An agent you selected stays selected, and stays in the agent picker, while less common issues are hidden.
+  - **Release filter:** With a release selected in the queue, the occurrence list and chart on the issue follow that release. A chip names the release and offers **All releases**. The count reads how many occurrences are in that release. Impact, Severity, and Releases still cover every release, labeled **(all releases)**.
+  - **Incomplete releases:** The Releases panel lists releases on kept occurrences and says **release records incomplete** when the issue’s records don’t cover them. It says **seen only in** a release when the records cover every kept occurrence. The panel still appears when occurrences carry releases and the issue has no records.
+
+  ## API
+
+  - **Release scope:** `GET /issues/{issue_id}/occurrences` and `GET /issues/{issue_id}/series` take the queue’s `release` and `release_from`.
+
+  ## Linear
+
+  - **Existing link:** After unlinking a Linear ticket fails, you can’t create or link another ticket while that link is still on the issue.
+
+</Update>
+
 <Update label="December 11, 2026" tags={["Improvements", "[Slack]"]} rss={{ title: "Instrumentation digests ask for a fix plan before code changes" }}>
 
   ## Slack
