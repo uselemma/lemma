@@ -48,12 +48,8 @@ meta:
   - **Hidden matches:** A filter that matches only less common issues says how many match and offers **Show them**, or **Show it** for one. Show expands the list and keeps the filters. **Show remaining** and the footer count only hidden issues that match. A filter that matches nothing still says **No issues match your filters.**
   - **Open count:** On the Open queue, **Show remaining** counts less common open issues.
   - **Selected agent:** An agent you selected stays selected, and stays in the agent picker, while less common issues are hidden.
-  - **Release filter:** With a release selected in the queue, the occurrence list and chart on the issue follow that release. A chip names the release and offers **All releases**. The count reads how many occurrences are in that release. Impact, Severity, and Releases still cover every release, labeled **(all releases)**.
+  - **Release filter:** With a release selected in the queue, the occurrence list and chart on the issue follow that release. A chip names the release and offers **All releases**. The count reads how many occurrences are in that release. `GET /issues/{issue_id}/occurrences` and `GET /issues/{issue_id}/series` take that queue’s `release` and `release_from`. Impact, Severity, and Releases still cover every release, labeled **(all releases)**.
   - **Incomplete releases:** The Releases panel lists releases on kept occurrences and says **release records incomplete** when the issue’s records don’t cover them. It says **seen only in** a release when the records cover every kept occurrence. The panel still appears when occurrences carry releases and the issue has no records.
-
-  ## API
-
-  - **Release scope:** `GET /issues/{issue_id}/occurrences` and `GET /issues/{issue_id}/series` take the queue’s `release` and `release_from`.
 
   ## Linear
 
