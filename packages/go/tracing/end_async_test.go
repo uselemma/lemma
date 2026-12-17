@@ -282,3 +282,32 @@ func TestEndThatPanicsInternallyLeavesTheTraceDroppedNotSending(t *testing.T) {
 		t.Errorf("got %d warnings, want 1: %q", len(messages), messages)
 	}
 }
+
+func TestFlushKeepsWaitingWhenASendBeginsAsTheLastOneEnds(t *testing.T) {
+	var sends pendingSends
+	done := sends.begin()
+	waited := make(chan error, 1)
+	go func() { waited <- sends.wait(context.Background()) }()
+
+	// One send ends and the next begins before the waiter runs again: the
+	// count is back at one, on a new idle channel.
+	sends.mu.Lock()
+	close(sends.idle)
+	sends.idle = make(chan struct{})
+	sends.mu.Unlock()
+	select {
+	case err := <-waited:
+		t.Fatalf("wait returned %v with a send still in flight", err)
+	case <-time.After(50 * time.Millisecond):
+	}
+
+	done()
+	select {
+	case err := <-waited:
+		if err != nil {
+			t.Errorf("wait = %v, want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("wait did not return once nothing was in flight")
+	}
+}

@@ -16,7 +16,7 @@ type pendingSends struct {
 }
 
 // begin counts one send and returns the function that ends it. The caller
-// calls begin before the send can be observed, so a Flush that follows an
+// calls begin before the send can be observed, so a Flush that follows a
 // [Trace.EndAsync] always waits for its send.
 func (p *pendingSends) begin() (done func()) {
 	p.mu.Lock()
@@ -38,28 +38,30 @@ func (p *pendingSends) end() {
 	}
 }
 
-// wait blocks until the count of sends in flight next reaches zero, or ctx
-// is done. It returns at once when nothing is in flight.
+// wait blocks until it sees no send in flight, or ctx is done. A send that
+// begins as the last one ends keeps it waiting: it checks the count again
+// each time the count reaches zero.
 func (p *pendingSends) wait(ctx context.Context) error {
-	p.mu.Lock()
-	idle := p.idle
-	p.mu.Unlock()
-	if idle == nil {
-		return nil
-	}
-	select {
-	case <-idle:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
+	for {
+		p.mu.Lock()
+		idle := p.idle
+		p.mu.Unlock()
+		if idle == nil {
+			return nil
+		}
+		select {
+		case <-idle:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 	}
 }
 
 // Flush waits until no send of this client is in flight: each
 // [Trace.EndAsync] already called, and each [Trace.End] running in another
-// goroutine, is delivered or dropped. A send that starts after that point
-// isn't waited for. Call it before the process exits, so traces ended with
-// EndAsync aren't lost.
+// goroutine, is delivered or dropped. A send that starts while Flush waits is
+// waited for too; one that starts after Flush returns is not. Call it before
+// the process exits, so traces ended with EndAsync aren't lost.
 //
 // Flush returns nil once nothing is in flight, and ctx's error when ctx is
 // done first; the sends still in flight continue. It never returns a delivery
