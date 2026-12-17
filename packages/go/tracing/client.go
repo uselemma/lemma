@@ -125,6 +125,7 @@ type Client struct {
 	logger                *slog.Logger
 
 	droppedTraces droppedTraceWarnings
+	sends         pendingSends
 
 	// Replaced in tests for deterministic payloads and fast retries.
 	now    func() time.Time
@@ -175,8 +176,8 @@ func NewClient(cfg Config) (*Client, error) {
 // StartTrace starts one trace for one agent execution and returns a context
 // that carries it, so nested code can attach children with [StartSpan],
 // [StartGeneration], [StartTool], [StartRetrieval], [StartEmbedding],
-// [StartReranker], and [StartGuardrail]. The trace is sent when [Trace.End] is
-// called. A nil client returns ctx and a nil trace.
+// [StartReranker], and [StartGuardrail]. The trace is sent when [Trace.End] or
+// [Trace.EndAsync] is called. A nil client returns ctx and a nil trace.
 func (c *Client) StartTrace(ctx context.Context, opts TraceOptions) (context.Context, *Trace) {
 	if c == nil {
 		return ctx, nil

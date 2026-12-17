@@ -9,11 +9,12 @@ meta:
   audience: "People reading the Lemma docs"
 ---
 
-<Update label="December 16, 2026" tags={["Improvements", "[Tracing]"]} rss={{ title: "Go client warns when it drops a trace" }}>
+<Update label="December 16, 2026" tags={["Improvements", "[Tracing]"]} rss={{ title: "Go client warns on dropped traces and can end a trace without waiting" }}>
 
   ## Tracing
 
   - **Dropped traces in Go:** [Understand delivery](/tracing/instrumentation/go#understand-delivery) says the Go client, from 0.4.0, logs a `dropped trace` warning through `slog.Default()` when a send fails, and how to set `Config.Logger`. [Common issues](/tracing/troubleshooting/common-issues) lists the Go warning with the TypeScript and Python ones.
+  - **Ending a Go trace without waiting:** [Trace one agent run](/tracing/instrumentation/go#trace-one-agent-run) now ends the trace with `trace.EndAsync`, new in 0.5.0, which sends in the background, and shows `client.Flush` for shutdown. [Understand delivery](/tracing/instrumentation/go#understand-delivery) says when to use `End` instead.
 
 </Update>
 
