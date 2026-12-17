@@ -9,6 +9,92 @@ meta:
   audience: "People using the Lemma dashboard and API"
 ---
 
+<Update label="December 16, 2026" tags={["Improvements", "Bug fixes", "[Analytics]", "[Dashboard]", "[Traces]", "[Issues]", "[Slack]", "[Billing]", "[Accounts]", "[Settings]", "[Artifacts]", "[API]", "[MCP]", "[Linear]", "[Webhooks]", "[Audit logs]"]} rss={{ title: "The ROI view follows the timeframe you select" }}>
+
+  ## Analytics
+
+  - **ROI window:** The [ROI view](/reference/analytics-query#preset-views) accepts `start_inclusive` and `end_exclusive`. Dashboard ROI numbers use the timeframe you select. With no window, the series covers the 90 UTC days analytics keeps.
+  - **Today’s traces:** A trace link for the current UTC day includes the part of that day that has already passed.
+  - **Timestamps:** An analytics window accepts a lowercase UTC timestamp and stores that instant. A timestamp outside the range analytics can store is a `400`.
+  - **Filter type:** A filter value whose JSON type doesn’t match the field is a `400` that names the field.
+  - **Joins:** A join key has to appear in `group_by` under its own name. Otherwise the query is a `400` that names the field.
+  - **Pins:** Pinning or unpinning an issue records `issue.flagged` or `issue.unflagged`. Repeating the current pin state records nothing.
+  - **Claude prices:** A Claude model id with the `anthropic.messages:` prefix uses that model’s catalog price, so those tokens count in cost.
+
+  ## Dashboard
+
+  - **UTC today:** [Monitors](/platform/monitors) marks the current UTC day as **Today**, and you can select that day while your browser is still on the previous local day.
+  - **Agent health:** On a narrow screen, the Agent health card keeps the **Traces** link inside the card.
+  - **LangGraph snippet:** The TypeScript LangGraph setup snippet builds state with `Annotation.Root` and passes that schema to `StateGraph`. It compiles with current `@langchain/langgraph`. See [LangGraph](/integrations/langgraph).
+
+  ## Traces
+
+  - **Span search:** Search highlights the characters that matched, including a letter that grows when lowercased.
+  - **Deep Timeline:** You can open Timeline on a trace whose spans nest thousands of levels deep.
+  - **Token counts:** A negative token count is omitted, and the trace can finish processing. A count too large to store exactly is omitted from the total.
+  - **Span total:** A trace read stops when the span total is missing or invalid.
+  - **Delete:** When the span count is incomplete, a single delete returns a retryable `503`, and a batch delete reports that trace unavailable. The trace stays.
+
+  ## Issues
+
+  - **Manual merge:** Merging an issue yourself retires the source id. Calls to that id return HTTP 404 `not_found` with `merged_into`, and the page opens the surviving issue. Occurrences move on the next purge.
+  - **Reopen:** Reopening an issue that is in review reports `issue.reopened`.
+
+  ## Slack
+
+  - **Disconnect:** An organization member sees **Disconnect** disabled. An owner or admin can disconnect Slack.
+  - **Alert channel:** A member opening the alert channel sees that only an owner or admin can choose it. See [Slack](/connections/slack).
+  - **Other workspace:** Reconnecting to a different Slack workspace drops the saved setup channel. Channel suggestions come from the workspace you connected.
+  - **Fix prompt:** An agent or project name that contains a line break stays on one line in the instrumentation digest’s copied prompt.
+
+  ## Billing
+
+  - **Plan name:** On a narrow screen, the current plan name stays readable next to the billing actions.
+  - **Trial change:** After you change plan during a trial, **Current plan** shows the new price without a reload.
+
+  ## Accounts
+
+  - **Narrow sign-in:** Pages before you sign in fit the width of the screen.
+  - **Delete organization:** Deleting an organization submits the name you typed. The capitalization has to match, or the organization isn’t deleted.
+  - **Other organization:** Looking up an organization you can’t access leaves your active organization in place.
+  - **Deletion started:** After organization deletion starts, later organization writes are refused.
+
+  ## Settings
+
+  - **Narrow window:** On a screen narrower than 1024px, settings sections are a menu above the page. Integrations, Developer, and Organization stay reachable.
+
+  ## Artifacts
+
+  - **Version history:** A revision link includes the agent on screen, so that version opens for this agent.
+  - **Provided context:** Opening a provided-context document loads the document.
+  - **Regeneration:** Regeneration returns pending when the learning check doesn’t answer within 20 seconds.
+
+  ## API
+
+  - **OTLP size:** On OTLP ingest, a span over 5&nbsp;MiB is shortened and the trace is stored. Ingest rejects the trace when a span still can’t fit.
+  - **OTLP body:** A JSON body that is not an object is a `400`.
+  - **Judgment window:** `GET /monitors/{id}/judgments` accepts an ISO 8601 timestamp with a numeric offset, such as `+01:00`.
+
+  ## MCP
+
+  - **Server URL:** Saving an [external MCP server](/connections/mcp#connect-an-external-mcp-server) rejects a URL that includes a username or password, with a `400`. Credentials belong in custom headers.
+  - **Header name:** A header name has to be a valid HTTP token. An empty name, or a name with a space, is a `400` and isn’t saved.
+
+  ## Linear
+
+  - **Team projects:** A stale Linear connection returns `409`. An unavailable team returns `400`. See [Linear](/connections/linear).
+
+  ## Webhooks
+
+  - **NUL in the reply:** A delivery the receiver accepted is recorded as delivered when the reply contains a NUL byte. See [Webhooks](/connections/webhooks).
+
+  ## Audit logs
+
+  - **CSV keys:** Metadata columns in the audit CSV use snake_case, the same keys as the JSON list.
+  - **Formulas:** A cell that starts with `=`, `+`, `-`, `@`, a tab, or a carriage return is prefixed with a quote, so a spreadsheet reads it as text.
+
+</Update>
+
 <Update label="December 11, 2026" tags={["Improvements", "[Slack]"]} rss={{ title: "Instrumentation digests ask for a fix plan before code changes" }}>
 
   ## Slack
