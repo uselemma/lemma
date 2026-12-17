@@ -28,6 +28,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	mathrand "math/rand"
 	"net/http"
 	"os"
@@ -99,10 +100,16 @@ type Config struct {
 	// Gzip compresses the POST /traces/ingest request body with gzip and sets
 	// Content-Encoding: gzip.
 	Gzip bool
+	// Logger receives a warning when a trace is dropped: the first drop is
+	// logged with its trace ID and cause, and drops in the next 60s are
+	// counted and reported with the next warning. Defaults to
+	// [slog.Default]. To silence the warnings, pass a logger whose handler
+	// discards, such as slog.New(slog.NewTextHandler(io.Discard, nil)).
+	Logger *slog.Logger
 }
 
-// Client builds traces and sends them to Lemma. It is immutable after
-// [NewClient] and safe for concurrent use. Create one per process.
+// Client builds traces and sends them to Lemma. Its configuration is immutable
+// after [NewClient], and it is safe for concurrent use. Create one per process.
 type Client struct {
 	apiKey                string
 	projectID             string
@@ -115,6 +122,9 @@ type Client struct {
 	maxPayloadBytes       int
 	deduplicateSpanInputs bool
 	gzip                  bool
+	logger                *slog.Logger
+
+	droppedTraces droppedTraceWarnings
 
 	// Replaced in tests for deterministic payloads and fast retries.
 	now    func() time.Time
@@ -154,6 +164,7 @@ func NewClient(cfg Config) (*Client, error) {
 		maxPayloadBytes:       cfg.MaxPayloadBytes,
 		deduplicateSpanInputs: cfg.DeduplicateSpanInputs,
 		gzip:                  cfg.Gzip,
+		logger:                cfg.Logger,
 		now:                   time.Now,
 		newID:                 newUUID,
 		sleep:                 time.Sleep,
