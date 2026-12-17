@@ -69,7 +69,7 @@ If `baseUrl` is not production or `projectId` is not a valid UUID, the banner in
 
 ## Run a smoke test
 
-Use `debugSmokeTest()` for a one-call delivery checklist you can paste into support:
+Run the built-in smoke test to check delivery from your app. It returns a diagnostic result and skips the usual trace delivery logs.
 
 <Tabs>
   <Tab title="TypeScript">
@@ -86,7 +86,9 @@ Use `debugSmokeTest()` for a one-call delivery checklist you can paste into supp
   </Tab>
 </Tabs>
 
-The result includes config warnings, the ingest HTTP status, and response headers (`cf-ray`, `server`). `ok` is `true` when ingest returns `201`. To confirm the trace arrived, open your project’s [Traces](/platform/traces) page and find `lemma-debug-smoke-test`. Its ID is `result.ingest.traceId` (`result["ingest"]["traceId"]` in Python), and the hint in `hints` repeats it.
+Read `result.hints` in TypeScript or `result["hints"]` in Python. If a network error prevents a response, the result has no `ingest` field. Otherwise, check `result.ingest.status` or `result["ingest"]["status"]`.
+
+A `201` means Lemma accepted the test trace. To confirm it arrived, open your project’s [Traces](/platform/traces) page and find `lemma-debug-smoke-test`. Its ID is `result.ingest.traceId` in TypeScript or `result["ingest"]["traceId"]` in Python.
 
 <Note>
   In `@uselemma/tracing` 7.15.0 and `uselemma-tracing` 7.15.1 and earlier, the smoke test also requests a status route that Lemma has retired. On those versions `ok` is `false` and `hints` contains `ingest-status check failed after ingest (status/network)` even when `ingest.status` is `201`. Read `ingest.status` instead of `ok`, or upgrade. Later versions report `ok: true` on a `201`.
@@ -94,7 +96,9 @@ The result includes config warnings, the ingest HTTP status, and response header
 
 `ingestStatus` is deprecated. Later versions never set it (`None` in Python).
 
-You can also run one minimal trace manually from the same runtime that serves production traffic:
+## Check the logs for a manual trace
+
+With debug mode on, run a manual trace in the same environment as your agent.
 
 <Tabs>
   <Tab title="TypeScript">
@@ -109,7 +113,7 @@ You can also run one minimal trace manually from the same runtime that serves pr
   </Tab>
 </Tabs>
 
-For a successful trace, look for this sequence:
+When you create the client and send the manual trace successfully, expect these messages in order.
 
 ```text
 [LEMMA:client] initialized
@@ -118,7 +122,7 @@ For a successful trace, look for this sequence:
 [LEMMA:client] trace sent
 ```
 
-`sending trace` now includes `projectId`, `bodyBytes`, and `requestedAt`. `trace sent` includes response headers (`cf-ray`, `server`, `date`) and warns when `status !== 201`.
+`sending trace` includes the project ID, request size, timestamp, and URL. The TypeScript SDK uses `projectId`, `bodyBytes`, and `requestedAt`. Python uses `project_id`, `body_bytes`, and `requested_at`. Both SDKs include available response headers on `trace sent` and warn when the status differs from `201`.
 
 If the trace uses a handle, you should see `trace handle created`, then `sending trace` when the handle ends.
 
@@ -132,32 +136,25 @@ In later versions, `LEMMA_DEBUG_VERIFY` makes no request. With debug mode on, th
 [LEMMA:verify] arrival verification was removed, so LEMMA_DEBUG_VERIFY makes no request. A "trace sent" line with status 201 means Lemma ingest accepted the trace; confirm it on your project's Traces page in the Lemma dashboard.
 ```
 
-On any version, a `trace sent` line with status `201` means ingest accepted the trace. To confirm it arrived, find it on your project’s [Traces](/platform/traces) page. You can unset `LEMMA_DEBUG_VERIFY`.
+You can unset `LEMMA_DEBUG_VERIFY` on any version.
 
 ## Confirming delivery reached Lemma
 
-| SDK log | Server-side (Dash0) | Meaning |
-| --- | --- | --- |
-| `trace sent` status 201 | `otlp.ingest.received` → `enqueued` | Full success |
-| `trace sent` status 201 | No `otlp.ingest.*` logs | Not hitting Lemma production: wrong URL or proxy |
-| `trace sent` status 200 | none | Wrong endpoint (`/otel/v1/traces` or mock) |
-| `trace sent` status 201 | `received` but no `enqueued` | Worker-side failure after accept |
+Check the `url` on `sending trace`. For the hosted Lemma API, expect `https://api.uselemma.ai/traces/ingest`. If you see a `200` instead of `201`, check the SDK base URL and any proxy or mock that handles the request. The [OpenTelemetry endpoints](/guides/migrations/opentelemetry) accept a different payload format.
 
-Support bundle to request from customers:
+A `201` means Lemma accepted the request. To confirm delivery, check the project ID and open [Traces](/platform/traces). Type `trace_id:` in the search box and paste the trace ID after it. The `trace sent` line calls these `projectId` and `traceId` in TypeScript, or `project_id` and `trace_id` in Python.
 
-- `projectId`, `traceId`, ingest `url`, HTTP `status`
-- Response headers (`cf-ray`, `server`, `date`)
-- Timestamp from `requestedAt` in the `sending trace` log
+If you contact support, include those IDs, the request timestamp, the URL, the status, and any `cf-ray` response header. Omit API keys and trace contents.
 
 ## Read the logs
 
-Use the first missing log line to narrow the problem.
+For a manual trace or a real agent request, use the first missing log line to narrow the problem.
 
 | What you see | What it means | What to check |
 | --- | --- | --- |
 | No Lemma logs | Debug mode is not enabled in this process, or this code path is not running | Set `LEMMA_DEBUG=1` in the runtime that serves traffic |
 | `trace started`, but no `sending trace` | The callback did not finish, or the trace handle was never ended | Await `lemma.trace(...)` (`lemma.async_trace(...)` in Python async code), call `trace.end(...)`, and check thrown errors |
-| `sending trace`, then `trace ingest failed` | The SDK reached the endpoint, but ingest rejected the request | Match the `status` and `body` to the list under [Missing traces](#missing-traces) |
+| `sending trace`, then `trace ingest failed` | The request failed or Lemma rejected it | Check `error` for a network failure or match `status` and `body` to [Missing traces](#missing-traces) |
 | `trace stays open until the returned stream ends`, but no `sending trace` | The callback returned a stream that nobody read to the end or cancelled | Return or read the stream that `lemma.trace()` returned, not the original |
 | `trace changed after its final payload was built; not delivered` | Work was recorded on a trace after its payload was built for the last time, such as from a streaming result the trace doesn’t wait for | Use `vercelAI()`, or a trace handle ended from the stream’s terminal callback |
 | `trace sent`, but the dashboard looks wrong | Delivery worked; the issue is likely trace shape | Compare `spanCount` (`span_count` in Python), tool/generation calls, and the [trace contract](/reference/trace-contract) |
@@ -167,9 +164,13 @@ Use the first missing log line to narrow the problem.
 
 ### Missing traces
 
-Start with the smoke test. If it logs `trace sent`, credentials and networking are working; move to the real request path and confirm that path also logs `trace started`.
+Run the [built-in smoke test](#run-a-smoke-test) and check the returned `hints` and `ingest.status` when available. If the status is `201`, run a [manual trace](#check-the-logs-for-a-manual-trace) or a real agent request with debug mode on.
 
-If it logs `trace ingest failed`, read the `status` and `body` on that line. From `@uselemma/tracing` 7.15.3 and `uselemma-tracing` 7.15.3, the `hint` field and the drop warning name the cause from both, and the warning repeats the body’s `detail`. On earlier versions, trust the status and body over the `hint`, which names the wrong cause for some codes, such as a `404`:
+For that request, look for `trace started` followed by `sending trace` and `trace sent` with status `201`.
+
+If that request logs `trace ingest failed`, check `error` for a network failure. For an HTTP rejection, read `status` and `body` on the same line.
+
+Starting with version 7.15.3 of both SDKs, the `hint` field and drop warning use the status and response body. The warning also includes the body’s `detail`. On earlier versions, the hint can misidentify the cause of a `404`. Use the status and body to diagnose the failure.
 
 - `401`: the API key is missing, invalid, or revoked.
 - `404` “Project not found”: the project ID is wrong, or this key can’t see it (another organization’s project, or a key limited to a different project). A `404` with any other body means `baseUrl` / `base_url`, or `LEMMA_BASE_URL` when you pass neither, doesn’t point at a Lemma API.

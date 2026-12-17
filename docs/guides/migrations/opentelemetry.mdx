@@ -1,207 +1,122 @@
 ---
-title: "From OpenTelemetry to Lemma"
-description: "Keep your existing OpenTelemetry instrumentation and add Lemma SDK tracing alongside it to produce the Lemma trace contract"
+title: "Switch from OpenTelemetry export to the Lemma SDK"
+sidebarTitle: "From OpenTelemetry"
+description: "Replace the OTLP destination for Lemma, check one complete agent trace, and keep your other OpenTelemetry destinations running"
 meta:
   contentType: "How-to"
-  goal: "Keep OpenTelemetry and add Lemma SDK tracing beside it"
-  audience: "Engineers with existing OpenTelemetry instrumentation"
+  goal: "Move agent traces from an OpenTelemetry exporter to the Lemma SDK and verify delivery without duplicates"
+  audience: "Engineers who send traces to Lemma over OTLP or use OpenTelemetry elsewhere"
 ---
 
-If you already trace with OpenTelemetry, you do not have to tear anything out to adopt Lemma. The Lemma SDK is **additive**: it runs alongside your existing observability and delivers its own trace shape to Lemma. What it does *not* do is read your OTel spans and turn them into Lemma traces for you.
+Use the Lemma software development kit (SDK) to send one [trace](/tracing/instrumentation/concepts#trace) per agent turn. You can keep OpenTelemetry for your other monitoring. The SDK records the work you instrument in your app and sends it directly to Lemma.
 
-<Note>
-  Adding the Lemma SDK next to OpenTelemetry is fully supported. OTel instrumentation **on its own** is not sufficient for Lemma, because it does not produce the [trace contract](/reference/trace-contract) Lemma reads.
-</Note>
+## Check where your traces go
 
-## Why existing instrumentation is not enough
+Look at your app’s exporter and any OpenTelemetry Collector it sends to. Lemma accepts the OpenTelemetry Protocol (OTLP) over HTTP at both `POST /otel/v1/traces` and `POST /api/public/otel/v1/traces`. If your exporter and Collector send traces only to other destinations, leave them unchanged.
 
-Lemma is an opinionated sink. It reads a specific trace shape to power input/output display, model visibility, timing, tool visibility, threads, and automated issue detection. See the [trace contract](/reference/trace-contract) for how Lemma reads your traces.
+The SDK sends [Lemma trace JSON](/reference/trace-contract) to `POST /traces/ingest`. Changing an OTLP exporter’s URL to that path won’t convert its payload. The SDK doesn’t import existing OpenTelemetry spans.
 
-Generic OpenTelemetry is a flexible observability layer. It will happily record spans, attributes, and timing, but it does not guarantee the things Lemma depends on:
+## Test the SDK before switching
 
-- **One root trace per agent execution** with the current user input and the final output or error.
-- **Typed children**: generations, tools, and generic spans, not undifferentiated spans.
-- **Per-generation message history**: the full ordered message list sent to each LLM call.
+Use a test project or a request that your exporter doesn’t send to Lemma. Sending the same turn through both paths can create duplicate traces.
 
-Because those semantics are not guaranteed by your existing setup, the fix is to emit the Lemma trace contract explicitly with the Lemma SDK. Keep OTel for whatever you already use it for; add Lemma for the Lemma product experience.
+<Steps>
+  <Step title="Install the SDK and set credentials">
+    Follow [Instrument an agent](/tracing/instrumentation/instrument-an-agent#before-you-start) to install `@uselemma/tracing` for JavaScript or TypeScript, or `uselemma-tracing` for Python. Set `LEMMA_API_KEY` to an ingest key and `LEMMA_PROJECT_ID` to its project ID in your server’s environment.
 
-## Concept mapping
+    For the hosted Lemma API, leave `LEMMA_BASE_URL` unset. The SDK adds the path to `https://api.uselemma.ai`. Don’t copy an OTLP endpoint into the SDK settings.
+  </Step>
+  <Step title="Send one test turn">
+    Run one example in a separate script with those environment variables. Both use a fixed tool result and model response, so you don’t need a model API key.
 
-The mental model transfers cleanly. What changes is that Lemma needs its children **typed** and its root **complete**. For the canonical field semantics and the client-vs-normalization mapping, see the [trace contract](/reference/trace-contract).
+    <Tabs>
+      <Tab title="JavaScript and TypeScript">
+        Save this as `check.mjs` and run `node check.mjs`.
 
-| OpenTelemetry concept | Lemma primitive | What Lemma needs |
-| --- | --- | --- |
-| OTel root span | Lemma [trace record](/reference/trace-contract#trace-record) (root) | One agent execution = one trace, with `input` and final `output` or `error` |
-| Generic child span | Lemma [child span](/reference/trace-contract#child-spans) | A typed entry in `spans[]` |
-| LLM span | Lemma [generation](/tracing/instrumentation/generations) (`type: "generation"`) | `model` plus the full per-call message history |
-| Tool span | Lemma [tool](/tracing/instrumentation/tool-calls) (`type: "tool"`) | Tool `name`, arguments, and result or error |
-| Retrieval, embedding, reranking, or guardrail span | Lemma [typed span](/tracing/instrumentation/spans#record-retrieval-embedding-reranker-and-guardrail-spans) (`type: "retrieval"`, `"embedding"`, `"reranker"`, or `"guardrail"`) | `input` and `output` (or `error`), plus the documents, model, or `guardrail_triggered` |
-| App-logic span | Lemma [span](/tracing/instrumentation/spans) (`type: "span"`) | `input` and `output` (or `error`) |
-| Parent / child span nesting | `parent_id` nesting | Children under the step that caused them |
-| Span start / end timestamps | `started_at` / `ended_at` / `duration_ms` | Real measured bounds |
+        ```typescript {5,7,13-16}
+        import { Lemma } from "@uselemma/tracing";
 
-<Note>
-  `type` is a discriminator. Setting a `model` on an untyped span does not make it a generation: you must set `type: "generation"`. The SDK typed helpers (`recordGeneration` / `recordTool` / `recordSpan`, plus the [retrieval, embedding, reranker, and guardrail helpers](/tracing/instrumentation/spans#record-retrieval-embedding-reranker-and-guardrail-spans)) do this for you.
-</Note>
-
-## What transfers and what does not
-
-**Transfers**: the structural intuition you already have:
-
-- Nesting: parent/child span trees map directly onto Lemma’s `parent_id` nesting.
-- Timing: start/end timestamps map onto Lemma’s `started_at` / `ended_at` / `duration_ms`.
-- One logical run: the idea that a single agent execution is one unit maps onto one Lemma trace.
-
-**Does not transfer automatically**: Lemma needs these produced explicitly:
-
-- A dedicated **Lemma root trace** per execution (`lemma.trace(...)`).
-- **Typed** generations and tools, rather than generic spans.
-- **Root input and output** (or error) on the trace record.
-- **Per-generation message history**: the full ordered message list, not only the latest user string.
-
-For the bad → better → best version of each of these, see [Building high-quality traces](/guides/building-high-quality-traces).
-
-## Run Lemma side by side
-
-Leave your OpenTelemetry instrumentation exactly where it is. Wrap the same agent execution in `lemma.trace()` and record the LLM calls and tools you already know about as typed Lemma children. This produces a conforming Lemma trace without disturbing your existing pipeline.
-
-Install the SDK and set `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` first, as in [Instrument an agent](/tracing/instrumentation/instrument-an-agent#before-you-start).
-
-<Tabs>
-  <Tab title="TypeScript">
-    ```typescript
-    import { Lemma } from "@uselemma/tracing";
-
-    const lemma = new Lemma();
-
-    // Your existing OpenTelemetry instrumentation stays in place.
-    const answer = await lemma.trace(
-      {
-        name: "support-agent",
-        input: userMessage,
-        threadId,
-        userId,
-      },
-      async (trace) => {
-        const docs = await searchDocs(userMessage);
-        trace.recordTool({
-          name: "search_docs",
-          input: { query: userMessage },
-          output: docs,
+        const lemma = new Lemma();
+        const input = "When does the store close?";
+        await lemma.trace({ name: "sdk-check", input }, async (trace) => {
+          const hours = "9 AM to 5 PM";
+          trace.recordTool({ name: "hours", input: {}, output: hours });
+          const messages = [
+            { role: "system", content: "Store hours: " + hours },
+            { role: "user", content: input },
+          ];
+          const answer = "The store closes at 5 PM.";
+          trace.recordGeneration({
+            name: "reply", model: "gpt-4o", input: messages,
+            llmInputMessages: messages, output: answer,
+          });
+          return answer;
         });
+        ```
+      </Tab>
+      <Tab title="Python">
+        Save this as `check.py` and run `python check.py`.
 
-        const messages = [
-          { role: "system", content: "You are a support agent." },
-          ...priorMessages,
-          { role: "user", content: userMessage },
-          { role: "tool", content: JSON.stringify(docs) },
-        ];
+        ```python {8,14-17,20}
+        from uselemma_tracing import Lemma
 
-        const response = await callModel(messages);
-        trace.recordGeneration({
-          name: "answer",
-          model: "gpt-4o",
-          input: messages,
-          output: response.text,
-          llmInputMessages: messages,
-        });
+        lemma = Lemma()
+        question = "When does the store close?"
 
-        return response.text;
-      },
-    );
-    ```
-  </Tab>
-  <Tab title="Python">
-    ```python
-    import json
+        def run(trace):
+            hours = "9 AM to 5 PM"
+            trace.record_tool(name="hours", input={}, output=hours)
+            messages = [
+                {"role": "system", "content": "Store hours: " + hours},
+                {"role": "user", "content": question},
+            ]
+            answer = "The store closes at 5 PM."
+            trace.record_generation(
+                name="reply", model="gpt-4o", input=messages,
+                llm_input_messages=messages, output=answer,
+            )
+            return answer
 
-    from uselemma_tracing import Lemma
+        lemma.trace("sdk-check", run, input=question)
+        ```
+      </Tab>
+    </Tabs>
+  </Step>
+  <Step title="Check the trace in Lemma">
+    Open [Traces](/platform/traces) in the test project and find `sdk-check`. Check that the root shows the question and answer. Expand it to find the `hours` tool and the `reply` generation with both messages.
 
-    lemma = Lemma()
+    If it’s missing, enable [debug mode](/tracing/troubleshooting/debug-mode) and run the script again. A `201` response means Lemma accepted the request. Check the dashboard to confirm the trace arrived.
+  </Step>
+</Steps>
 
-    # Your existing OpenTelemetry instrumentation stays in place.
-    def run(trace):
-        docs = search_docs(user_message)
-        trace.record_tool(
-            name="search_docs",
-            input={"query": user_message},
-            output=docs,
-        )
+## Switch your agent
 
-        messages = [
-            {"role": "system", "content": "You are a support agent."},
-            *prior_messages,
-            {"role": "user", "content": user_message},
-            {"role": "tool", "content": json.dumps(docs)},
-        ]
+Choose a [framework integration](/guides/examples#pick-a-stack) or instrument your agent directly. Keep any OpenTelemetry integrations you use for other destinations.
 
-        response = call_model(messages)
-        trace.record_generation(
-            name="answer",
-            model="gpt-4o",
-            input=messages,
-            output=response.text,
-            llm_input_messages=messages,
-        )
+For a turn with one [Vercel AI SDK v7](/integrations/vercel-ai#ai-sdk-v7) call, add `vercelAI()` to `telemetry.integrations`. It starts a trace for that call, so don’t wrap it in a separate `lemma.trace()`.
 
-        return response.text
+If your agent makes [several AI SDK calls in one turn](/integrations/vercel-ai#one-turn-with-several-ai-sdk-calls), wrap the whole turn in one `lemma.trace()` callback. Pass the callback’s `trace` to a new `vercelAI({ trace })` on each call. That keeps a planning call and an answer call in the same trace.
 
-    answer = lemma.trace(
-        "support-agent",
-        run,
-        input=user_message,
-        thread_id=thread_id,
-        user_id=user_id,
-    )
-    ```
-  </Tab>
-</Tabs>
+For [direct instrumentation](/tracing/instrumentation/instrument-an-agent), replace the sample data with the work your agent does. Redact credentials and sensitive content before recording inputs and outputs.
 
-Pass the **full ordered message list** for each call as both `input` and `llmInputMessages` / `llm_input_messages`. The root trace `input` is only the current user turn. See [Generations](/tracing/instrumentation/generations) and [Tool calls](/tracing/instrumentation/tool-calls) for live handles, errors, and nesting under a measured parent span.
-
-If your run is coordinated across streaming callbacks or helpers rather than one function, use a TypeScript trace handle and end it from the terminal callback. See [Agent traces](/tracing/instrumentation/traces).
-
-## Keep your OpenTelemetry setup
-
-The Lemma SDK delivers its trace JSON over its own HTTP path; it does not register as an exporter or span processor in your OpenTelemetry pipeline. That means your existing OTel exporters can stay untouched: the two run independently and neither depends on the other.
-
-The one place the two pipelines meet today is the **Vercel AI SDK**, which is built on OpenTelemetry. There you add `vercelAI()` to the AI SDK’s telemetry `integrations` alongside any exporters you already use, and it produces the Lemma trace from AI SDK lifecycle events. See [Vercel AI SDK](/integrations/vercel-ai).
-
-For frameworks with a first-class Lemma integration, prefer the integration over hand-rolling the mapping:
-
-- [OpenAI Agents SDK](/integrations/openai-agents)
-- [Vercel AI SDK](/integrations/vercel-ai)
-- [LangChain](/integrations/langchain)
-- [LangGraph](/integrations/langgraph)
-
-Outside those framework integrations, treat OTel and Lemma as separate additive layers: keep OTel for your existing telemetry and use the Lemma SDK directly for the Lemma trace contract, as shown above.
-
-## Migration pitfalls
-
-<Warning>
-  Record complete inputs and outputs only when safe. Redact secrets, credentials, and sensitive user data before tracing them.
-</Warning>
-
-| Pitfall | Fix |
+| What you trace | How to record it in Lemma |
 | --- | --- |
-| Assuming OTel spans already satisfy Lemma | They usually do not carry the Lemma contract. Emit it explicitly with the Lemma SDK. |
-| No Lemma root trace | Wrap each agent execution in `lemma.trace()` so children have one root to attach to. |
-| Untyped children | Record LLM calls with `recordGeneration` and tools with `recordTool` so they render and filter as generations and tools. |
-| Missing message history | Put the full ordered message list on each generation’s `input` and `llmInputMessages` / `llm_input_messages`, not only the latest user string. |
+| Agent turn | Wrap the turn in [`lemma.trace()`](/tracing/instrumentation/traces). For an async Python callback, use `await lemma.async_trace()`. Pass the current user input and return the final answer. |
+| Conversation and user | Keep [thread and user IDs](/tracing/instrumentation/context) stable across turns. Use `threadId` and `userId` in TypeScript, or `thread_id` and `user_id` in Python. |
+| Model call | Record a [generation](/tracing/instrumentation/generations) with the actual model and response. Pass the full ordered messages as both `input` and `llmInputMessages` or `llm_input_messages`. |
+| Tool call | Record the [tool](/tracing/instrumentation/tool-calls) name, arguments, and result or error. |
+| Retrieval, embedding, reranking, or guardrails | Use the [matching span helper](/tracing/instrumentation/spans#record-retrieval-embedding-reranker-and-guardrail-spans) to capture details such as retrieved documents or a guardrail decision. |
+| Nested work | Use [span handles](/tracing/instrumentation/spans) to measure timing and keep child steps under the work that caused them. |
 
-## Related pages
+<Steps>
+  <Step title="Switch one agent at a time">
+    Set the SDK credentials for the intended project. When you enable SDK tracing for that agent, remove its Lemma destination from the OTLP exporter or Collector. Keep routes for other agents and destinations intact.
+  </Step>
+  <Step title="Verify a real request">
+    Run one recognizable request. Confirm that the project shows exactly one new trace for that turn with the expected input, output, and child steps. Check that your other monitoring destinations still receive their spans.
 
-<CardGroup cols={2}>
-  <Card title="Quickstart" href="/tracing/instrumentation/setup">
-    Set up with the agent prompt or manually, then check the first trace.
-  </Card>
-  <Card title="Trace contract" href="/reference/trace-contract">
-    The exact shape and fields Lemma reads.
-  </Card>
-  <Card title="Building high-quality traces" href="/guides/building-high-quality-traces">
-    Bad → better → best examples for the ideal path.
-  </Card>
-  <Card title="Integrations" href="/integrations/vercel-ai">
-    Framework integrations that produce the contract for you.
-  </Card>
-</CardGroup>
+    If one turn produces several traces, check whether each AI SDK call starts its own trace with `vercelAI()`. Also check for a second integration or an exporter still sending the same turn to Lemma.
+
+    If traces stop arriving, disable SDK delivery for that agent and restore its previous Lemma export while you [troubleshoot](/tracing/troubleshooting/common-issues).
+  </Step>
+</Steps>

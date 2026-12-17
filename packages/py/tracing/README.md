@@ -1,6 +1,6 @@
 # uselemma-tracing
 
-HTTP tracing SDK for AI agents. The primary API sends trace payloads directly to Lemma over HTTP.
+The Lemma SDK for Python sends each completed agent trace as JSON to `POST /traces/ingest`. If you already send OpenTelemetry traces to Lemma, [switch from OTLP to the SDK](https://docs.uselemma.ai/guides/migrations/opentelemetry) to avoid duplicates.
 
 ## Installation
 
@@ -9,6 +9,10 @@ pip install uselemma-tracing
 ```
 
 ## Quick Start
+
+Set `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` in your server’s environment. See [Set up manually](https://docs.uselemma.ai/tracing/instrumentation/setup#set-up-manually) for the project and ingest key.
+
+This example wraps your existing document search and model call. Have the model helper return the ordered messages it sent as `response.messages` and the final answer as `response.text`.
 
 ```python
 from uselemma_tracing import Lemma
@@ -31,8 +35,7 @@ def run(trace):
         input=response.messages,
         output=response.text,
         model="gpt-4o",
-        llm_input_messages=[{"role": "user", "content": user_message}],
-        llm_invocation_parameters={"temperature": 0.2},
+        llm_input_messages=response.messages,
     )
 
     return response.text
