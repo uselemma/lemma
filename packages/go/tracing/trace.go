@@ -396,10 +396,11 @@ func recordedTiming(opts SpanOptions, now time.Time) (startedAt, endedAt time.Ti
 // first End's arguments apply. An End that arrives while a send is in flight
 // waits for it and returns its result. Children still open at the first End
 // are closed as failed, and spans started after it are dropped.
-func (t *Trace) End(end TraceEnd) error {
+func (t *Trace) End(end TraceEnd) (err error) {
 	if t == nil {
 		return nil
 	}
+	defer t.recoverEnd(&err)
 	attempt, send := t.startEnd(end)
 	if send != nil {
 		send()
@@ -424,8 +425,20 @@ func (t *Trace) EndAsync(end TraceEnd) {
 	if t == nil {
 		return
 	}
+	var err error
+	defer t.recoverEnd(&err)
 	if _, send := t.startEnd(end); send != nil {
 		go send()
+	}
+}
+
+// recoverEnd keeps the promise that ending a trace never panics. Only a
+// broken invariant in this package's delivery state can panic there; it is
+// reported as a dropped trace and stored in err.
+func (t *Trace) recoverEnd(err *error) {
+	if recovered := recover(); recovered != nil {
+		*err = fmt.Errorf("lemma: dropped trace %s: %v", t.id, recovered)
+		t.client.reportDroppedTrace(*err)
 	}
 }
 
@@ -439,54 +452,24 @@ func (t *Trace) EndAsync(end TraceEnd) {
 // result don't count one drop again. send is already counted in the client's
 // pending sends, so a [Client.Flush] that follows waits for it.
 func (t *Trace) startEnd(end TraceEnd) (attempt *sendAttempt, send func()) {
-	// open is the attempt this End began and hasn't finished or handed to
-	// send.
-	var open *sendAttempt
-	defer func() {
-		// Only an internal invariant violation can panic here; the caller
-		// still gets an error, never a panic, and the trace isn't left
-		// sending.
-		recovered := recover()
-		if recovered == nil {
-			return
-		}
-		err := fmt.Errorf("lemma: dropped trace %s: %v", t.id, recovered)
-		attempt, send = failedAttempt(err), nil
-		if open != nil {
-			attempt, open = open, nil
-			t.finishAttempt(attempt, eventUnbuildable, err)
-		}
-		t.client.reportDroppedTrace(err)
-	}()
 	attempt, action, body := t.beginEnd()
 	if action == actionAwait {
 		return attempt, nil
 	}
-	open = attempt
 	if action == actionSeal {
-		// Only the End that claimed the seal runs the caller's code
-		// (MarshalJSON, Error, BeforeSend) and reads the clock, and it does so
-		// outside the lock, as everywhere else in this package.
-		endedAt := end.EndedAt
-		if endedAt.IsZero() {
-			endedAt = t.client.now()
-		}
-		sealed, dropped, err := t.seal(snapshot(end.Output), failureMessage(end.Error), normalizeStatus(end.Status), endedAt)
+		sealed, dropped, err := t.build(end)
 		if err != nil {
-			open = nil
 			t.finishAttempt(attempt, eventUnbuildable, err)
 			t.client.reportDroppedTrace(err)
 			return attempt, nil
 		}
 		if dropped {
-			open = nil
 			t.finishAttempt(attempt, eventSent, nil)
 			return attempt, nil
 		}
 		body = sealed
 	}
 	done := t.client.sends.begin()
-	open = nil
 	return attempt, func() {
 		defer done()
 		if err := t.send(attempt, body); err != nil {
@@ -495,11 +478,22 @@ func (t *Trace) startEnd(end TraceEnd) (attempt *sendAttempt, send func()) {
 	}
 }
 
-// failedAttempt is an attempt that already ended with err.
-func failedAttempt(err error) *sendAttempt {
-	attempt := &sendAttempt{done: make(chan struct{}), err: err}
-	close(attempt.done)
-	return attempt
+// build seals the trace with the first End's values and returns its request.
+// Only the End that claimed the seal runs the caller's code (MarshalJSON,
+// Error, BeforeSend) and reads the clock, and it does so outside the lock, as
+// everywhere else in this package. A panic becomes the error, so the attempt
+// ends as unbuildable.
+func (t *Trace) build(end TraceEnd) (body []byte, dropped bool, err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			body, dropped, err = nil, false, fmt.Errorf("lemma: dropped trace %s: %v", t.id, recovered)
+		}
+	}()
+	endedAt := end.EndedAt
+	if endedAt.IsZero() {
+		endedAt = t.client.now()
+	}
+	return t.seal(snapshot(end.Output), failureMessage(end.Error), normalizeStatus(end.Status), endedAt)
 }
 
 // send delivers one attempt's request and records how it ended. It never

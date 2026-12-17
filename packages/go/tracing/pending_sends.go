@@ -64,8 +64,8 @@ func (p *pendingSends) wait(ctx context.Context) error {
 // Flush returns nil once nothing is in flight, and ctx's error when ctx is
 // done first; the sends still in flight continue. It never returns a delivery
 // error: a dropped trace is logged through [Config.Logger]. Each send gives
-// up within about 10s, so a Flush without a deadline returns within about 10s
-// of the last send starting. A nil client returns nil.
+// up within about 10s, but a client that keeps starting sends may never be
+// idle, so pass a ctx with a deadline. A nil client returns nil.
 func (c *Client) Flush(ctx context.Context) error {
 	if c == nil {
 		return nil
