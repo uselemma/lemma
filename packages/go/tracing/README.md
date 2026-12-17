@@ -42,12 +42,20 @@ func handle(ctx context.Context, conversationID, question string) string {
 		Input:       question,
 	})
 	answer := runAgent(ctx, question)
-	trace.End(lemma.TraceEnd{Output: answer})
+	trace.EndAsync(lemma.TraceEnd{Output: answer})
 	return answer
 }
 ```
 
 `StartTrace` returns a context that carries the trace. Code that receives the context attaches children to it without receiving the handle.
+
+`EndAsync` closes the trace and sends it in the background, so `handle` returns without waiting for Lemma. Before the process exits, wait for the sends still in flight:
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+defer cancel()
+client.Flush(ctx)
+```
 
 ## An agent loop with a tool call
 
@@ -167,17 +175,18 @@ A child still open when the trace ends is sent as failed, with the error `span w
 
 ## Delivery, redaction, payload caps, and gzip
 
-`trace.End` sends the complete trace in one `POST /traces/ingest` and returns the delivery error. You can ignore it: a failed send never panics and never changes your result.
+Ending a trace sends it complete in one `POST /traces/ingest`. `trace.EndAsync` sends in the background and returns nothing. `trace.End` waits for delivery and returns the delivery error, which you can ignore: a failed send never panics and never changes your result.
 
 - **Resend on failure**: a delivered trace is never sent again, and a later `End` returns `nil`. After a failed send, call `End` again to resend the same request; Lemma skips span IDs it already stored. An `End` called while a send is in flight waits for it and returns its result
 - **Retries**: a network error, a timeout, a 408, a 429, or a 5xx is retried twice, waiting at most 2 seconds between tries
 - **Bounded**: each request times out after 4 seconds, and `End` returns within about 10 seconds when Lemma is unreachable, the same budget as an awaited `trace.end()` in the TypeScript client
-- **Dropped-trace warning**: a send that fails also logs a `dropped trace <id>` warning with the cause through `slog.Default()`, so a caller that ignores the returned error still sees it. After a warning, drops in the next 60 seconds are counted, not logged, and the next warning says how many. Set `Config.Logger` to use your own `*slog.Logger`; pass one whose handler discards, such as `slog.New(slog.NewTextHandler(io.Discard, nil))`, to silence the warnings
+- **Dropped-trace warning**: a send that fails also logs a `dropped trace <id>` warning with the cause through `slog.Default()`. It is the only report of a failed `EndAsync`, and it covers an `End` whose error the caller ignores. After a warning, drops in the next 60 seconds are counted, not logged, and the next warning says how many. Set `Config.Logger` to use your own `*slog.Logger`; pass one whose handler discards, such as `slog.New(slog.NewTextHandler(io.Discard, nil))`, to silence the warnings
 - **Typed rejection**: when Lemma answers with a non-2xx status, the returned error wraps an `*IngestError` with `Status`, `Retryable` and `Body`; find it with `errors.As`
 - **Redaction & dropping**: set `Config.BeforeSend` to redact or mutate the canonical payload map before sending, or return `nil` to drop the trace silently
 - **Payload capping & deduplication**: set `Config.MaxPayloadBytes` to replace the largest non-structural content fields with `__lemma_truncated__` sentinels (preserving IDs, timings, roles, `tool_call_id`, `is_error`, and `schema_version`), and `Config.DeduplicateSpanInputs` to replace child inputs identical to their parent's input with `__lemma_deduplicated__` sentinels
 - **Compression**: set `Config.Gzip` to `true` to compress request bodies with `Content-Encoding: gzip`
-- **Blocking**: `End` waits for delivery. To keep that wait out of a request path, call `End` after you write the response, or in a goroutine that your shutdown waits for. This client has no background queue and no `Flush`
+- **Blocking**: `End` waits for delivery. To keep that wait out of a request path, call `EndAsync`, which builds the request before it returns and sends it on a goroutine. It follows `End`'s rules for repeated calls, and a call made while a send is in flight does nothing
+- **Flush**: `client.Flush(ctx)` waits until no send is in flight: every `EndAsync` already called, and every `End` running in another goroutine. It returns `ctx`'s error when `ctx` ends first, and never a delivery error. A process that exits without it loses the traces still being sent
 
 Pass your own `*http.Client` in `Config.HTTPClient` for a proxy or custom transport.
 

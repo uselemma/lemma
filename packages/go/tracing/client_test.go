@@ -389,6 +389,10 @@ func TestNilHandlesAreNoOps(t *testing.T) {
 	trace.SetEnvironment("prod")
 	trace.SetTags([]string{"a"})
 	trace.Fail(errors.New("x"))
+	trace.EndAsync(TraceEnd{})
+	if err := client.Flush(context.Background()); err != nil {
+		t.Errorf("Flush on a nil client = %v, want nil", err)
+	}
 	span := trace.StartSpan(SpanOptions{Name: "x"})
 	span.StartTool(SpanOptions{}).End(SpanEnd{})
 	span.StartRetrieval(SpanOptions{}).End(SpanEnd{})

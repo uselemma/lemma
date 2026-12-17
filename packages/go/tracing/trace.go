@@ -382,9 +382,9 @@ func recordedTiming(opts SpanOptions, now time.Time) (startedAt, endedAt time.Ti
 // never changes the caller's result.
 //
 // End blocks until the trace is delivered or the delivery budget runs out
-// (up to three sends within 10s). Call it after the response is written, or
-// in a goroutine, when that wait must stay out of the request path. A
-// rejection by Lemma is an [*IngestError] inside the returned error.
+// (up to three sends within 10s). Use [Trace.EndAsync] when that wait must
+// stay out of the request path. A rejection by Lemma is an [*IngestError]
+// inside the returned error.
 //
 // A send that fails is also logged as a warning through [Config.Logger], at
 // most once a minute, so a caller that ignores the returned error still sees
@@ -400,31 +400,69 @@ func (t *Trace) End(end TraceEnd) error {
 	if t == nil {
 		return nil
 	}
-	attempted, err := t.end(end)
-	// Only the End that ran the attempt reports its failure, so Ends that
-	// waited on it, or arrived after it, don't count one drop again.
-	if attempted && err != nil {
-		t.client.reportDroppedTrace(err)
+	attempt, send := t.startEnd(end)
+	if send != nil {
+		send()
 	}
-	return err
+	<-attempt.done
+	return attempt.err
 }
 
-// end applies one End. attempted reports whether this call sealed or sent the
-// trace itself, rather than waiting on, or reading, another End's result.
-func (t *Trace) end(end TraceEnd) (attempted bool, err error) {
+// EndAsync finishes the trace as [Trace.End] does, but sends it in the
+// background and returns without waiting for delivery. The trace is closed
+// and its request is built before EndAsync returns, so later changes to the
+// output, and spans started afterwards, are not part of it.
+//
+// There is no error to return: a send that fails is logged as a warning
+// through [Config.Logger]. Call [Client.Flush] before the process exits to
+// wait for the sends still in flight; a process that exits first loses them.
+//
+// EndAsync follows End's rules for repeated calls: a delivered trace is not
+// sent again, a failed one is resent, and a call that arrives while a send is
+// in flight does nothing.
+func (t *Trace) EndAsync(end TraceEnd) {
+	if t == nil {
+		return
+	}
+	if _, send := t.startEnd(end); send != nil {
+		go send()
+	}
+}
+
+// startEnd applies one End up to the send: it closes the trace and, on the
+// first End, builds the request. It runs the caller's code but no I/O.
+//
+// attempt is the send whose result this End shares. send is nil when there is
+// nothing left to send: another End's attempt is in flight or finished, or
+// this one ended without a request. Otherwise this End owns the attempt and
+// send delivers it. Only the owner reports a failure, so Ends that share the
+// result don't count one drop again. send is already counted in the client's
+// pending sends, so a [Client.Flush] that follows waits for it.
+func (t *Trace) startEnd(end TraceEnd) (attempt *sendAttempt, send func()) {
+	// open is the attempt this End began and hasn't finished or handed to
+	// send.
+	var open *sendAttempt
 	defer func() {
 		// Only an internal invariant violation can panic here; the caller
-		// still gets an error, never a panic.
-		if recovered := recover(); recovered != nil {
-			attempted, err = true, fmt.Errorf("lemma: dropped trace %s: %v", t.id, recovered)
+		// still gets an error, never a panic, and the trace isn't left
+		// sending.
+		recovered := recover()
+		if recovered == nil {
+			return
 		}
+		err := fmt.Errorf("lemma: dropped trace %s: %v", t.id, recovered)
+		attempt, send = failedAttempt(err), nil
+		if open != nil {
+			attempt, open = open, nil
+			t.finishAttempt(attempt, eventUnbuildable, err)
+		}
+		t.client.reportDroppedTrace(err)
 	}()
 	attempt, action, body := t.beginEnd()
 	if action == actionAwait {
-		<-attempt.done
-		return false, attempt.err
+		return attempt, nil
 	}
-	attempted = true
+	open = attempt
 	if action == actionSeal {
 		// Only the End that claimed the seal runs the caller's code
 		// (MarshalJSON, Error, BeforeSend) and reads the clock, and it does so
@@ -433,24 +471,53 @@ func (t *Trace) end(end TraceEnd) (attempted bool, err error) {
 		if endedAt.IsZero() {
 			endedAt = t.client.now()
 		}
-		var dropped bool
-		body, dropped, err = t.seal(snapshot(end.Output), failureMessage(end.Error), normalizeStatus(end.Status), endedAt)
+		sealed, dropped, err := t.seal(snapshot(end.Output), failureMessage(end.Error), normalizeStatus(end.Status), endedAt)
 		if err != nil {
+			open = nil
 			t.finishAttempt(attempt, eventUnbuildable, err)
-			return attempted, err
+			t.client.reportDroppedTrace(err)
+			return attempt, nil
 		}
 		if dropped {
+			open = nil
 			t.finishAttempt(attempt, eventSent, nil)
-			return attempted, nil
+			return attempt, nil
+		}
+		body = sealed
+	}
+	done := t.client.sends.begin()
+	open = nil
+	return attempt, func() {
+		defer done()
+		if err := t.send(attempt, body); err != nil {
+			t.client.reportDroppedTrace(err)
 		}
 	}
+}
+
+// failedAttempt is an attempt that already ended with err.
+func failedAttempt(err error) *sendAttempt {
+	attempt := &sendAttempt{done: make(chan struct{}), err: err}
+	close(attempt.done)
+	return attempt
+}
+
+// send delivers one attempt's request and records how it ended. It never
+// panics, so it is safe on a goroutine of its own.
+func (t *Trace) send(attempt *sendAttempt, body []byte) (err error) {
+	defer func() {
+		// Only an internal invariant violation can panic here.
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("lemma: dropped trace %s: %v", t.id, recovered)
+		}
+	}()
 	err = t.deliverRecovered(body)
 	event := eventSent
 	if err != nil {
 		event = eventFailed
 	}
 	t.finishAttempt(attempt, event, err)
-	return attempted, err
+	return err
 }
 
 // beginEnd applies an End to the delivery state. Leaving unsent closes the

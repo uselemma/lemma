@@ -39,12 +39,22 @@ func handle(ctx context.Context, threadID, question string) string {
 		Input:    question,
 	})
 	answer := runAgent(ctx, question)
-	trace.End(lemma.TraceEnd{Output: answer})
+	trace.EndAsync(lemma.TraceEnd{Output: answer})
 	return answer
 }
 ```
 
 `StartTrace` returns a context that holds the trace, so `runAgent` can add children without receiving the handle. When `NewClient` fails, the client is `nil` and every tracing call does nothing.
+
+`EndAsync`, from 0.5.0, closes the trace and sends it in the background, so `handle` returns without waiting for Lemma. Before the process exits, call `client.Flush` to wait for the sends still in flight:
+
+```go
+ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+defer cancel()
+client.Flush(ctx)
+```
+
+A process that exits without the flush loses the traces it was still sending.
 
 Trace fields map to the trace record:
 
@@ -157,12 +167,13 @@ A child that is still open when the trace ends is sent as failed, with the error
 
 ## Understand delivery
 
-`trace.End` sends the complete trace in one request and returns the delivery error. A failed send never panics and never changes your agent’s result. When Lemma rejects the trace, the error holds a `*lemma.IngestError` with the HTTP status; find it with `errors.As`.
+The client sends the complete trace in one request when you end it. `trace.EndAsync` sends in the background and returns nothing. `trace.End` waits for delivery and returns the delivery error. A failed send never panics and never changes your agent’s result. When Lemma rejects the trace, the error from `End` holds a `*lemma.IngestError` with the HTTP status; find it with `errors.As`.
 
 - **Retries**: the client retries a network error, a timeout, a 408, a 429, or a 5xx twice, waiting at most 2 seconds between tries
-- **Timeout**: each request times out after 4 seconds, and `End` returns within 10 seconds when Lemma is unreachable
-- **Blocking**: `End` waits for delivery. Call it after you write the response, or in a goroutine your shutdown waits for
-- **Dropped traces**: from 0.4.0, a send that fails also logs a `dropped trace <id>` warning through `slog.Default()`, so you see it when you ignore the error `End` returns. After a warning, the client counts drops for 60s instead of logging them, and the next warning says how many it counted. Set `Config.Logger` to send the warnings to your own `*slog.Logger`, or to one that discards them
+- **Timeout**: each request times out after 4 seconds, and a send gives up within 10 seconds when Lemma is unreachable
+- **Blocking**: `End` waits for delivery, so call it where that wait is acceptable, such as a batch job or an AWS Lambda handler about to return. In a request path, call `EndAsync`
+- **Flush**: `client.Flush(ctx)` waits until no send is in flight, including an `End` running in another goroutine. It returns `ctx`’s error when `ctx` ends first, and never a delivery error
+- **Dropped traces**: from 0.4.0, a send that fails also logs a `dropped trace <id>` warning through `slog.Default()`. The warning is the only report of a failed `EndAsync`, and it covers an `End` whose error you ignore. After a warning, the client counts drops for 60s instead of logging them, and the next warning says how many it counted. Set `Config.Logger` to send the warnings to your own `*slog.Logger`, or to one that discards them
 - **Payload size**: the client cuts any content string longer than 65,536 characters and ends it with `…[truncated N chars]`, as the TypeScript and Python clients do. It sends identifier fields such as names, IDs, `model`, and `provider` as given; Lemma refuses an ID, `model`, or `provider` longer than 1,024 characters with a `400` that names the field, and cuts a trace or span name longer than 1,024 characters. A `[]byte` is sent as `[binary N bytes]`. Lemma truncates the largest content in a span over 5&nbsp;MiB until the span fits (see [Size caps and serialization](/reference/trace-contract#size-caps-and-serialization)), and these limits make that less likely
 
 ## Record work that already happened
