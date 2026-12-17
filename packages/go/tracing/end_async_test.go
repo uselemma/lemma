@@ -311,3 +311,32 @@ func TestFlushKeepsWaitingWhenASendBeginsAsTheLastOneEnds(t *testing.T) {
 		t.Fatal("wait did not return once nothing was in flight")
 	}
 }
+
+func TestEndReturnsAnErrorWhenTheDeliveryStateIsBroken(t *testing.T) {
+	fake := newIngest(t)
+	client, _ := newTestClient(t, fake)
+	logged := &warnings{}
+	client.logger = slog.New(logged)
+	_, trace := client.StartTrace(context.Background(), TraceOptions{ID: "trace-1", Name: "agent"})
+	// No End can reach this state; it stands for a bug in this package.
+	trace.delivery = deliveryState(99)
+
+	ended := make(chan error, 1)
+	go func() { ended <- trace.End(TraceEnd{}) }()
+	select {
+	case err := <-ended:
+		if err == nil || !strings.Contains(err.Error(), "dropped trace trace-1: lemma: illegal delivery transition") {
+			t.Errorf("End = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("End blocked instead of returning the error")
+	}
+	trace.EndAsync(TraceEnd{})
+	flush(t, client)
+	if len(fake.sent()) != 0 {
+		t.Errorf("got %d requests, want 0", len(fake.sent()))
+	}
+	if messages := logged.messages(); len(messages) != 1 {
+		t.Errorf("got %d warnings, want 1 in the window: %q", len(messages), messages)
+	}
+}
