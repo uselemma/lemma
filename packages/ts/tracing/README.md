@@ -1,6 +1,6 @@
 # @uselemma/tracing
 
-HTTP tracing SDK for AI agents. No OpenTelemetry setup is required: the SDK sends trace payloads directly to the Lemma API.
+The Lemma SDK for JavaScript and TypeScript sends each completed agent trace as JSON to `POST /traces/ingest`. If you already send OpenTelemetry traces to Lemma, [switch from OTLP to the SDK](https://docs.uselemma.ai/guides/migrations/opentelemetry) to avoid duplicates.
 
 ## Installation
 
@@ -10,13 +10,14 @@ npm install @uselemma/tracing
 
 ## Quick Start
 
+Set `LEMMA_API_KEY` and `LEMMA_PROJECT_ID` in your server’s environment. See [Set up manually](https://docs.uselemma.ai/tracing/instrumentation/setup#set-up-manually) for the project and ingest key.
+
+This example wraps your existing document search and model call. Have the model helper return the ordered messages it sent as `response.messages` and the final answer as `response.text`.
+
 ```typescript
 import { Lemma } from "@uselemma/tracing";
 
-const lemma = new Lemma({
-  apiKey: process.env.LEMMA_API_KEY,
-  projectId: process.env.LEMMA_PROJECT_ID,
-});
+const lemma = new Lemma();
 
 const answer = await lemma.trace(
   {
@@ -37,6 +38,7 @@ const answer = await lemma.trace(
     trace.recordGeneration({
       name: "draft-reply",
       input: response.messages,
+      llmInputMessages: response.messages,
       output: response.text,
       model: "gpt-4o",
     });
@@ -74,7 +76,7 @@ trace.recordGeneration({
   output: text,
   model: "gpt-4o",
   durationMs: measuredModelMs,
-  llmInputMessages: [{ role: "user", content: userMessage }],
+  llmInputMessages: messages,
   llmInvocationParameters: { temperature: 0.2 },
 });
 ```

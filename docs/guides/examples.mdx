@@ -17,7 +17,9 @@ The agent answers questions about Lemma by calling two tools against the live do
 
 ## Pick a stack
 
-Pass the framework adapter (callback, processor, exporter, or telemetry helper). Use `lemma.trace()` only when you are not on one of those frameworks.
+Choose one way to start each trace. A framework integration starts the trace for you. The direct SDK examples use `lemma.trace()` in TypeScript and `await lemma.async_trace()` in Python.
+
+If your app already sends OpenTelemetry traces to Lemma, [switch only the Lemma destination](/guides/migrations/opentelemetry) when you add the example to your app.
 
 ### TypeScript
 
@@ -51,7 +53,7 @@ Vercel AI SDK and Mastra are TypeScript-only.
 
 Copy [`examples/.env.example`](https://github.com/uselemma/lemma/blob/main/examples/.env.example) to `examples/.env` and set `LEMMA_API_KEY`, `LEMMA_PROJECT_ID`, and `OPENAI_API_KEY`.
 
-TypeScript, from the repo root after `pnpm install`. `pnpm example <name>` builds the local `@uselemma/tracing` package first, so a fresh clone runs as is.:
+For TypeScript, run `pnpm install` from the repository root. The example command builds the local `@uselemma/tracing` package before starting the agent.
 
 ```bash
 pnpm example direct-sdk "How do I instrument a Vercel AI agent?"
