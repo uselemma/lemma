@@ -386,28 +386,45 @@ func recordedTiming(opts SpanOptions, now time.Time) (startedAt, endedAt time.Ti
 // in a goroutine, when that wait must stay out of the request path. A
 // rejection by Lemma is an [*IngestError] inside the returned error.
 //
+// A send that fails is also logged as a warning through [Config.Logger], at
+// most once a minute, so a caller that ignores the returned error still sees
+// that traces are being dropped.
+//
 // A delivered trace (or one dropped by [Config.BeforeSend]) is never sent
 // again: a later End returns nil. After a failed send, a later End resends the
 // same request, with the same span IDs, which Lemma deduplicates. Only the
 // first End's arguments apply. An End that arrives while a send is in flight
 // waits for it and returns its result. Children still open at the first End
 // are closed as failed, and spans started after it are dropped.
-func (t *Trace) End(end TraceEnd) (err error) {
+func (t *Trace) End(end TraceEnd) error {
 	if t == nil {
 		return nil
 	}
+	attempted, err := t.end(end)
+	// Only the End that ran the attempt reports its failure, so Ends that
+	// waited on it, or arrived after it, don't count one drop again.
+	if attempted && err != nil {
+		t.client.reportDroppedTrace(err)
+	}
+	return err
+}
+
+// end applies one End. attempted reports whether this call sealed or sent the
+// trace itself, rather than waiting on, or reading, another End's result.
+func (t *Trace) end(end TraceEnd) (attempted bool, err error) {
 	defer func() {
 		// Only an internal invariant violation can panic here; the caller
 		// still gets an error, never a panic.
 		if recovered := recover(); recovered != nil {
-			err = fmt.Errorf("lemma: dropped trace %s: %v", t.id, recovered)
+			attempted, err = true, fmt.Errorf("lemma: dropped trace %s: %v", t.id, recovered)
 		}
 	}()
 	attempt, action, body := t.beginEnd()
 	if action == actionAwait {
 		<-attempt.done
-		return attempt.err
+		return false, attempt.err
 	}
+	attempted = true
 	if action == actionSeal {
 		// Only the End that claimed the seal runs the caller's code
 		// (MarshalJSON, Error, BeforeSend) and reads the clock, and it does so
@@ -420,11 +437,11 @@ func (t *Trace) End(end TraceEnd) (err error) {
 		body, dropped, err = t.seal(snapshot(end.Output), failureMessage(end.Error), normalizeStatus(end.Status), endedAt)
 		if err != nil {
 			t.finishAttempt(attempt, eventUnbuildable, err)
-			return err
+			return attempted, err
 		}
 		if dropped {
 			t.finishAttempt(attempt, eventSent, nil)
-			return nil
+			return attempted, nil
 		}
 	}
 	err = t.deliverRecovered(body)
@@ -433,7 +450,7 @@ func (t *Trace) End(end TraceEnd) (err error) {
 		event = eventFailed
 	}
 	t.finishAttempt(attempt, event, err)
-	return err
+	return attempted, err
 }
 
 // beginEnd applies an End to the delivery state. Leaving unsent closes the
