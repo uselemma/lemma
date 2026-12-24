@@ -15,6 +15,7 @@ import { promisify } from "node:util";
 
 import { afterEach, describe, expect, it } from "vitest";
 
+import { versionedTraceEndpoint } from "../../../test-support/trace-endpoint.js";
 
 const run = promisify(execFile);
 const directories: string[] = [];
@@ -400,7 +401,7 @@ for kind, notice_id, credential_id, records in notices:
     );
     expect(contents.join("\n")).not.toContain("mcp_servers");
     expect(contents.join("\n")).not.toContain("register_skill");
-    expect(contents.join("\n")).not.toMatch(/\/v\d+\/traces\b/);
+    expect(contents.join("\n")).not.toMatch(versionedTraceEndpoint);
   });
 
   it("discovers the setup data directory from Hermes home", async () => {

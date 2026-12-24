@@ -5,8 +5,22 @@ import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 import { unbundledDependency } from "../../../test-support/bundled-dependency.js";
+import { versionedTraceEndpoint } from "../../../test-support/trace-endpoint.js";
 
 const pluginRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+
+describe("plugin trace endpoint guard", () => {
+  it.each(["/v1/traces", "/collector/v1/traces", "/api/public/collector/v1/traces"])(
+    "detects a hardcoded trace path in %s",
+    (path) => {
+      expect(path).toMatch(versionedTraceEndpoint);
+    },
+  );
+
+  it("allows the SDK ingest path", () => {
+    expect("/traces/ingest").not.toMatch(versionedTraceEndpoint);
+  });
+});
 
 describe("Pi package layout", () => {
   it("declares an installable extension package with Pi peers", async () => {
@@ -49,7 +63,7 @@ describe("Pi package layout", () => {
         .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
         .map((name) => readFile(resolve(pluginRoot, "src", name), "utf8")),
     );
-    expect(contents.join("\n")).not.toMatch(/\/v\d+\/traces\b/);
+    expect(contents.join("\n")).not.toMatch(versionedTraceEndpoint);
     expect(contents.join("\n")).not.toContain("diagnostics-otel");
     expect(contents.join("\n")).not.toContain("investigation CLI");
   });

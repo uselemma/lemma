@@ -79,7 +79,9 @@ Do not fetch debug mode. Missing delivery is `lemma-tracing`.
 
 ## First-wave paths
 
-Recommend the matching Lemma SDK adapter.
+For delivery to Lemma, recommend only the [Lemma SDK setup](https://docs.uselemma.ai/tracing/instrumentation/setup).
+Use the SDK directly or through a supported integration below. The SDK sends
+each completed trace as JSON. Keep one sender to Lemma per turn.
 
 - Direct `@uselemma/tracing` / `uselemma-tracing`
 - Vercel AI SDK `vercelAI()`
