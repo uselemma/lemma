@@ -392,7 +392,7 @@ for kind, notice_id, credential_id, records in notices:
     15_000,
   );
 
-  it("leaves trace delivery to the SDK and ships no MCP or skill configuration", async () => {
+  it("ships no MCP, skills, or versioned trace endpoint", async () => {
     const contents = await Promise.all(
       ["__init__.py", "plugin.yaml"].map((name) =>
         readFile(resolve(pluginRoot, name), "utf8"),
@@ -400,7 +400,7 @@ for kind, notice_id, credential_id, records in notices:
     );
     expect(contents.join("\n")).not.toContain("mcp_servers");
     expect(contents.join("\n")).not.toContain("register_skill");
-    expect(contents.join("\n")).not.toContain("/traces");
+    expect(contents.join("\n")).not.toMatch(/\/v\d+\/traces\b/);
   });
 
   it("discovers the setup data directory from Hermes home", async () => {

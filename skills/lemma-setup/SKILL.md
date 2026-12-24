@@ -9,7 +9,7 @@ description: >-
   connect Lemma. Do not use to fix traces already in Lemma
   (lemma-diagnostics) or to triage issues (lemma-mcp).
 metadata:
-  version: 1.2.2
+  version: 1.2.3
 ---
 
 # Lemma Setup
@@ -23,7 +23,7 @@ Work through the steps in order. Don't change application code before step 4.
 - Never print, copy, or ask for a Lemma key, and don't show the contents of `.env`, your MCP config, or the files the setup command writes.
 - The setup command is the only writer of `LEMMA_API_KEY`. The `lemma-tracing` rule that you never write a key's value still holds.
 - Ask before running the user's agent: a run calls their model provider.
-- Keep existing tracing (Langfuse, OpenTelemetry) unless the user asks you to remove it.
+- Preserve Langfuse or OpenTelemetry instrumentation for other monitoring unless the user asks you to remove it.
 
 ## 1. Infer the names
 
@@ -68,7 +68,8 @@ Ask two questions before you change code, and wait for both answers. Use your st
 
 - **Framework integration**: `vercelAI()`, the OpenAI Agents processor, the LangChain or LangGraph callback handler, or the Mastra exporter. Fewest code changes; the framework's lifecycle opens and closes each trace
 - **Direct SDK**: `lemma.trace(...)` with `recordGeneration` and `recordTool`. Full control where no integration fits, or where one run spans callbacks or processes
-- **Alongside existing tracing**: keep Langfuse or OpenTelemetry and add Lemma next to it
+
+Either approach can run alongside existing monitoring. Check how the app already sends traces to Lemma and use one sender per agent turn.
 
 **Scope** (choose any): which agent paths to trace first. List the entry points you found, each with one line on what it does and the file it lives in, plus an option for something else. Recommend the main path users reach.
 

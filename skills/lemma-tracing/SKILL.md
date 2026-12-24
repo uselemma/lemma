@@ -57,7 +57,7 @@ When you assemble a trace yourself and deliver it with `ingest()` (queues, worke
 | Streaming or callbacks where one function does not own the whole run | In TypeScript, use a trace handle and call/await `trace.end(...)` from the terminal callback or finalization path. In Python, a callback trace is sent when the callback returns, before a returned generator is read, so for a streamed response create a `TraceHandle` and end it after the last chunk. See [references/direct-sdk.md](references/direct-sdk.md). |
 | Host and sandbox such as E2B that are one user turn | TypeScript `startTurn` / `attachTurn` / `apply` (Python `start_turn` / `attach_turn`). Child records a journal; host `ingest()`s one root. See [references/direct-sdk.md](references/direct-sdk.md) and [Cross-process turns](https://docs.uselemma.ai/tracing/instrumentation/cross-process-turns). |
 | App already has Langfuse | Keep Langfuse only if the customer still needs it, and add Lemma SDK tracing alongside it. Langfuse instrumentation is not sufficient for Lemma because it usually does not produce the Lemma trace contract. Do not route new Lemma work through Langfuse. |
-| App already uses OpenTelemetry | Keep the existing instrumentation for other monitoring. Use the Lemma SDK or the matching framework integration to send agent traces to Lemma. |
+| App already uses OpenTelemetry | Keep OpenTelemetry for other destinations. Choose one way to send each turn to Lemma, either the direct SDK or the matching framework integration. Reuse existing Lemma instrumentation where possible. |
 
 ## Docs
 

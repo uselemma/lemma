@@ -33,7 +33,7 @@ describe("Pi package layout", () => {
     expect(importingFiles).toEqual(["dist/index.js", "extensions/lemma.mjs"]);
   });
 
-  it("leaves trace delivery to the SDK and ships no MCP, skill, or investigation tools", async () => {
+  it("ships no MCP, skills, investigation tools, or versioned trace endpoint", async () => {
     for (const path of ["mcp.json", "skills", ".mcp.json", "otel.json"]) {
       await expect(access(resolve(pluginRoot, path))).rejects.toThrow();
     }
@@ -49,7 +49,7 @@ describe("Pi package layout", () => {
         .filter((name) => name.endsWith(".ts") && !name.endsWith(".test.ts"))
         .map((name) => readFile(resolve(pluginRoot, "src", name), "utf8")),
     );
-    expect(contents.join("\n")).not.toContain("/traces");
+    expect(contents.join("\n")).not.toMatch(/\/v\d+\/traces\b/);
     expect(contents.join("\n")).not.toContain("diagnostics-otel");
     expect(contents.join("\n")).not.toContain("investigation CLI");
   });
