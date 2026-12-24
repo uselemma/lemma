@@ -9,6 +9,15 @@ meta:
   audience: "People reading the Lemma docs"
 ---
 
+<Update label="December 24, 2026" tags={["Improvements", "[Tracing]"]} rss={{ title: "Keep one trace per turn and check delivery" }}>
+
+  ## Tracing
+
+  - **One trace per turn:** The [quickstart](/tracing/instrumentation/setup) shows where to start a trace when you already use other monitoring. It links to an example that groups several Vercel AI SDK calls in one trace.
+  - **Missing traces:** [Debug mode](/tracing/troubleshooting/debug-mode#missing-traces) explains how to check the smoke test’s result and when to look for delivery logs from a real request.
+
+</Update>
+
 <Update label="December 16, 2026" tags={["Improvements", "[Tracing]"]} rss={{ title: "Go client warns on dropped traces and can end a trace without waiting" }}>
 
   ## Tracing
@@ -231,7 +240,7 @@ meta:
 
   ## Guides
 
-  - **Setup steps in guides:** [Querying analytics](/guides/query-analytics) corrects where to create the organization API key it needs: under **Developer → API keys** in your organization settings. The [Langfuse](/guides/migrations/langfuse) and [Raindrop](/guides/migrations/raindrop) migration guides point to [Instrument an agent](/tracing/instrumentation/instrument-an-agent#before-you-start) for the install and credentials.
+  - **Setup steps in guides:** [Querying analytics](/guides/query-analytics) corrects where to create the organization API key it needs: under **Developer → API keys** in your organization settings. Migration guides, including [Langfuse](/guides/migrations/langfuse) and [Raindrop](/guides/migrations/raindrop), point to [Instrument an agent](/tracing/instrumentation/instrument-an-agent#before-you-start) for the install and credentials.
 
 </Update>
 
@@ -525,7 +534,7 @@ meta:
   ## Guides
 
   - **Quality:** A guide covers what makes a trace useful to Lemma.
-  - **Migrations:** Guides cover moving from [Raindrop](/guides/migrations/raindrop) and [Langfuse](/guides/migrations/langfuse).
+  - **Migrations:** Guides cover moving from other tools, including [Raindrop](/guides/migrations/raindrop) and [Langfuse](/guides/migrations/langfuse).
 
 </Update>
 

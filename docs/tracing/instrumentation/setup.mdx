@@ -12,6 +12,8 @@ Connect your app to Lemma and send one complete agent trace. The agent prompt is
 
 One agent execution is one [trace](/tracing/instrumentation/concepts). It records the model calls, tool calls, retrieval, and app logic of that execution. The Lemma software development kit (SDK) sends each completed trace directly to the Lemma API as JSON.
 
+You can keep your existing monitoring. Start one Lemma trace per turn through your framework integration or [directly with the SDK](/tracing/instrumentation/instrument-an-agent). If a turn makes [several Vercel AI SDK calls](/integrations/vercel-ai#one-turn-with-several-ai-sdk-calls), start one trace around the turn and pass it to each call.
+
 ## Before you start
 
 Both paths need:
@@ -46,7 +48,7 @@ The prompt contains no key: Lemma creates the app’s ingest key when you approv
   <Step title="Paste it into your coding agent">
     Open your coding agent in the app’s repository and paste the prompt. The agent reads the codebase, proposes a project name and an agent name, and asks you two questions before it changes any code:
 
-    - **Approach**: whether your app uses a framework integration or the direct SDK to send traces to Lemma. Either can run alongside existing monitoring.
+    - **Approach**: whether your app uses a framework integration or the direct SDK to send traces to Lemma.
     - **Scope**: which agent paths to trace first
   </Step>
   <Step title="Approve in the browser">
