@@ -1,6 +1,6 @@
 # @uselemma/tracing
 
-The Lemma SDK for JavaScript and TypeScript sends each completed agent trace as JSON to `POST /traces/ingest`. If you already send OpenTelemetry traces to Lemma, [switch from OTLP to the SDK](https://docs.uselemma.ai/guides/migrations/opentelemetry) to avoid duplicates.
+The Lemma SDK for JavaScript and TypeScript sends each completed agent trace as JSON to `POST /traces/ingest`.
 
 ## Installation
 

@@ -2,7 +2,7 @@
 
 This package installs a native OpenClaw plugin that captures completed agent
 turns and tool calls, then delivers one complete trace through the Lemma SDK. It
-does not install an MCP server, skill, or generic OTLP exporter.
+does not install an MCP server or a skill.
 
 ## Install
 

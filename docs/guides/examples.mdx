@@ -19,7 +19,7 @@ The agent answers questions about Lemma by calling two tools against the live do
 
 Choose one way to start each trace. A framework integration starts the trace for you. The direct SDK examples use `lemma.trace()` in TypeScript and `await lemma.async_trace()` in Python.
 
-If your app already sends OpenTelemetry traces to Lemma, [switch only the Lemma destination](/guides/migrations/opentelemetry) when you add the example to your app.
+For [several Vercel AI SDK calls in one turn](/integrations/vercel-ai#one-turn-with-several-ai-sdk-calls), wrap the turn in one `lemma.trace()` callback. Pass a new `vercelAI({ trace })` to each call so they share that trace.
 
 ### TypeScript
 

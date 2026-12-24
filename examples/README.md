@@ -6,7 +6,7 @@ SDK-level API snippets still live next to the packages: [`packages/ts/tracing/ex
 
 Harness plugins (Claude Code, Cursor, Codex, Hermes, OpenClaw, OpenCode, Pi) are not in this directory. They instrument an existing coding harness rather than an agent you build.
 
-Each framework integration starts a Lemma trace for you. The direct SDK examples start one trace per turn with `lemma.trace()` in TypeScript or `await lemma.async_trace()` in Python. If you already export OpenTelemetry traces to Lemma, [switch the Lemma destination](https://docs.uselemma.ai/guides/migrations/opentelemetry) to avoid duplicates.
+Each framework integration starts a Lemma trace for you. The direct SDK examples start one trace per turn with `lemma.trace()` in TypeScript or `await lemma.async_trace()` in Python.
 
 ## Credentials
 

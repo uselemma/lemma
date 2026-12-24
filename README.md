@@ -17,7 +17,6 @@
 | Resource                                                            | Use it for                                   |
 | ------------------------------------------------------------------- | -------------------------------------------- |
 | [Quickstart](https://docs.uselemma.ai/tracing/instrumentation/setup) | Send your first useful trace to Lemma.       |
-| [Migrate from OpenTelemetry](https://docs.uselemma.ai/guides/migrations/opentelemetry) | Switch Lemma delivery from OTLP to the SDK. |
 | [Runnable examples](https://docs.uselemma.ai/guides/examples) | Same docs chat agent, instrumented per stack. |
 | [Trace contract](https://docs.uselemma.ai/reference/trace-contract) | Learn the trace shape Lemma expects.         |
 | [TypeScript SDK](packages/ts/tracing)                               | Instrument Node and TypeScript applications. |

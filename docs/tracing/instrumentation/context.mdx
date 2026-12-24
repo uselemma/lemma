@@ -118,7 +118,7 @@ Filter those traces with `attr.firm.slug:acme`.
 Lemma reserves `lemma` and keys that start with `lemma.`, in metadata and attributes. It sets keys such as `lemma.thread_id`, `lemma.release`, and `lemma.cancelled` on the root span and reads a reserved key of yours as its own, so give your keys another prefix, such as `firm.`. The [trace contract](/reference/trace-contract#reserved-keys) lists every key Lemma sets.
 
 <Note>
-  Use separate Lemma projects for staging and production. Lemma stores `lemma-sdk` as the service name for SDK traces. Use the trace’s `name` to identify your agent. For traces sent over the [OpenTelemetry Protocol (OTLP)](/guides/migrations/opentelemetry), the resource attribute `service.name` identifies the service.
+  Use separate Lemma projects for staging and production. Lemma stores `lemma-sdk` as the service name for SDK traces. Use the trace’s `name` to identify your agent.
 </Note>
 
 ## Context fields

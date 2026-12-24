@@ -140,7 +140,7 @@ You can unset `LEMMA_DEBUG_VERIFY` on any version.
 
 ## Confirming delivery reached Lemma
 
-Check the `url` on `sending trace`. For the hosted Lemma API, expect `https://api.uselemma.ai/traces/ingest`. If you see a `200` instead of `201`, check the SDK base URL and any proxy or mock that handles the request. The [OpenTelemetry endpoints](/guides/migrations/opentelemetry) accept a different payload format.
+Check the `url` on `sending trace`. For the hosted Lemma API, expect `https://api.uselemma.ai/traces/ingest`. If you see a `200` instead of `201`, check the SDK base URL and any proxy or mock that handles the request.
 
 A `201` means Lemma accepted the request. To confirm delivery, check the project ID and open [Traces](/platform/traces). Type `trace_id:` in the search box and paste the trace ID after it. The `trace sent` line calls these `projectId` and `traceId` in TypeScript, or `project_id` and `trace_id` in Python.
 

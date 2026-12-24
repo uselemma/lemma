@@ -8,7 +8,7 @@ description: >-
   high-quality traces guide. Do not use for first-time setup or missing
   delivery — that is lemma-tracing.
 metadata:
-  version: 1.0.4
+  version: 1.0.5
 ---
 
 # Lemma Diagnostics
@@ -79,7 +79,7 @@ Do not fetch debug mode. Missing delivery is `lemma-tracing`.
 
 ## First-wave paths
 
-Recommend the matching Lemma SDK adapter. Never recommend generic OTLP.
+Recommend the matching Lemma SDK adapter.
 
 - Direct `@uselemma/tracing` / `uselemma-tracing`
 - Vercel AI SDK `vercelAI()`

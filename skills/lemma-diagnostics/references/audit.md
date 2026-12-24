@@ -52,7 +52,7 @@ genuinely ambiguous.
 ## Name the supported path
 
 Match what you found to a first-wave path from [SKILL.md](../SKILL.md).
-Recommend that adapter. Do not recommend forwarding generic OTLP.
+Recommend the matching Lemma SDK adapter.
 
 If nothing matches, say so and plan a direct `@uselemma/tracing` /
 `uselemma-tracing` integration. Do not invent a framework helper.
