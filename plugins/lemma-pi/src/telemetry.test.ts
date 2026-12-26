@@ -78,7 +78,6 @@ describe("Pi telemetry exporter", () => {
     expect(fetchMock.mock.calls[0][0]).toBe(
       "https://dev.api.uselemma.ai/traces/ingest",
     );
-    expect(String(fetchMock.mock.calls[0][0])).not.toContain("/otel/v1/traces");
     expect(
       new Headers(fetchMock.mock.calls[0][1]?.headers).get("user-agent"),
     ).toMatch(/^@uselemma\/pi\/\d+\.\d+\.\d+$/);

@@ -178,8 +178,7 @@
                 "expanded": false,
                 "pages": [
                   "guides/migrations/raindrop",
-                  "guides/migrations/langfuse",
-                  "guides/migrations/opentelemetry"
+                  "guides/migrations/langfuse"
                 ]
               }
             ]
@@ -216,10 +215,6 @@
     {
       "source": "/guides/raindrop-to-lemma",
       "destination": "/guides/migrations/raindrop"
-    },
-    {
-      "source": "/guides/langfuse-otel-to-lemma",
-      "destination": "/guides/migrations/opentelemetry"
     },
     {
       "source": "/reference/good-vs-bad-traces",

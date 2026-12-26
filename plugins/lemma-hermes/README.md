@@ -2,7 +2,7 @@
 
 This package installs a native Hermes plugin that captures each completed agent
 turn and delivers one complete trace through the Lemma SDK. It does not install
-an MCP server, a Lemma skill, or a generic OTLP exporter.
+an MCP server or a Lemma skill.
 
 ## Install
 

@@ -64,7 +64,7 @@ Once installed, the agent will automatically use these skills when relevant — 
 
 - Adding Lemma tracing to a new or existing project
 - Choosing the right path for Vercel AI SDK, OpenAI Agents SDK, LangChain, LangGraph, or manual SDK tracing
-- Adding Lemma tracing alongside existing Langfuse or OpenTelemetry instrumentation
+- Sending each turn to Lemma once while keeping Langfuse or OpenTelemetry for other monitoring
 - Debugging instrumentation issues
 - Auditing the shape of traces already in Lemma ("are these traces high quality?")
 - Triaging Lemma issues from the terminal ("any urgent lemma issues?", bulk dismiss / validate)

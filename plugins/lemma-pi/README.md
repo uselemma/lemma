@@ -1,6 +1,6 @@
 # Lemma for Pi
 
-`@uselemma/pi` sends completed Pi coding-agent turns to Lemma through the Lemma SDK ingest endpoint. It does not install MCP servers, Lemma skills, an investigation CLI, or an OTLP exporter.
+`@uselemma/pi` uses the Lemma SDK to send one trace per completed Pi coding-agent turn. It does not install MCP servers, Lemma skills, or an investigation CLI.
 
 ## Install
 

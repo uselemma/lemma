@@ -86,7 +86,6 @@ If the traces look healthy against the crawled headings, say so and stop.
 
 Name the smallest quality change that would satisfy the current docs.
 Recommend the matching first-wave adapter from [SKILL.md](../SKILL.md).
-Never recommend generic OTLP.
 
 If a code change is required, stop and point at `lemma-tracing`. Do not
 edit the app.
