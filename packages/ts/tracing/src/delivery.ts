@@ -14,10 +14,10 @@ export const INGEST_STRICT_ATTEMPTS = 1;
  */
 export const INGEST_MAX_ATTEMPTS = 3;
 /**
- * Per-request timeout, the OTLP exporter default, for a delivery no request
- * waits on, and for `ingest()`. Ingest answers once the payload is stored and
- * enqueued, so a healthy send finishes well inside it; without one, a
- * stalled connection blocks the caller indefinitely.
+ * Per-request timeout for a delivery no request waits on, and for `ingest()`.
+ * Ingest answers once the payload is stored and enqueued, so a healthy send
+ * finishes well inside it; without one, a stalled connection blocks the caller
+ * indefinitely.
  */
 export const INGEST_REQUEST_TIMEOUT_MS = 10_000;
 /**
