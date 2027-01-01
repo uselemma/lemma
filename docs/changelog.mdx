@@ -9,6 +9,18 @@ meta:
   audience: "People using the Lemma dashboard and API"
 ---
 
+<Update label="December 31, 2026" tags={["Improvements", "[API]", "[Traces]"]} rss={{ title: "Trace uploads use POST /traces/ingest" }}>
+
+  ## API
+
+  - **Trace uploads:** Send traces to `POST /traces/ingest`. `POST /otel/v1/traces` and `POST /api/public/otel/v1/traces` no longer accept traces. See [Trace contract](/reference/trace-contract).
+
+  ## Traces
+
+  - **ID search:** On [traces](/platform/traces), the **Trace ID** and **Span ID** search hints say to paste a Lemma ID or the original ID.
+
+</Update>
+
 <Update label="December 11, 2026" tags={["Improvements", "[Slack]"]} rss={{ title: "Instrumentation digests ask for a fix plan before code changes" }}>
 
   ## Slack
