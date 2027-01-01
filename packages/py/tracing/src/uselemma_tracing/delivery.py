@@ -18,10 +18,9 @@ INGEST_STRICT_ATTEMPTS = 1
 # connection or an ingest worker restart without holding the caller for long
 # while Lemma is down.
 INGEST_MAX_ATTEMPTS = 3
-# Per-send socket timeout for the default transport, the OTLP exporter default.
-# Ingest answers once the payload is stored and enqueued, so a healthy send
-# finishes well inside it; without one, a stalled connection blocks the caller
-# indefinitely.
+# Per-send socket timeout for the default transport. Ingest answers once the
+# payload is stored and enqueued, so a healthy send finishes well inside it;
+# without one, a stalled connection blocks the caller indefinitely.
 INGEST_REQUEST_TIMEOUT_SECONDS = 10.0
 # Delay before the first retry; each later retry doubles it. Jitter keeps
 # clients that failed together from retrying in lockstep.
