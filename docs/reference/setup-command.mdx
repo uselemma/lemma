@@ -56,7 +56,7 @@ The coding agent passes the names it inferred from the codebase. When the setup 
 
 An owner or admin of your Lemma organization approves the request on the page `start` opens, after choosing a plan if the organization has none. The approval creates the project, or uses an existing project you pick, and `wait` then receives one new key once: an **ingest key** limited to the project. It can only send traces, so a leaked copy can’t read your data or write to another project.
 
-The key is named for the coding agent and the day, for example `Setup: Claude Code, Nov 18`. Find and revoke earlier ones under **Developer → API keys** in your organization settings. Setup creates no key for MCP: your coding agent signs in to the Lemma MCP server as you, so it can do what your role allows in the organization you choose.
+The key is named for the coding agent, for example `Setup: Claude Code`. Find and revoke earlier ones under **Developer → API keys** in your organization settings, where each key shows when it was created. Setup creates no key for MCP: your coding agent signs in to the Lemma MCP server as you, so it can do what your role allows in the organization you choose.
 
 ## Files written to the app directory
 
